@@ -1,0 +1,416 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public display identity shared across all 3 apps with 1-person-1-primary-org tracking",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "department": { "type": "string", "maxLength": 80 },
+        "primaryOrgId": { "type": ["string", "null"], "maxLength": 128 },
+        "authProvider": { "type": "string", "enum": ["email", "google", "line"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "authProvider", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII and PDPA consent record for unified user account",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "lineUserId": { "type": "string", "maxLength": 128 },
+        "pdpaAccepted": { "type": "boolean" },
+        "pdpaVersion": { "type": "string", "maxLength": 32 },
+        "pdpaAcceptedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Civic organization workspace supporting Multi-Org membership and Google Calendar sync",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "googleCalendarId": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "OrgMember": {
+      "title": "OrgMember",
+      "description": "Membership and role record within an Organization",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["member", "editor", "lead", "admin"] },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "joinedVia": { "type": "string", "enum": ["owner", "invite_link", "direct_add"] },
+        "inviteCode": { "type": "string", "maxLength": 64 },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "orgId", "role", "joinedVia", "joinedAt"]
+    },
+    "OrgInvite": {
+      "title": "OrgInvite",
+      "description": "Auto-join invite link (/join/{inviteCode}) for an Organization",
+      "type": "object",
+      "properties": {
+        "inviteCode": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "defaultRole": { "type": "string", "enum": ["member"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteCode", "orgId", "orgName", "defaultRole", "createdBy", "isActive", "createdAt"]
+    },
+    "OrgRole": {
+      "title": "OrgRole",
+      "description": "Authoritative cross-app RBAC role assignment",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["public", "member", "editor", "lead", "admin"] },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Internal activist or PR campaign project in Web 2 scoped by orgId",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["planning", "active", "completed", "archived"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "status", "ownerId", "createdAt", "updatedAt"]
+    },
+    "ProjectMember": {
+      "title": "ProjectMember",
+      "description": "Master Gate membership subcollection for a project",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["owner", "editor", "viewer"] },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "addedAt"]
+    },
+    "ProjectTask": {
+      "title": "ProjectTask",
+      "description": "Asana-style task item belonging to a project",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "review", "done"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "assigneeId": { "type": "string", "maxLength": 128 },
+        "assigneeName": { "type": "string", "maxLength": 100 },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "title", "status", "priority", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DiscussionThread": {
+      "title": "DiscussionThread",
+      "description": "Structured discussion board topic in Web 2 scoped by orgId",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 5000 },
+        "category": { "type": "string", "maxLength": 60 },
+        "linkedTaskId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "replyCount": { "type": "number" },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "title", "body", "category", "authorId", "authorName", "replyCount", "createdAt", "updatedAt"]
+    },
+    "ThreadComment": {
+      "title": "ThreadComment",
+      "description": "Reply comment on a discussion thread",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "maxLength": 128 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "threadId", "body", "authorId", "authorName", "createdAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Public free-only event/campaign published from Web 2 Back Office to Web 1 with Calendar Sync",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "sourceProjectId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["event", "news"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "content": { "type": "string", "maxLength": 10000 },
+        "coverImage": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 60 },
+        "eventDate": { "type": "string", "maxLength": 60 },
+        "startAt": { "type": "string", "format": "date-time", "maxLength": 60 },
+        "endAt": { "type": "string", "format": "date-time", "maxLength": 60 },
+        "eventStartAt": { "type": "string", "format": "date-time", "maxLength": 60 },
+        "eventStartAtMs": { "type": "number" },
+        "location": { "type": "string", "maxLength": 160 },
+        "pricingType": { "type": "string", "enum": ["free", "paid"] },
+        "feeAmount": { "type": "number" },
+        "promptPayId": { "type": "string", "maxLength": 32 },
+        "capacityMode": { "type": "string", "enum": ["unlimited", "limited"] },
+        "maxParticipants": { "type": "number" },
+        "confirmedCount": { "type": "number" },
+        "activeHoldCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "pending_review", "published", "closed", "completed"] },
+        "googleCalendarEventId": { "type": "string", "maxLength": 200 },
+        "calendarSyncStatus": { "type": "string", "enum": ["pending", "synced", "failed"] },
+        "calendarSyncError": { "type": "string", "maxLength": 300 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sourceProjectId", "title", "summary", "pricingType", "feeAmount", "capacityMode", "maxParticipants", "confirmedCount", "activeHoldCount", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CampaignRegistration": {
+      "title": "CampaignRegistration",
+      "description": "Free event registration, QR pass, self-cancellation, and Web 2 multi-mode check-in / walk-in record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "campaignId": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lineUserId": { "type": "string", "maxLength": 128 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 500 },
+        "registrationSource": { "type": "string", "enum": ["self", "walk_in"] },
+        "participantCode": { "type": "string", "maxLength": 32 },
+        "checkInToken": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["confirmed", "checked_in", "pending_payment", "pending_approval", "expired", "cancelled"] },
+        "paymentChannel": { "type": "string", "enum": ["free", "qr_webhook", "cash", "proxy_transfer"] },
+        "paymentStatus": { "type": "string", "enum": ["not_required", "awaiting_qr", "verified_auto", "pending_staff_approval", "verified_manual", "expired", "rejected"] },
+        "amountDue": { "type": "number" },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "checkedInAt": { "type": "string", "maxLength": 60 },
+        "checkedInBy": { "type": "string", "maxLength": 128 },
+        "cancelledAt": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "campaignId", "fullName", "status", "paymentChannel", "paymentStatus", "amountDue", "createdAt", "updatedAt"]
+    },
+    "Article": {
+      "title": "Article",
+      "description": "Public news or post-project recap with draft/pending_review/published approval workflow",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "sourceProjectId": { "type": "string", "maxLength": 128 },
+        "articleType": { "type": "string", "enum": ["news", "campaign_promo", "project_recap"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "excerpt": { "type": "string", "maxLength": 500 },
+        "content": { "type": "string", "maxLength": 15000 },
+        "coverImage": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 60 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "published": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "pending_review", "published"] },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "articleType", "title", "excerpt", "content", "category", "authorId", "authorName", "published", "createdAt", "updatedAt"]
+    },
+    "VaultFolder": {
+      "title": "VaultFolder",
+      "description": "Personal or Team collection folder in Web 3 Vault scoped by orgId",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "scope": { "type": "string", "enum": ["personal", "team"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "sharedWithUids": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 128 } },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "scope", "ownerId", "createdAt"]
+    },
+    "VaultPermission": {
+      "title": "VaultPermission",
+      "description": "Passbolt-style RBAC permission on a Vault folder",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "access": { "type": "string", "enum": ["read", "update", "owner"] },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "access", "grantedBy", "createdAt"]
+    },
+    "VaultItem": {
+      "title": "VaultItem",
+      "description": "Credential item stored in Web 3 Vault scoped by orgId",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "enum": ["personal", "team"] },
+        "sharedWithUids": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 128 } },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "username": { "type": "string", "maxLength": 160 },
+        "url": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "encryptedPassword": { "type": "string", "maxLength": 2000 },
+        "totpSecret": { "type": "string", "maxLength": 256 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "passwordStrength": { "type": "string", "enum": ["weak", "fair", "strong"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "folderId", "scope", "title", "username", "encryptedPassword", "ownerId", "createdAt", "updatedAt"]
+    },
+    "VaultAuditLog": {
+      "title": "VaultAuditLog",
+      "description": "Immutable activity audit log for Web 3 Vault scoped by orgId",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "itemTitle": { "type": "string", "maxLength": 160 },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["read", "copy", "create", "update", "delete", "share", "import_kdbx", "export_kdbx"] },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "detail": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "actorUid", "actorName", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users_public/{uid}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public user display profiles with primaryOrgId shared across Portal, Hub, and Vault"
+    },
+    "/users_private/{uid}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-isolated PII including email, phone, LINE userId, and PDPA consent"
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Organization workspaces for Multi-Org collaboration and Google Calendar target"
+    },
+    "/organizations/{orgId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/OrgMember" },
+      "description": "Per-organization member roles and invite join history"
+    },
+    "/org_invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/OrgInvite" },
+      "description": "Auto-join invitation codes (/join/{inviteCode})"
+    },
+    "/org_roles/{uid}": {
+      "schema": { "$ref": "#/entities/OrgRole" },
+      "description": "Authoritative cross-app RBAC role document"
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Internal activist/PR projects scoped by orgId"
+    },
+    "/projects/{projectId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/ProjectMember" },
+      "description": "Project membership Master Gate"
+    },
+    "/projects/{projectId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/ProjectTask" },
+      "description": "Asana-style tasks inside a project"
+    },
+    "/threads/{threadId}": {
+      "schema": { "$ref": "#/entities/DiscussionThread" },
+      "description": "Discussion board threads scoped by orgId"
+    },
+    "/threads/{threadId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/ThreadComment" },
+      "description": "Replies within a discussion thread"
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Public free-only campaigns/events published from Web 2 to Web 1"
+    },
+    "/campaigns/{campaignId}/registrations/{uid}": {
+      "schema": { "$ref": "#/entities/CampaignRegistration" },
+      "description": "Participant registrations, QR passes, self-cancellation, and check-in / walk-in records"
+    },
+    "/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/Article" },
+      "description": "Public news and post-project wrap-up articles"
+    },
+    "/vault_folders/{folderId}": {
+      "schema": { "$ref": "#/entities/VaultFolder" },
+      "description": "Web 3 Vault personal and team folders scoped by orgId"
+    },
+    "/vault_folders/{folderId}/permissions/{uid}": {
+      "schema": { "$ref": "#/entities/VaultPermission" },
+      "description": "Passbolt-style folder permissions"
+    },
+    "/vault_items/{itemId}": {
+      "schema": { "$ref": "#/entities/VaultItem" },
+      "description": "Encrypted credential items scoped by orgId"
+    },
+    "/vault_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/VaultAuditLog" },
+      "description": "Immutable vault audit trail scoped by orgId"
+    }
+  }
+}
