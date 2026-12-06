@@ -6,6 +6,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  updateDoc,
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -14,17 +15,27 @@ import {
   AlertCircle,
   Calendar,
   CalendarPlus,
+  Check,
   CheckCircle2,
   Download,
   ExternalLink,
   FileText,
   MapPin,
   QrCode,
+  Search,
+  Share2,
   ShieldCheck,
   Ticket,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
+import {
+  formatCampaignDateDisplay,
+  formatDateDDMMYYYY,
+  formatDateTimeDDMMYYYY,
+  formatTimeHHMM,
+} from '../lib/dateFormat';
 import {
   db,
   handleFirestoreError,
@@ -32,14 +43,16 @@ import {
   stripUndefined,
 } from '../lib/firebase';
 import {
+  buildCampaignCalendarInput,
+  buildGoogleCalendarTemplateUrl,
   createCalendarEvent,
+  downloadCalendarIcs,
   listCalendars,
-  parseCampaignDateRange,
-  toLocalDateTimeInput,
   type CalendarListEntry,
 } from '../lib/googleCalendar';
 import {
   connectGoogleWorkspace,
+  formatGoogleWorkspaceAuthError,
   getWorkspaceAccessToken,
   initWorkspaceAuth,
 } from '../lib/googleWorkspace';
@@ -49,11 +62,17 @@ import {
   generateCheckInToken,
   generateParticipantCode,
 } from '../lib/registrationUtils';
+import {
+  computeCampaignCountsFromRegistrations,
+  getCampaignAttendanceDisplay,
+  needsCampaignCountReconciliation,
+} from '../lib/campaignStats';
 import { HERO_CIVIC_IMG, STARTER_ARTICLES, STARTER_CAMPAIGNS } from '../lib/seedData';
 import type {
   Article,
   Campaign,
   CampaignRegistration,
+  OrgRoleType,
   UserPrivate,
   UserPublic,
 } from '../types';
@@ -63,23 +82,117 @@ import { GoogleWorkspaceSignInButton } from './GoogleWorkspaceSignInButton';
 interface PortalAppProps {
   currentUser: UserPublic | null;
   userEmail: string;
+  userRole?: OrgRoleType;
   onRequireAuth: () => void;
 }
+
+const ResilientCoverImage: React.FC<{
+  src?: string;
+  alt: string;
+  className?: string;
+}> = ({ src, alt, className = 'w-full h-full object-cover' }) => {
+  const [failed, setFailed] = useState(false);
+
+  if (failed || !src) {
+    return (
+      <div
+        role="img"
+        aria-label={alt}
+        className="w-full h-full flex flex-col items-center justify-center gap-2 p-6 bg-gradient-to-br from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-900 text-slate-500 dark:text-slate-400 text-center"
+      >
+        <FileText className="w-7 h-7 opacity-60" />
+        <span className="text-xs font-medium line-clamp-2 max-w-[22ch]">{alt}</span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+};
+
+function formatFeedTimestamp(iso?: string): string {
+  if (!iso) return 'ล่าสุด';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return 'ล่าสุด';
+  const now = new Date();
+  const diffMs = now.getTime() - ts;
+  if (diffMs >= 0 && diffMs < 60 * 60 * 1000) {
+    const mins = Math.max(1, Math.floor(diffMs / 60000));
+    return `${mins} นาทีที่แล้ว`;
+  }
+  if (formatDateDDMMYYYY(ts) === formatDateDDMMYYYY(now)) {
+    return `วันนี้ · ${formatTimeHHMM(ts)} น.`;
+  }
+  return formatDateDDMMYYYY(ts);
+}
+
+function getAvatarInitials(name?: string): string {
+  const clean = (name || 'CM').trim();
+  if (!clean) return 'CM';
+  if (/^[A-Za-z]/.test(clean)) {
+    const parts = clean.split(/\s+/);
+    return parts.length > 1 ? `${parts[0][0]}${parts[1][0]}`.toUpperCase() : clean.slice(0, 2).toUpperCase();
+  }
+  return clean.slice(0, 2);
+}
+
+type FeedPost =
+  | {
+      key: string;
+      kind: 'article';
+      category: string;
+      createdAt: string;
+      orderWeight: number;
+      article: Article;
+    }
+  | {
+      key: string;
+      kind: 'campaign';
+      category: string;
+      createdAt: string;
+      orderWeight: number;
+      campaign: Campaign;
+    };
 
 export const PortalApp: React.FC<PortalAppProps> = ({
   currentUser,
   userEmail,
+  userRole = 'public',
   onRequireAuth,
 }) => {
+  const isTeamStaff =
+    Boolean(currentUser) &&
+    (userRole === 'member' ||
+      userRole === 'editor' ||
+      userRole === 'lead' ||
+      userRole === 'admin');
   const [campaigns, setCampaigns] = useState<Campaign[]>(STARTER_CAMPAIGNS);
   const [articles, setArticles] = useState<Article[]>(STARTER_ARTICLES);
   const [myRegistrations, setMyRegistrations] = useState<Record<string, CampaignRegistration>>({});
   const [userPrivate, setUserPrivate] = useState<UserPrivate | null>(null);
   const [loading, setLoading] = useState(true);
+  const [applicantModalCampaign, setApplicantModalCampaign] = useState<Campaign | null>(null);
+  const [loadedRosterCampaignId, setLoadedRosterCampaignId] = useState<string>('');
+  const [applicantRoster, setApplicantRoster] = useState<CampaignRegistration[]>([]);
+  const [applicantRosterFilter, setApplicantRosterFilter] = useState<
+    'all' | 'confirmed' | 'checked_in' | 'cancelled'
+  >('all');
+  const [applicantRosterLoading, setApplicantRosterLoading] = useState(false);
+  const [applicantRosterError, setApplicantRosterError] = useState('');
 
   const [activeFilter, setActiveFilter] = useState<
     'all' | 'campaigns' | 'news' | 'calendar' | 'mine'
   >('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [copiedPostId, setCopiedPostId] = useState<string | null>(null);
   const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
   const [checkoutCampaign, setCheckoutCampaign] = useState<Campaign | null>(null);
 
@@ -271,6 +384,69 @@ export const PortalApp: React.FC<PortalAppProps> = ({
     };
   }, [currentUser, campaigns]);
 
+  // Subscribe to applicant roster when team staff opens the applicants modal for a campaign
+  useEffect(() => {
+    if (!applicantModalCampaign || !isTeamStaff) {
+      setApplicantRoster([]);
+      setLoadedRosterCampaignId('');
+      setApplicantRosterError('');
+      setApplicantRosterLoading(false);
+      return;
+    }
+
+    const activeCampId = applicantModalCampaign.id;
+    setApplicantRosterFilter('all');
+    setApplicantRosterLoading(true);
+    setApplicantRosterError('');
+    const unsub = onSnapshot(
+      collection(db, 'campaigns', activeCampId, 'registrations'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as CampaignRegistration)
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        setApplicantRoster(list);
+        setLoadedRosterCampaignId(activeCampId);
+        setApplicantRosterLoading(false);
+      },
+      (err) => {
+        setLoadedRosterCampaignId('');
+        setApplicantRosterLoading(false);
+        setApplicantRosterError(err instanceof Error ? err.message : 'ไม่สามารถโหลดรายชื่อผู้สมัครได้');
+        try {
+          handleFirestoreError(
+            err,
+            OperationType.LIST,
+            `campaigns/${activeCampId}/registrations`
+          );
+        } catch (logged) {
+          console.error(logged);
+        }
+      }
+    );
+
+    return () => unsub();
+  }, [applicantModalCampaign, isTeamStaff]);
+
+  // Reconcile campaign applicant & attendee counters with actual registrations when roster is loaded
+  useEffect(() => {
+    if (
+      !applicantModalCampaign ||
+      !isTeamStaff ||
+      loadedRosterCampaignId !== applicantModalCampaign.id
+    ) {
+      return;
+    }
+    const diff = needsCampaignCountReconciliation(applicantModalCampaign, applicantRoster);
+    if (!diff.needsSync && applicantModalCampaign.checkedInCount !== undefined) return;
+    void updateDoc(doc(db, 'campaigns', applicantModalCampaign.id), {
+      confirmedCount: diff.nextConfirmedCount,
+      checkedInCount: diff.nextCheckedInCount,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {
+      // Ignore silent reconciliation failures if campaign doc is starter-only
+    });
+  }, [applicantModalCampaign, applicantRoster, loadedRosterCampaignId, isTeamStaff]);
+
   const currentCheckoutReg = checkoutCampaign ? myRegistrations[checkoutCampaign.id] : undefined;
 
   // Generate QR Code Data URL whenever viewing an active pass
@@ -310,13 +486,118 @@ export const PortalApp: React.FC<PortalAppProps> = ({
     };
   }, [checkoutCampaign, currentCheckoutReg]);
 
-  const leadArticle = useMemo(() => {
-    return articles[0] || STARTER_ARTICLES[0];
-  }, [articles]);
+  const unifiedFeed = useMemo<FeedPost[]>(() => {
+    const articlePosts: FeedPost[] = articles.map((art, index) => ({
+      key: `art_${art.id}`,
+      kind: 'article',
+      category: (art.category || 'ข่าวสาร').trim(),
+      createdAt: art.createdAt || '',
+      // Interleave articles & campaigns cleanly when created at the same starter timestamp
+      orderWeight: index * 2,
+      article: art,
+    }));
 
-  const secondaryArticles = useMemo(() => {
-    return articles.slice(1);
-  }, [articles]);
+    const campaignPosts: FeedPost[] = campaigns.map((camp, index) => ({
+      key: `camp_${camp.id}`,
+      kind: 'campaign',
+      category: (camp.category || 'กิจกรรมภาคพลเมือง').trim(),
+      createdAt: camp.createdAt || '',
+      orderWeight: index * 2 + 1,
+      campaign: camp,
+    }));
+
+    return [...articlePosts, ...campaignPosts].sort((a, b) => {
+      const timeDiff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+      if (Math.abs(timeDiff) > 2000) return timeDiff;
+      return a.orderWeight - b.orderWeight;
+    });
+  }, [articles, campaigns]);
+
+  const { availableCategories, categoryCounts } = useMemo(() => {
+    const counts: Record<string, number> = { all: unifiedFeed.length };
+    const ordered: string[] = [];
+
+    for (const post of unifiedFeed) {
+      const cat = post.category || 'ทั่วไป';
+      if (counts[cat] === undefined) {
+        ordered.push(cat);
+        counts[cat] = 0;
+      }
+      counts[cat] += 1;
+    }
+
+    return { availableCategories: ordered, categoryCounts: counts };
+  }, [unifiedFeed]);
+
+  // Reset selectedCategory back to 'all' if category disappears on live Firestore updates
+  useEffect(() => {
+    if (selectedCategory !== 'all' && !availableCategories.includes(selectedCategory)) {
+      setSelectedCategory('all');
+    }
+  }, [availableCategories, selectedCategory]);
+
+  const filteredFeed = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+
+    return unifiedFeed.filter((post) => {
+      if (activeFilter === 'campaigns' && post.kind !== 'campaign') return false;
+      if (activeFilter === 'news' && post.kind !== 'article') return false;
+      if (selectedCategory !== 'all' && post.category !== selectedCategory) return false;
+
+      if (!q) return true;
+
+      if (post.kind === 'article') {
+        const a = post.article;
+        const haystack = [a.title, a.excerpt, a.content, a.category, a.authorName]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(q);
+      }
+
+      const c = post.campaign;
+      const haystack = [c.title, c.summary, c.content, c.category, c.location, c.eventDate]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [unifiedFeed, activeFilter, selectedCategory, searchQuery]);
+
+  const handleSearchChange = (value: string) => {
+    setSearchQuery(value);
+    if (activeFilter === 'calendar' || activeFilter === 'mine') {
+      setActiveFilter('all');
+    }
+  };
+
+  const handleSelectCategory = (category: string) => {
+    setSelectedCategory(category);
+    if (activeFilter === 'calendar' || activeFilter === 'mine') {
+      setActiveFilter('all');
+    }
+  };
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSelectedCategory('all');
+    if (activeFilter === 'calendar' || activeFilter === 'mine') {
+      setActiveFilter('all');
+    }
+  };
+
+  const handleSharePost = async (postKey: string, title: string, summary: string) => {
+    const shareText = `${title}\n${summary}\n— Change makers`;
+    try {
+      await navigator.clipboard.writeText(shareText);
+      setCopiedPostId(postKey);
+      window.setTimeout(() => {
+        setCopiedPostId((prev) => (prev === postKey ? null : prev));
+      }, 2000);
+    } catch {
+      // Clipboard fallback ignored silently if blocked by browser permissions
+    }
+  };
 
   const loadPortalCalendars = useCallback(async () => {
     if (!getWorkspaceAccessToken()) return;
@@ -334,29 +615,13 @@ export const PortalApp: React.FC<PortalAppProps> = ({
   }, []);
 
   const openAddCampaignToCalendar = async (camp: Campaign) => {
-    const parsed = parseCampaignDateRange(camp.eventDate);
-    let startLocal = parsed.startDateTimeLocal;
-    let endLocal = parsed.endDateTimeLocal;
-    if (camp.eventStartAt) {
-      const exactStart = toLocalDateTimeInput(camp.eventStartAt);
-      if (exactStart) {
-        startLocal = exactStart;
-        const startMs = Date.parse(camp.eventStartAt);
-        if (Number.isFinite(startMs)) {
-          const threeHoursLater = new Date(startMs + 3 * 60 * 60 * 1000).toISOString();
-          endLocal = toLocalDateTimeInput(threeHoursLater) || endLocal;
-        }
-      }
-    }
-
+    const prefill = buildCampaignCalendarInput(camp);
     setPendingCalendarCampaign(camp);
-    setCalDraftTitle(camp.title);
-    setCalDraftStart(startLocal);
-    setCalDraftEnd(endLocal);
-    setCalDraftLocation(camp.location || '');
-    setCalDraftNotes(
-      `${camp.summary}${camp.eventDate ? `\nกำหนดการ: ${camp.eventDate}` : ''}`
-    );
+    setCalDraftTitle(prefill.summary);
+    setCalDraftStart(prefill.startDateTimeLocal || '');
+    setCalDraftEnd(prefill.endDateTimeLocal || '');
+    setCalDraftLocation(prefill.location || '');
+    setCalDraftNotes(prefill.description || '');
     setCalError('');
     setCalSuccessMsg('');
     setCalSuccessLink(null);
@@ -370,11 +635,11 @@ export const PortalApp: React.FC<PortalAppProps> = ({
     setWorkspaceConnecting(true);
     setCalError('');
     try {
-      await connectGoogleWorkspace();
+      await connectGoogleWorkspace({ portalCalendarOnly: true });
       setWorkspaceConnected(true);
       await loadPortalCalendars();
     } catch (err) {
-      setCalError(err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Google Calendar ได้');
+      setCalError(formatGoogleWorkspaceAuthError(err, 'Google Calendar'));
     } finally {
       setWorkspaceConnecting(false);
     }
@@ -677,19 +942,6 @@ export const PortalApp: React.FC<PortalAppProps> = ({
     return 'รอตรวจสอบ';
   };
 
-  const renderRegStatusBadgeClass = (reg: CampaignRegistration) => {
-    if (reg.status === 'checked_in') {
-      return 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
-    }
-    if (reg.status === 'confirmed') {
-      return 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800';
-    }
-    if (reg.status === 'cancelled') {
-      return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700';
-    }
-    return 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800';
-  };
-
   const registeredCampaigns = useMemo(() => {
     return campaigns.filter((c) => Boolean(myRegistrations[c.id]));
   }, [campaigns, myRegistrations]);
@@ -702,88 +954,173 @@ export const PortalApp: React.FC<PortalAppProps> = ({
   }, [registeredCampaigns, myRegistrations]);
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-8 pb-24 md:pb-12">
-      {/* Editorial Hero Section */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-        <div className="lg:col-span-7 relative min-h-[240px] sm:min-h-[320px] bg-slate-200 dark:bg-slate-800">
-          <img
-            src={leadArticle.coverImage || HERO_CIVIC_IMG}
-            alt={leadArticle.title}
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
-          />
-        </div>
-        <div className="lg:col-span-5 p-6 sm:p-8 flex flex-col justify-between gap-5">
-          <div className="space-y-3">
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <span>{leadArticle.category}</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {leadArticle.articleType === 'project_recap' ? 'สรุปผลโครงการ' : 'ข่าวสารหลัก'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{leadArticle.authorName}</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 leading-tight [text-wrap:balance]">
-              {leadArticle.title}
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-6 pb-24 md:pb-12">
+      {/* TOP SEARCH + CATEGORY FILTER + FEED TABS BAR */}
+      <section
+        aria-label="ค้นหาและกรองข่าวสารและกิจกรรม"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="space-y-0.5">
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              ฟีดข่าวสารและกิจกรรม · Change makers
             </h1>
-            <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-              {leadArticle.excerpt}
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              อัปเดตข่าวองค์กร สรุปผลโครงการ และกิจกรรมอาสาสมัครล่าสุด
             </p>
           </div>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setSelectedArticle(leadArticle)}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-colors whitespace-nowrap"
-            >
-              อ่านเรื่องราวฉบับเต็ม
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveFilter('campaigns')}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-            >
-              ดูกิจกรรมที่เปิดรับ
-            </button>
+          <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+            แสดง {filteredFeed.length} / {unifiedFeed.length} โพสต์
+          </span>
+        </div>
+
+        {/* Search Field + Category Dropdown Filter */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="relative flex-1 min-w-0">
+            <Search
+              aria-hidden="true"
+              className="w-4 h-4 text-slate-400 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => handleSearchChange(e.target.value)}
+              placeholder="ค้นหาข่าว กิจกรรม สถานที่ หรือเนื้อหา..."
+              aria-label="ค้นหาข่าวและกิจกรรม"
+              className="w-full min-h-[44px] pl-10 pr-10 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => handleSearchChange('')}
+                aria-label="ล้างคำค้นหา"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center absolute right-0 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
+
+          <div className="sm:w-60 shrink-0">
+            <select
+              value={selectedCategory}
+              onChange={(e) => handleSelectCategory(e.target.value)}
+              aria-label="กรองตามหมวดหมู่ในการค้นหา"
+              className="w-full min-h-[44px] px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="all">ทุกหมวดหมู่ ({categoryCounts.all || 0})</option>
+              {availableCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat} ({categoryCounts[cat] || 0})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Clickable Category Filter Buttons */}
+        <div
+          role="tablist"
+          aria-label="เลือกหมวดหมู่ข่าวและกิจกรรม"
+          className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl overflow-x-auto max-w-full scroll-px-1 no-scrollbar"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedCategory === 'all'}
+            onClick={() => handleSelectCategory('all')}
+            className={`min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 tabular-nums ${
+              selectedCategory === 'all'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <span>ทุกหมวดหมู่</span>
+            <span>({categoryCounts.all || 0})</span>
+          </button>
+
+          {availableCategories.map((cat) => {
+            const active = selectedCategory === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => handleSelectCategory(active ? 'all' : cat)}
+                className={`min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 tabular-nums ${
+                  active
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <span>{cat}</span>
+                <span>({categoryCounts[cat] || 0})</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Feed Scope Tabs */}
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="tablist"
+            aria-label="หมวดหมู่กิจกรรม"
+            className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl overflow-x-auto max-w-full scroll-px-1 no-scrollbar"
+          >
+            {[
+              { id: 'all' as const, label: 'ทั้งหมด' },
+              { id: 'campaigns' as const, label: 'กิจกรรมเปิดรับสมัคร' },
+              { id: 'news' as const, label: 'ข่าวและสรุปผลโครงการ' },
+              { id: 'calendar' as const, label: 'ปฏิทินกิจกรรม' },
+              { id: 'mine' as const, label: 'กิจกรรมของฉัน', count: activeRegisteredCount },
+            ].map((tab) => {
+              const isSelected = activeFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => setActiveFilter(tab.id)}
+                  className={`min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center justify-center ${
+                    tab.count !== undefined ? 'gap-1 tabular-nums ' : ''
+                  }${
+                    isSelected
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {tab.count !== undefined && <span>({tab.count})</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          {(searchQuery || selectedCategory !== 'all') && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="min-h-[44px] sm:min-h-[36px] px-3 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
+            >
+              ล้างตัวกรอง
+            </button>
+          )}
         </div>
       </section>
 
-      {/* Segmented Filter Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl overflow-x-auto max-w-full">
-          {[
-            { id: 'all', label: 'ทั้งหมด' },
-            { id: 'campaigns', label: 'กิจกรรมเปิดรับสมัคร' },
-            { id: 'news', label: 'ข่าวและสรุปผลโครงการ' },
-            { id: 'calendar', label: 'ปฏิทินกิจกรรม' },
-            { id: 'mine', label: `กิจกรรมของฉัน (${activeRegisteredCount})` },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveFilter(tab.id as typeof activeFilter)}
-              className={`min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                activeFilter === tab.id
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {[1, 2].map((i) => (
-            <div
-              key={i}
-              className="h-80 rounded-2xl bg-slate-200/60 dark:bg-slate-800/60 animate-pulse"
-            />
-          ))}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-8 space-y-4">
+            {[1, 2].map((i) => (
+              <div
+                key={i}
+                className="h-80 rounded-2xl bg-slate-200/60 dark:bg-slate-800/60 animate-pulse"
+              />
+            ))}
+          </div>
+          <div className="lg:col-span-4 h-64 rounded-2xl bg-slate-200/60 dark:bg-slate-800/60 animate-pulse" />
         </div>
       ) : null}
 
@@ -856,8 +1193,8 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2 text-xs text-slate-500">
-                          <span>{camp.eventDate || 'ตามกำหนดการ'}</span>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                          <span>{formatCampaignDateDisplay(camp)}</span>
                           <span aria-hidden="true">·</span>
                           <span>สมัครฟรี</span>
                         </div>
@@ -866,46 +1203,59 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                         </h3>
                       </div>
                       <span
-                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap ${renderRegStatusBadgeClass(
-                          reg
-                        )}`}
+                        className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                          reg.status === 'checked_in'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : reg.status === 'confirmed'
+                            ? 'text-teal-700 dark:text-teal-400'
+                            : reg.status === 'cancelled'
+                            ? 'text-slate-500 dark:text-slate-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
                       >
+                        {reg.status === 'checked_in' || reg.status === 'confirmed' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        ) : reg.status === 'cancelled' ? (
+                          <X className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        )}
                         {renderRegStatusText(reg)}
                       </span>
                     </div>
 
-                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 text-xs space-y-1.5">
+                    <dl className="border-y border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                       {reg.participantCode && !isCancelled && (
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500">รหัสตั๋วเช็กอิน</span>
-                          <span className="font-mono font-bold text-sm text-blue-600 dark:text-blue-400">
+                        <div className="py-2 flex items-center justify-between gap-2">
+                          <dt className="text-slate-500">รหัสตั๋วเช็กอิน</dt>
+                          <dd className="font-mono-tabular font-bold text-sm text-blue-600 dark:text-blue-400">
                             {reg.participantCode}
-                          </span>
+                          </dd>
                         </div>
                       )}
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-500">ชื่อผู้สมัคร</span>
-                        <span className="font-medium text-slate-800 dark:text-slate-100">
+                      <div className="py-2 flex items-center justify-between gap-2">
+                        <dt className="text-slate-500">ชื่อผู้สมัคร</dt>
+                        <dd className="font-medium text-slate-800 dark:text-slate-100 truncate">
                           {reg.fullName}
-                        </span>
+                        </dd>
                       </div>
                       {reg.lineUserId && (
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500">LINE ID หน้างาน</span>
-                          <span className="font-mono text-slate-700 dark:text-slate-200">
+                        <div className="py-2 flex items-center justify-between gap-2">
+                          <dt className="text-slate-500">LINE ID หน้างาน</dt>
+                          <dd className="font-mono text-slate-700 dark:text-slate-200 truncate">
                             {reg.lineUserId}
-                          </span>
+                          </dd>
                         </div>
                       )}
                       {reg.checkedInAt && (
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500">เวลาเช็กอิน</span>
-                          <span className="font-mono text-emerald-700 dark:text-emerald-400">
-                            {new Date(reg.checkedInAt).toLocaleString('th-TH')}
-                          </span>
+                        <div className="py-2 flex items-center justify-between gap-2">
+                          <dt className="text-slate-500">เวลาเช็กอิน</dt>
+                          <dd className="font-mono-tabular text-emerald-700 dark:text-emerald-400">
+                            {formatDateTimeDDMMYYYY(reg.checkedInAt)}
+                          </dd>
                         </div>
                       )}
-                    </div>
+                    </dl>
 
                     {isConfirming && (
                       <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 space-y-2.5">
@@ -992,125 +1342,322 @@ export const PortalApp: React.FC<PortalAppProps> = ({
         </section>
       )}
 
-      {/* Active Campaigns Grid */}
-      {(activeFilter === 'all' || activeFilter === 'campaigns') && (
-        <section className="space-y-4">
-          <div className="flex items-baseline justify-between gap-4">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-              โครงการและกิจกรรมที่เปิดรับสมัคร
-            </h2>
-            <span className="text-xs text-slate-500 tabular-nums">
-              {campaigns.length} กิจกรรม
-            </span>
-          </div>
+      {/* SOCIAL FEED STREAM (Facebook / Twitter Post Layout) + COMPANION SIDEBAR */}
+      {(activeFilter === 'all' || activeFilter === 'campaigns' || activeFilter === 'news') && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Main Social Feed Stream */}
+          <section aria-label="ฟีดโพสต์ข่าวและกิจกรรม" className="lg:col-span-8 space-y-4">
+            {filteredFeed.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-3">
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                  ไม่พบข่าวหรือกิจกรรมที่ตรงกับคำค้นหาหรือหมวดหมู่ที่เลือก
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  ลองเปลี่ยนคำค้นหา หรือเลือกดูโพสต์จากทุกหมวดหมู่
+                </p>
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 active:scale-[0.98] transition-all duration-150"
+                >
+                  ล้างตัวกรองทั้งหมด
+                </button>
+              </div>
+            ) : (
+              filteredFeed.map((post) => {
+                if (post.kind === 'article') {
+                  const art = post.article;
+                  const typeLabel =
+                    art.articleType === 'project_recap'
+                      ? 'สรุปผลโครงการ'
+                      : art.articleType === 'campaign_promo'
+                      ? 'ประชาสัมพันธ์กิจกรรม'
+                      : 'ข่าวสารองค์กร';
+                  const isCopied = copiedPostId === post.key;
 
-          {campaigns.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-500">
-              ยังไม่มีกิจกรรมที่เผยแพร่ในขณะนี้
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {campaigns.map((camp) => {
+                  return (
+                    <article
+                      key={post.key}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden"
+                    >
+                      {/* Post Header (Facebook / Twitter style) */}
+                      <div className="p-4 sm:px-5 sm:pt-5 sm:pb-3 flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div
+                            aria-hidden="true"
+                            className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center shrink-0"
+                          >
+                            {getAvatarInitials(art.authorName)}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm">
+                              <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {art.authorName || 'กองบรรณาธิการ Change makers'}
+                              </span>
+                              <span aria-hidden="true" className="text-slate-400">
+                                ·
+                              </span>
+                              <span className="text-xs font-medium text-blue-600 dark:text-blue-400">
+                                {typeLabel}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              <time dateTime={art.createdAt} className="font-mono-tabular">
+                                {formatFeedTimestamp(art.createdAt)}
+                              </time>
+                              <span aria-hidden="true">·</span>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectCategory(post.category)}
+                                className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline font-medium"
+                              >
+                                {post.category}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Post Copy */}
+                      <div className="px-4 sm:px-5 pb-3.5 space-y-2">
+                        <h2
+                          onClick={() => setSelectedArticle(art)}
+                          className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                        >
+                          {art.title}
+                        </h2>
+                        <p className="text-[15px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                          {art.excerpt}
+                        </p>
+                        {art.content && art.content !== art.excerpt && (
+                          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2">
+                            {art.content}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Attached Post Media */}
+                      {art.coverImage && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedArticle(art)}
+                          aria-label={`เปิดอ่านบทความ: ${art.title}`}
+                          className="block w-full aspect-[16/9] bg-slate-100 dark:bg-slate-800 overflow-hidden border-y border-slate-100 dark:border-slate-800 group"
+                        >
+                          <ResilientCoverImage
+                            src={art.coverImage || HERO_CIVIC_IMG}
+                            alt={art.title}
+                            className="w-full h-full object-cover group-hover:scale-[1.01] transition-transform duration-200"
+                          />
+                        </button>
+                      )}
+
+                      {/* Post Action Footer */}
+                      <div className="px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedArticle(art)}
+                          className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs sm:text-sm font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <FileText className="w-4 h-4" />
+                          อ่านเรื่องราวฉบับเต็ม
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSharePost(post.key, art.title, art.excerpt)
+                          }
+                          className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                              คัดลอกแล้ว
+                            </>
+                          ) : (
+                            <>
+                              <Share2 className="w-4 h-4" />
+                              แชร์โพสต์
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                }
+
+                // Campaign / Event Feed Post
+                const camp = post.campaign;
                 const reg = myRegistrations[camp.id];
                 const isActiveReg =
                   reg && (reg.status === 'confirmed' || reg.status === 'checked_in');
-                const totalTaken = camp.confirmedCount || 0;
-                const remaining =
-                  camp.capacityMode === 'limited'
-                    ? Math.max(0, camp.maxParticipants - totalTaken)
-                    : null;
-                const isFull =
-                  camp.status !== 'published' ||
-                  (camp.capacityMode === 'limited' && remaining === 0);
+                const attendance = getCampaignAttendanceDisplay(camp);
+                const isFull = camp.status !== 'published' || attendance.isFull;
+                const isCopied = copiedPostId === post.key;
 
                 return (
                   <article
-                    key={camp.id}
-                    className="flex flex-col justify-between bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden"
+                    key={post.key}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden"
                   >
-                    <div>
-                      <div className="aspect-[16/9] bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                        <img
-                          src={camp.coverImage || HERO_CIVIC_IMG}
-                          alt={camp.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <div className="p-5 sm:p-6 space-y-3">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                          <span>{camp.category || 'กิจกรรมภาคพลเมือง'}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-medium text-teal-700 dark:text-teal-400">
-                            สมัครฟรีไม่มีค่าใช้จ่าย
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">
-                            {camp.capacityMode === 'unlimited'
-                              ? `ผู้สมัคร ${totalTaken} คน (ไม่จำกัดจำนวน)`
-                              : `เหลือ ${remaining} / ${camp.maxParticipants} ที่นั่ง`}
-                          </span>
+                    {/* Post Header */}
+                    <div className="p-4 sm:px-5 sm:pt-5 sm:pb-3 flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div
+                          aria-hidden="true"
+                          className="w-10 h-10 rounded-full bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 font-semibold text-xs flex items-center justify-center shrink-0"
+                        >
+                          CM
                         </div>
-
-                        <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug">
-                          {camp.title}
-                        </h3>
-                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                          {camp.summary}
-                        </p>
-
-                        <div className="pt-1 space-y-1 text-xs text-slate-500 dark:text-slate-400">
-                          {camp.eventDate && (
-                            <div className="flex items-center gap-2">
-                              <Calendar className="w-3.5 h-3.5 shrink-0" />
-                              <span>{camp.eventDate}</span>
-                            </div>
-                          )}
-                          {camp.location && (
-                            <div className="flex items-center gap-2">
-                              <MapPin className="w-3.5 h-3.5 shrink-0" />
-                              <span>{camp.location}</span>
-                            </div>
-                          )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              Change makers · กิจกรรมอาสา
+                            </span>
+                            <span aria-hidden="true" className="text-slate-400">
+                              ·
+                            </span>
+                            <span className="text-xs font-medium text-teal-700 dark:text-teal-400">
+                              สมัครฟรีไม่มีค่าใช้จ่าย
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            <time dateTime={camp.createdAt} className="font-mono-tabular">
+                              {formatFeedTimestamp(camp.createdAt)}
+                            </time>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectCategory(post.category)}
+                              className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline font-medium"
+                            >
+                              {post.category}
+                            </button>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums font-medium text-slate-700 dark:text-slate-200">
+                              {attendance.combinedFeedLabel}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </div>
 
-                    <div className="px-5 sm:px-6 pb-5 sm:pb-6 pt-3 flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-100 dark:border-slate-800">
-                      {isActiveReg ? (
-                        <span className="text-xs font-medium text-teal-700 dark:text-teal-400">
-                          {renderRegStatusText(reg)}
-                          {reg.participantCode ? ` (${reg.participantCode})` : ''}
-                        </span>
-                      ) : reg?.status === 'cancelled' ? (
-                        <span className="text-xs text-slate-500">
-                          เคยยกเลิกสิทธิ์ (สมัครใหม่ได้)
-                        </span>
-                      ) : (
-                        <span className="text-xs text-slate-500">
-                          {camp.status !== 'published'
-                            ? 'ปิดรับสมัครแล้ว'
-                            : isFull
-                            ? 'ที่นั่งเต็มแล้ว'
-                            : 'เปิดรับลงทะเบียน'}
-                        </span>
-                      )}
+                    {/* Post Copy + Inline Event Details */}
+                    <div className="px-4 sm:px-5 pb-3.5 space-y-2.5">
+                      <h2
+                        onClick={() => openCheckout(camp)}
+                        className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                      >
+                        {camp.title}
+                      </h2>
+                      <p className="text-[15px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                        {camp.summary}
+                      </p>
 
-                      <div className="flex items-center gap-2 ml-auto">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs text-slate-600 dark:text-slate-300">
+                        {formatCampaignDateDisplay(camp, '') && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>{formatCampaignDateDisplay(camp)}</span>
+                          </span>
+                        )}
+                        {camp.location && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>{camp.location}</span>
+                          </span>
+                        )}
+                        <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200 tabular-nums">
+                          <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <span>{attendance.applicantLabel}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span>{attendance.attendeeLabel}</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Attached Event Media */}
+                    <button
+                      type="button"
+                      onClick={() => openCheckout(camp)}
+                      aria-label={`เปิดรายละเอียดกิจกรรม: ${camp.title}`}
+                      className="block w-full aspect-[16/9] bg-slate-100 dark:bg-slate-800 overflow-hidden border-y border-slate-100 dark:border-slate-800 group"
+                    >
+                      <ResilientCoverImage
+                        src={camp.coverImage || HERO_CIVIC_IMG}
+                        alt={camp.title}
+                        className="w-full h-full object-cover group-hover:scale-[1.01] transition-transform duration-200"
+                      />
+                    </button>
+
+                    {/* Post Action Footer */}
+                    <div className="px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-100 dark:border-slate-800">
+                      <div className="text-xs">
+                        {isActiveReg ? (
+                          <span className="font-medium text-teal-700 dark:text-teal-400">
+                            {renderRegStatusText(reg)}
+                            {reg.participantCode ? ` (${reg.participantCode})` : ''}
+                          </span>
+                        ) : reg?.status === 'cancelled' ? (
+                          <span className="text-slate-500">เคยยกเลิกสิทธิ์ (สมัครใหม่ได้)</span>
+                        ) : (
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {camp.status !== 'published'
+                              ? 'ปิดรับสมัครแล้ว'
+                              : isFull
+                              ? 'ที่นั่งเต็มแล้ว'
+                              : 'เปิดรับลงทะเบียน'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 ml-auto">
+                        {isTeamStaff && (
+                          <button
+                            type="button"
+                            onClick={() => setApplicantModalCampaign(camp)}
+                            className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums"
+                          >
+                            <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                            รายชื่อผู้สมัคร/ผู้เข้าร่วม ({attendance.applicantCount})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSharePost(post.key, camp.title, camp.summary)
+                          }
+                          className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                              คัดลอกแล้ว
+                            </>
+                          ) : (
+                            <>
+                              <Share2 className="w-3.5 h-3.5" />
+                              แชร์
+                            </>
+                          )}
+                        </button>
                         <button
                           type="button"
                           onClick={() => void openAddCampaignToCalendar(camp)}
                           title="เพิ่มกิจกรรมนี้ลง Google Calendar"
-                          className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+                          className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap"
                         >
-                          <CalendarPlus className="w-3.5 h-3.5 text-blue-600" />
+                          <CalendarPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                           เพิ่มลงปฏิทิน
                         </button>
                         <button
                           type="button"
                           disabled={!isActiveReg && isFull}
                           onClick={() => openCheckout(camp)}
-                          className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                          className={`min-h-[44px] sm:min-h-[38px] px-4 py-1.5 rounded-xl text-xs sm:text-sm font-medium active:scale-[0.98] transition-all duration-150 whitespace-nowrap ${
                             isActiveReg
                               ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90'
                               : isFull
@@ -1118,72 +1665,141 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                               : 'bg-blue-600 text-white hover:bg-blue-700'
                           }`}
                         >
-                          {isActiveReg ? 'ดูบัตร QR / จัดการสิทธิ์' : 'สมัครเข้าร่วมกิจกรรม'}
+                          {isActiveReg ? 'ดูบัตร QR' : 'สมัครเข้าร่วมกิจกรรม'}
                         </button>
                       </div>
                     </div>
                   </article>
                 );
-              })}
-            </div>
-          )}
-        </section>
-      )}
+              })
+            )}
+          </section>
 
-      {/* News & Post-Project Recap Section */}
-      {(activeFilter === 'all' || activeFilter === 'news') && (
-        <section className="space-y-4">
-          <div className="flex items-baseline justify-between gap-4">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-              ข่าวสารประชาสัมพันธ์และสรุปผลหลังจบโครงการ
-            </h2>
-            <span className="text-xs text-slate-500 tabular-nums">
-              {articles.length} บทความ
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {(activeFilter === 'news' ? articles : secondaryArticles).map((art) => (
-              <article
-                key={art.id}
-                onClick={() => setSelectedArticle(art)}
-                className="cursor-pointer group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col sm:flex-row"
-              >
-                <div className="sm:w-44 h-44 sm:h-auto shrink-0 bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <img
-                    src={art.coverImage || HERO_CIVIC_IMG}
-                    alt={art.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
-                  />
-                </div>
-                <div className="p-5 flex flex-col justify-between gap-3">
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <span>
-                        {art.articleType === 'project_recap'
-                          ? 'สรุปผลโครงการ (จาก Web 2)'
-                          : 'ข่าวสาร'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{art.category}</span>
-                    </div>
-                    <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 transition-colors">
-                      {art.title}
-                    </h3>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
-                      {art.excerpt}
-                    </p>
-                  </div>
-                  <span className="text-xs font-medium text-blue-600 inline-flex items-center gap-1">
-                    <FileText className="w-3.5 h-3.5" />
-                    อ่านต่อ
+          {/* Desktop Companion Sidebar (Right Rail) */}
+          <aside className="lg:col-span-4 space-y-4 lg:sticky lg:top-20">
+            {/* Category Quick Directory */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                หมวดหมู่ข่าวและกิจกรรม
+              </h2>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                <button
+                  type="button"
+                  onClick={() => handleSelectCategory('all')}
+                  className={`w-full min-h-[44px] sm:min-h-[38px] py-2 flex items-center justify-between gap-2 text-xs text-left transition-colors ${
+                    selectedCategory === 'all'
+                      ? 'font-semibold text-blue-600 dark:text-blue-400'
+                      : 'text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400'
+                  }`}
+                >
+                  <span>ทั้งหมด</span>
+                  <span className="font-mono-tabular text-slate-400">
+                    {categoryCounts.all || 0}
                   </span>
+                </button>
+                {availableCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => handleSelectCategory(selectedCategory === cat ? 'all' : cat)}
+                    className={`w-full min-h-[44px] sm:min-h-[38px] py-2 flex items-center justify-between gap-2 text-xs text-left transition-colors ${
+                      selectedCategory === cat
+                        ? 'font-semibold text-blue-600 dark:text-blue-400'
+                        : 'text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400'
+                    }`}
+                  >
+                    <span className="truncate">{cat}</span>
+                    <span className="font-mono-tabular text-slate-400">
+                      {categoryCounts[cat] || 0}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Upcoming Open Campaigns Snapshot */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  กิจกรรมเปิดรับเร็วๆ นี้
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter('campaigns')}
+                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  ดูทั้งหมด
+                </button>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {campaigns.slice(0, 3).map((camp) => {
+                  const sidebarAttendance = getCampaignAttendanceDisplay(camp);
+                  return (
+                    <button
+                      key={camp.id}
+                      type="button"
+                      onClick={() => openCheckout(camp)}
+                      className="w-full py-3 first:pt-1 last:pb-1 text-left space-y-1 hover:opacity-80 transition-opacity"
+                    >
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug line-clamp-2">
+                        {camp.title}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>{formatCampaignDateDisplay(camp)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono-tabular text-teal-700 dark:text-teal-400">
+                          {sidebarAttendance.applicantShortLabel} · {sidebarAttendance.attendeeLabel}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+                {campaigns.length === 0 && (
+                  <p className="py-4 text-xs text-slate-400">ยังไม่มีกิจกรรมที่เปิดรับ</p>
+                )}
+              </div>
+            </div>
+
+            {/* Quick Ticket Access */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                บัตรเข้าร่วมกิจกรรมของฉัน
+              </h2>
+              {currentUser ? (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    คุณมีสิทธิ์เข้าร่วมกิจกรรมที่ยืนยันแล้ว{' '}
+                    <span className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
+                      {activeRegisteredCount}
+                    </span>{' '}
+                    รายการ
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveFilter('mine')}
+                    className="w-full min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Ticket className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                    เปิดบัตร QR และจัดการสิทธิ์
+                  </button>
                 </div>
-              </article>
-            ))}
-          </div>
-        </section>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    เข้าสู่ระบบเพื่อสมัครเข้าร่วมกิจกรรมฟรีและรับบัตร QR เช็กอินหน้างานได้ทันที
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onRequireAuth}
+                    className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 active:scale-[0.98] transition-all duration-150"
+                  >
+                    เข้าสู่ระบบ
+                  </button>
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
       )}
 
       {/* Article Reader Modal */}
@@ -1191,10 +1807,9 @@ export const PortalApp: React.FC<PortalAppProps> = ({
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-0 sm:p-4">
           <div className="w-full sm:max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl overflow-hidden max-h-[90vh] flex flex-col">
             <div className="relative h-52 sm:h-64 bg-slate-200 dark:bg-slate-800 shrink-0">
-              <img
+              <ResilientCoverImage
                 src={selectedArticle.coverImage || HERO_CIVIC_IMG}
                 alt={selectedArticle.title}
-                referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
               <button
@@ -1222,10 +1837,10 @@ export const PortalApp: React.FC<PortalAppProps> = ({
               <h2 className="text-2xl font-bold text-slate-900 dark:text-slate-100 leading-snug">
                 {selectedArticle.title}
               </h2>
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300 leading-relaxed">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300 leading-relaxed max-w-prose">
                 {selectedArticle.excerpt}
               </p>
-              <div className="border-t border-slate-200 dark:border-slate-800 pt-4 text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line max-w-prose">
+              <div className="border-t border-slate-200 dark:border-slate-800 pt-5 text-[15px] text-slate-700 dark:text-slate-300 leading-[1.8] whitespace-pre-line max-w-prose">
                 {selectedArticle.content}
               </div>
             </div>
@@ -1239,13 +1854,22 @@ export const PortalApp: React.FC<PortalAppProps> = ({
           <div className="w-full sm:max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 space-y-5 max-h-[92vh] overflow-y-auto">
             <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
             <div className="flex items-start justify-between gap-4">
-              <div>
+              <div className="space-y-1">
                 <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
                   ลงทะเบียนเข้าร่วมฟรี (ไม่มีค่าใช้จ่าย)
                 </p>
-                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                   {checkoutCampaign.title}
                 </h2>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                  {formatCampaignDateDisplay(checkoutCampaign, '') && (
+                    <span>{formatCampaignDateDisplay(checkoutCampaign)}</span>
+                  )}
+                  <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                    <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    {getCampaignAttendanceDisplay(checkoutCampaign).combinedFeedLabel}
+                  </span>
+                </div>
               </div>
               <button
                 type="button"
@@ -1272,32 +1896,30 @@ export const PortalApp: React.FC<PortalAppProps> = ({
               </div>
             ) : currentCheckoutReg && currentCheckoutReg.status !== 'cancelled' ? (
               <div className="space-y-4">
-                {/* Digital Check-in Pass Card */}
-                <div className="p-5 rounded-2xl border border-teal-200 dark:border-teal-900 bg-teal-50/60 dark:bg-teal-950/30 space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <CheckCircle2 className="w-6 h-6 text-teal-600 shrink-0" />
-                      <div>
-                        <p className="text-sm font-semibold text-teal-900 dark:text-teal-200">
-                          {renderRegStatusText(currentCheckoutReg)}
-                        </p>
-                        <p className="text-xs text-teal-700 dark:text-teal-300">
-                          แสดง QR Code หรือรหัสตั๋วด้านล่างเพื่อเช็กอินหน้างาน (ไม่ต้องส่งยืนยันทางแชท/อีเมล)
-                        </p>
-                      </div>
+                {/* Digital Check-in Pass (Single-Elevation Surface + Hairline Dividers) */}
+                <div className="space-y-4 border-t border-slate-200 dark:border-slate-800 pt-4">
+                  <div className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-5 h-5 text-teal-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-sm font-semibold text-teal-800 dark:text-teal-300">
+                        {renderRegStatusText(currentCheckoutReg)}
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        แสดง QR Code หรือรหัสตั๋วด้านล่างเพื่อเช็กอินหน้างาน (ไม่ต้องส่งยืนยันทางแชท/อีเมล)
+                      </p>
                     </div>
                   </div>
 
                   {passQrUrl && (
-                    <div className="flex flex-col items-center gap-3 bg-white p-4 rounded-xl border border-slate-200">
+                    <div className="flex flex-col items-center gap-3 bg-white dark:bg-slate-950 p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
                       <img
                         src={passQrUrl}
                         alt="Digital Check-in QR Pass"
-                        className="w-44 h-44 object-contain"
+                        className="w-44 h-44 object-contain bg-white rounded-lg p-1"
                       />
                       <div className="text-center space-y-0.5">
                         <p className="text-[11px] text-slate-500">รหัสตั๋วเช็กอิน (Ticket Code)</p>
-                        <p className="text-xl font-bold font-mono tracking-wider text-slate-900">
+                        <p className="text-xl font-bold font-mono-tabular tracking-wider text-slate-900 dark:text-slate-100">
                           {currentCheckoutReg.participantCode ||
                             `CH-${currentCheckoutReg.uid.slice(0, 6).toUpperCase()}`}
                         </p>
@@ -1312,17 +1934,17 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                               passQrUrl
                             )
                           }
-                          className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5"
+                          className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 active:scale-[0.98] transition-all duration-150 inline-flex items-center gap-1.5"
                         >
                           <QrCode className="w-4 h-4" />
                           ขยาย QR เต็มจอสำหรับสแกนหน้างาน
                         </button>
                         <a
                           href={passQrUrl}
-                          download={`civichub-pass-${
+                          download={`changemakers-pass-${
                             currentCheckoutReg.participantCode || checkoutCampaign.id
                           }.png`}
-                          className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+                          className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
                         >
                           <Download className="w-3.5 h-3.5" />
                           บันทึกภาพ QR
@@ -1331,43 +1953,43 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                     </div>
                   )}
 
-                  <div className="p-3.5 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-teal-200/70 dark:border-teal-900 text-xs space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500">ชื่อผู้สมัคร</span>
-                      <span className="font-medium text-slate-900 dark:text-slate-100">
+                  <dl className="border-y border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                    <div className="py-2 flex items-center justify-between gap-2">
+                      <dt className="text-slate-500">ชื่อผู้สมัคร</dt>
+                      <dd className="font-medium text-slate-900 dark:text-slate-100">
                         {currentCheckoutReg.fullName}
-                      </span>
+                      </dd>
                     </div>
                     {currentCheckoutReg.lineUserId && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500">LINE ID หน้างาน</span>
-                        <span className="font-mono text-slate-800 dark:text-slate-200">
+                      <div className="py-2 flex items-center justify-between gap-2">
+                        <dt className="text-slate-500">LINE ID หน้างาน</dt>
+                        <dd className="font-mono text-slate-800 dark:text-slate-200">
                           {currentCheckoutReg.lineUserId}
-                        </span>
+                        </dd>
                       </div>
                     )}
                     {currentCheckoutReg.contactPhone && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500">เบอร์โทร</span>
-                        <span className="font-mono text-slate-800 dark:text-slate-200">
+                      <div className="py-2 flex items-center justify-between gap-2">
+                        <dt className="text-slate-500">เบอร์โทร</dt>
+                        <dd className="font-mono-tabular text-slate-800 dark:text-slate-200">
                           {currentCheckoutReg.contactPhone}
-                        </span>
+                        </dd>
                       </div>
                     )}
                     {currentCheckoutReg.checkedInAt && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500">เช็กอินเมื่อ</span>
-                        <span className="font-mono text-emerald-700 dark:text-emerald-400">
-                          {new Date(currentCheckoutReg.checkedInAt).toLocaleString('th-TH')}
-                        </span>
+                      <div className="py-2 flex items-center justify-between gap-2">
+                        <dt className="text-slate-500">เช็กอินเมื่อ</dt>
+                        <dd className="font-mono-tabular text-emerald-700 dark:text-emerald-400">
+                          {formatDateTimeDDMMYYYY(currentCheckoutReg.checkedInAt)}
+                        </dd>
                       </div>
                     )}
-                  </div>
+                  </dl>
 
                   <button
                     type="button"
                     onClick={() => void openAddCampaignToCalendar(checkoutCampaign)}
-                    className="w-full min-h-[40px] px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-800 text-xs font-medium text-teal-800 dark:text-teal-200 hover:bg-teal-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
+                    className="w-full min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
                   >
                     <CalendarPlus className="w-4 h-4 text-blue-600" />
                     เพิ่มกิจกรรมนี้ลง Google Calendar ของฉัน
@@ -1409,7 +2031,7 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                               type="button"
                               disabled={cancellingId === checkoutCampaign.id}
                               onClick={() => void handleSelfCancelRegistration(checkoutCampaign)}
-                              className="min-h-[38px] px-4 py-1.5 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-700 disabled:opacity-60"
+                              className="min-h-[44px] sm:min-h-[38px] px-4 py-1.5 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-700 disabled:opacity-60"
                             >
                               {cancellingId === checkoutCampaign.id
                                 ? 'กำลังยกเลิก...'
@@ -1418,7 +2040,7 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                             <button
                               type="button"
                               onClick={() => setConfirmCancelCampaignId(null)}
-                              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium"
+                              className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium"
                             >
                               ไม่ยกเลิก
                             </button>
@@ -1428,7 +2050,7 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                         <button
                           type="button"
                           onClick={() => setConfirmCancelCampaignId(checkoutCampaign.id)}
-                          className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-red-200 dark:border-red-900 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+                          className="w-full min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl border border-red-200 dark:border-red-900 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
                         >
                           ยกเลิกการเข้าร่วมกิจกรรม
                         </button>
@@ -1521,12 +2143,12 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                 </div>
 
                 {checkoutError && (
-                  <p className="text-xs text-red-600 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg p-2.5">
+                  <p className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg p-2.5">
                     {checkoutError}
                   </p>
                 )}
                 {checkoutSuccess && (
-                  <p className="text-xs text-teal-700 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-900 rounded-lg p-2.5">
+                  <p className="text-xs text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-900 rounded-lg p-2.5">
                     {checkoutSuccess}
                   </p>
                 )}
@@ -1534,7 +2156,7 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
+                  className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 active:scale-[0.98] disabled:opacity-60 transition-all duration-150 inline-flex items-center justify-center gap-2"
                 >
                   <Users className="w-4 h-4" />
                   {submitting ? 'กำลังลงทะเบียน...' : 'ยืนยันสมัครเข้าร่วมกิจกรรมฟรี'}
@@ -1543,12 +2165,12 @@ export const PortalApp: React.FC<PortalAppProps> = ({
             )}
 
             {checkoutError && currentCheckoutReg && currentCheckoutReg.status !== 'cancelled' && (
-              <p className="text-xs text-red-600 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg p-2.5">
+              <p className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg p-2.5">
                 {checkoutError}
               </p>
             )}
             {checkoutSuccess && currentCheckoutReg && currentCheckoutReg.status !== 'cancelled' && (
-              <p className="text-xs text-teal-700 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-900 rounded-lg p-2.5">
+              <p className="text-xs text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-900 rounded-lg p-2.5">
                 {checkoutSuccess}
               </p>
             )}
@@ -1562,9 +2184,9 @@ export const PortalApp: React.FC<PortalAppProps> = ({
           <div className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4">
             <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <ShieldCheck className="w-5 h-5 text-blue-600 shrink-0" />
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                     ความยินยอมคุ้มครองข้อมูลส่วนบุคคล (PDPA)
                   </h3>
@@ -1577,7 +2199,7 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                 type="button"
                 onClick={() => setShowPdpaModal(false)}
                 aria-label="ปิดหน้าต่าง PDPA"
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1585,7 +2207,7 @@ export const PortalApp: React.FC<PortalAppProps> = ({
 
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed max-h-56 overflow-y-auto">
               <p>
-                CivicHub เก็บรวบรวมและใช้ข้อมูลส่วนบุคคลของคุณ ได้แก่ ชื่อ-นามสกุล, LINE ID สำหรับติดต่อหน้างาน รวมถึงเบอร์โทรศัพท์และอีเมล (หากระบุ) เพื่อวัตถุประสงค์ดังต่อไปนี้:
+                Change makers เก็บรวบรวมและใช้ข้อมูลส่วนบุคคลของคุณ ได้แก่ ชื่อ-นามสกุล, LINE ID สำหรับติดต่อหน้างาน รวมถึงเบอร์โทรศัพท์และอีเมล (หากระบุ) เพื่อวัตถุประสงค์ดังต่อไปนี้:
               </p>
               <ul className="list-disc pl-4 space-y-1">
                 <li>ออกบัตรเช็กอิน QR Code และรหัสตั๋วเข้าร่วมกิจกรรม</li>
@@ -1614,14 +2236,14 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPdpaModal(false)}
-                  className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium"
+                  className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="submit"
                   disabled={!pdpaChecked || pdpaSaving}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+                  className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 active:scale-[0.98] disabled:opacity-50 transition-all duration-150"
                 >
                   {pdpaSaving ? 'กำลังบันทึก...' : 'ยินยอมและสมัครเข้าร่วมทันที'}
                 </button>
@@ -1631,20 +2253,20 @@ export const PortalApp: React.FC<PortalAppProps> = ({
         </div>
       )}
 
-      {/* Add Campaign to Google Calendar Preview & Confirmation Modal */}
+      {/* Add Campaign to Calendar Modal (No OAuth required for general public users) */}
       {pendingCalendarCampaign && (
         <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-0 sm:p-4">
           <div className="w-full sm:max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4 max-h-[92vh] overflow-y-auto">
             <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
             <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <CalendarPlus className="w-5 h-5 text-blue-600 shrink-0" />
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    เพิ่มกิจกรรมลง Google Calendar
+                    เพิ่มกิจกรรมลงปฏิทินส่วนตัว
                   </h3>
                   <p className="text-xs text-slate-500">
-                    ตรวจสอบวันเวลาและรายละเอียดก่อนบันทึกลงปฏิทินของคุณ
+                    ตรวจสอบวันเวลาและรายละเอียด แล้วเลือกเพิ่มลง Google Calendar หรือดาวน์โหลดไฟล์ .ics ได้ทันที
                   </p>
                 </div>
               </div>
@@ -1652,156 +2274,207 @@ export const PortalApp: React.FC<PortalAppProps> = ({
                 type="button"
                 onClick={() => setPendingCalendarCampaign(null)}
                 aria-label="ปิดหน้าต่างเพิ่มลงปฏิทิน"
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {!workspaceConnected ? (
-              <div className="p-5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-center space-y-4">
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  เชื่อมต่อบัญชี Google เพื่อเพิ่มกิจกรรม{' '}
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">
-                    "{pendingCalendarCampaign.title}"
-                  </span>{' '}
-                  ลงใน Google Calendar ของคุณได้โดยตรง
-                </p>
-                <div className="flex justify-center">
-                  <GoogleWorkspaceSignInButton
-                    busy={workspaceConnecting}
-                    onClick={() => void handleConnectCalendarInModal()}
-                  />
-                </div>
-                {calError && <p className="text-xs text-red-600">{calError}</p>}
+            <form onSubmit={handleConfirmAddCampaignToCalendar} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  ชื่อนัดหมาย
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={calDraftTitle}
+                  onChange={(e) => setCalDraftTitle(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                />
               </div>
-            ) : (
-              <form onSubmit={handleConfirmAddCampaignToCalendar} className="space-y-3.5">
-                {portalCalendars.length > 0 && (
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      บันทึกไปยังปฏิทิน
-                    </label>
-                    <select
-                      value={calTargetId}
-                      onChange={(e) => setCalTargetId(e.target.value)}
-                      className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                    >
-                      {portalCalendars.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.summary}
-                          {c.primary ? ' (หลัก)' : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    ชื่อนัดหมาย
+                    เวลาเริ่ม (เวลาไทย)
                   </label>
                   <input
-                    type="text"
+                    type="datetime-local"
                     required
-                    value={calDraftTitle}
-                    onChange={(e) => setCalDraftTitle(e.target.value)}
-                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    value={calDraftStart}
+                    onChange={(e) => setCalDraftStart(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   />
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      เวลาเริ่ม (เวลาไทย)
-                    </label>
-                    <input
-                      type="datetime-local"
-                      required
-                      value={calDraftStart}
-                      onChange={(e) => setCalDraftStart(e.target.value)}
-                      className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      เวลาสิ้นสุด (เวลาไทย)
-                    </label>
-                    <input
-                      type="datetime-local"
-                      required
-                      value={calDraftEnd}
-                      onChange={(e) => setCalDraftEnd(e.target.value)}
-                      className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                    />
-                  </div>
-                </div>
-
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    สถานที่จัดกิจกรรม
+                    เวลาสิ้นสุด (เวลาไทย)
                   </label>
                   <input
-                    type="text"
-                    value={calDraftLocation}
-                    onChange={(e) => setCalDraftLocation(e.target.value)}
+                    type="datetime-local"
+                    required
+                    value={calDraftEnd}
+                    onChange={(e) => setCalDraftEnd(e.target.value)}
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   />
                 </div>
+              </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    รายละเอียด
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={calDraftNotes}
-                    onChange={(e) => setCalDraftNotes(e.target.value)}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  สถานที่จัดกิจกรรม
+                </label>
+                <input
+                  type="text"
+                  value={calDraftLocation}
+                  onChange={(e) => setCalDraftLocation(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                />
+              </div>
 
-                {calError && (
-                  <p className="text-xs text-red-600 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg p-2.5">
-                    {calError}
-                  </p>
-                )}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  รายละเอียด
+                </label>
+                <textarea
+                  rows={2}
+                  value={calDraftNotes}
+                  onChange={(e) => setCalDraftNotes(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                />
+              </div>
 
-                {calSuccessMsg && (
-                  <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 text-xs text-teal-800 dark:text-teal-200 flex items-center justify-between gap-2">
-                    <span>{calSuccessMsg}</span>
-                    {calSuccessLink && (
-                      <a
-                        href={calSuccessLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-teal-300 font-medium inline-flex items-center gap-1 whitespace-nowrap"
+              {/* Universal 1-Click Actions for All Users (Never blocked by 403 access_denied) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <a
+                  href={buildGoogleCalendarTemplateUrl({
+                    summary: calDraftTitle || pendingCalendarCampaign.title,
+                    description: calDraftNotes,
+                    location: calDraftLocation,
+                    allDay: false,
+                    startDateTimeLocal: calDraftStart,
+                    endDateTimeLocal: calDraftEnd,
+                  })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  เพิ่มลง Google Calendar ทันที
+                </a>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCalendarIcs(
+                      {
+                        summary: calDraftTitle || pendingCalendarCampaign.title,
+                        description: calDraftNotes,
+                        location: calDraftLocation,
+                        allDay: false,
+                        startDateTimeLocal: calDraftStart,
+                        endDateTimeLocal: calDraftEnd,
+                      },
+                      `${pendingCalendarCampaign.id || 'event'}.ics`
+                    )
+                  }
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  ดาวน์โหลดไฟล์ปฏิทิน (.ics)
+                </button>
+              </div>
+
+              {/* Optional OAuth API Sync (For allowlisted Test Users / Team) */}
+              {workspaceConnected ? (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  {portalCalendars.length > 0 && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        บันทึกผ่าน API ไปยังปฏิทิน
+                      </label>
+                      <select
+                        value={calTargetId}
+                        onChange={(e) => setCalTargetId(e.target.value)}
+                        className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                       >
-                        <ExternalLink className="w-3 h-3" />
-                        เปิดดู
-                      </a>
+                        {portalCalendars.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.summary}
+                            {c.primary ? ' (หลัก)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {calError && (
+                    <p className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg p-2.5">
+                      {calError}
+                    </p>
+                  )}
+
+                  {calSuccessMsg && (
+                    <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 text-xs text-teal-800 dark:text-teal-200 flex items-center justify-between gap-2">
+                      <span>{calSuccessMsg}</span>
+                      {calSuccessLink && (
+                        <a
+                          href={calSuccessLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-700 font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          เปิดดู
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPendingCalendarCampaign(null)}
+                      className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium"
+                    >
+                      ปิด
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={calSaving}
+                      className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 active:scale-[0.98] disabled:opacity-60 transition-all duration-150"
+                    >
+                      {calSaving ? 'กำลังบันทึก...' : 'บันทึกผ่าน API ลงปฏิทิน'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <details
+                  open={Boolean(calError)}
+                  className="pt-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300"
+                >
+                  <summary className="cursor-pointer select-none font-medium text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
+                    สำหรับทีมงาน / Test users: เชื่อมต่อบัญชี Google Calendar API โดยตรง
+                  </summary>
+                  <div className="mt-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3 text-center">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      บัญชีทั่วไปแนะนำให้ใช้ปุ่มสีน้ำเงิน &quot;เพิ่มลง Google Calendar ทันที&quot; ด้านบน (ไม่ต้องขอสิทธิ์ OAuth และไม่ติด 403 access_denied)
+                    </p>
+                    <div className="flex justify-center">
+                      <GoogleWorkspaceSignInButton
+                        busy={workspaceConnecting}
+                        onClick={() => void handleConnectCalendarInModal()}
+                      />
+                    </div>
+                    {calError && (
+                      <p className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg p-3 text-left leading-relaxed">
+                        {calError}
+                      </p>
                     )}
                   </div>
-                )}
-
-                <div className="flex items-center justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setPendingCalendarCampaign(null)}
-                    className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium"
-                  >
-                    ปิด
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={calSaving}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-60"
-                  >
-                    {calSaving ? 'กำลังบันทึก...' : 'ยืนยันเพิ่มลง Google Calendar'}
-                  </button>
-                </div>
-              </form>
-            )}
+                </details>
+              )}
+            </form>
           </div>
         </div>
       )}
@@ -1856,6 +2529,125 @@ export const PortalApp: React.FC<PortalAppProps> = ({
           </div>
         </div>
       )}
+
+      {/* Team Staff Applicant & Attendee Roster Modal */}
+      {applicantModalCampaign && isTeamStaff && (() => {
+        const liveLoaded = loadedRosterCampaignId === applicantModalCampaign.id;
+        const modalAttendance = getCampaignAttendanceDisplay(
+          applicantModalCampaign,
+          liveLoaded ? applicantRoster : undefined
+        );
+        const rosterStats = computeCampaignCountsFromRegistrations(applicantRoster);
+        const visibleRoster = applicantRoster.filter((reg) => {
+          if (applicantRosterFilter === 'all') return true;
+          return reg.status === applicantRosterFilter;
+        });
+
+        return (
+          <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4">
+            <div className="w-full sm:max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 space-y-4 max-h-[88vh] flex flex-col">
+              <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden shrink-0" />
+              <div className="flex items-start justify-between gap-3 shrink-0">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
+                    รายชื่อผู้สมัครและผู้เข้าร่วมจริง
+                  </p>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {applicantModalCampaign.title}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                    {modalAttendance.combinedFeedLabel}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setApplicantModalCampaign(null)}
+                  aria-label="ปิดรายชื่อผู้สมัคร"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {!applicantRosterLoading && !applicantRosterError && (
+                <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl overflow-x-auto shrink-0">
+                  {[
+                    { id: 'all' as const, label: 'ทั้งหมด', count: applicantRoster.length },
+                    { id: 'confirmed' as const, label: 'รอเช็กอิน', count: rosterStats.pendingCheckInCount },
+                    { id: 'checked_in' as const, label: 'ผู้เข้าร่วมแล้ว', count: rosterStats.checkedInCount },
+                    { id: 'cancelled' as const, label: 'ยกเลิก', count: rosterStats.cancelledCount },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setApplicantRosterFilter(tab.id)}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap tabular-nums transition-colors ${
+                        applicantRosterFilter === tab.id
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {tab.label} ({tab.count})
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {applicantRosterLoading ? (
+                <p className="py-8 text-center text-xs text-slate-500">กำลังโหลดรายชื่อผู้สมัคร...</p>
+              ) : applicantRosterError ? (
+                <p className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-xl p-3">
+                  {applicantRosterError}
+                </p>
+              ) : visibleRoster.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500">
+                  ยังไม่มีรายชื่อในหมวดนี้สำหรับกิจกรรมนี้ในฐานข้อมูล
+                </p>
+              ) : (
+                <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
+                  {visibleRoster.map((reg) => (
+                    <div key={reg.uid} className="p-3.5 flex items-center justify-between gap-3 text-xs">
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {reg.fullName}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                          {reg.participantCode && (
+                            <span className="font-mono font-medium text-blue-600 dark:text-blue-400">
+                              {reg.participantCode}
+                            </span>
+                          )}
+                          <span>
+                            {reg.registrationSource === 'walk_in' ? 'Walk-in' : 'สมัครผ่านเว็บ'}
+                          </span>
+                          {reg.lineUserId && <span className="font-mono">LINE: {reg.lineUserId}</span>}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 font-medium ${
+                          reg.status === 'checked_in'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : reg.status === 'confirmed'
+                            ? 'text-teal-700 dark:text-teal-400'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {reg.status === 'checked_in'
+                          ? 'ผู้เข้าร่วม (เช็กอินแล้ว)'
+                          : reg.status === 'confirmed'
+                          ? 'ผู้สมัคร (รอเช็กอิน)'
+                          : reg.status === 'cancelled'
+                          ? 'ยกเลิกแล้ว'
+                          : reg.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

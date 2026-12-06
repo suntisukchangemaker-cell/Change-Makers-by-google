@@ -121,12 +121,18 @@ export function parseCampaignDateRange(eventDate?: string): {
   let endMin = 0;
 
   if (eventDate) {
-    // ISO date match YYYY-MM-DD
+    // ISO date match YYYY-MM-DD or UI format DD/MM/YYYY
     const isoMatch = eventDate.match(/(\d{4})-(\d{2})-(\d{2})/);
+    const dmyMatch = eventDate.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
     if (isoMatch) {
       year = Number(isoMatch[1]);
       month = Number(isoMatch[2]);
       day = Number(isoMatch[3]);
+    } else if (dmyMatch) {
+      day = Number(dmyMatch[1]);
+      month = Number(dmyMatch[2]);
+      const rawYear = Number(dmyMatch[3]);
+      year = rawYear > 2400 ? rawYear - 543 : rawYear;
     } else {
       for (const [label, mNum] of Object.entries(THAI_MONTHS)) {
         if (eventDate.includes(label)) {
@@ -195,6 +201,196 @@ function buildEventPayload(input: CalendarEventInput): Record<string, unknown> {
     };
   }
   return body;
+}
+
+function formatBangkokLocalToCalendarUtc(localDt: string): string | null {
+  const rfc = toBangkokRfc3339(localDt);
+  const parsed = new Date(rfc);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}Z$/, 'Z');
+}
+
+/**
+ * Generates a direct Google Calendar web link (action=TEMPLATE) that works for
+ * any Google account without requiring OAuth consent-screen verification or scopes.
+ */
+export function buildGoogleCalendarTemplateUrl(input: CalendarEventInput): string {
+  const url = new URL('https://calendar.google.com/calendar/render');
+  url.searchParams.set('action', 'TEMPLATE');
+  url.searchParams.set('text', input.summary.trim() || 'กิจกรรม');
+  url.searchParams.set('ctz', 'Asia/Bangkok');
+
+  if (input.allDay && input.startDate) {
+    const endInc =
+      input.endDate && input.endDate >= input.startDate ? input.endDate : input.startDate;
+    const endExc = addOneDay(endInc);
+    url.searchParams.set(
+      'dates',
+      `${input.startDate.replace(/-/g, '')}/${endExc.replace(/-/g, '')}`
+    );
+  } else if (input.startDateTimeLocal) {
+    const startUtc = formatBangkokLocalToCalendarUtc(input.startDateTimeLocal);
+    if (startUtc) {
+      let endUtc = input.endDateTimeLocal
+        ? formatBangkokLocalToCalendarUtc(input.endDateTimeLocal)
+        : null;
+      if (!endUtc || endUtc <= startUtc) {
+        const startMs = Date.parse(toBangkokRfc3339(input.startDateTimeLocal));
+        const fallbackEnd = new Date(startMs + 2 * 60 * 60 * 1000);
+        endUtc = fallbackEnd
+          .toISOString()
+          .replace(/[-:]/g, '')
+          .replace(/\.\d{3}Z$/, 'Z');
+      }
+      url.searchParams.set('dates', `${startUtc}/${endUtc}`);
+    }
+  }
+
+  if (input.location?.trim()) {
+    url.searchParams.set('location', input.location.trim());
+  }
+  if (input.description?.trim()) {
+    url.searchParams.set('details', input.description.trim());
+  }
+
+  return url.toString();
+}
+
+export function buildCampaignCalendarInput(camp: {
+  title: string;
+  summary?: string;
+  eventDate?: string;
+  eventStartAt?: string;
+  startAt?: string;
+  endAt?: string;
+  location?: string;
+  pricingType?: 'free' | 'paid';
+  feeAmount?: number;
+}): CalendarEventInput {
+  const parsed = parseCampaignDateRange(camp.eventDate);
+  let startLocal = parsed.startDateTimeLocal;
+  let endLocal = parsed.endDateTimeLocal;
+
+  const explicitStart = camp.startAt || camp.eventStartAt;
+  if (explicitStart) {
+    const exactStart = toLocalDateTimeInput(explicitStart);
+    if (exactStart) {
+      startLocal = exactStart;
+      if (camp.endAt) {
+        const exactEnd = toLocalDateTimeInput(camp.endAt);
+        if (exactEnd && exactEnd > exactStart) {
+          endLocal = exactEnd;
+        }
+      } else {
+        const startMs = Date.parse(explicitStart);
+        if (Number.isFinite(startMs)) {
+          const threeHoursLater = new Date(startMs + 3 * 60 * 60 * 1000).toISOString();
+          endLocal = toLocalDateTimeInput(threeHoursLater) || endLocal;
+        }
+      }
+    }
+  }
+
+  const descParts: string[] = [];
+  if (camp.summary?.trim()) {
+    descParts.push(camp.summary.trim());
+  }
+  if (camp.eventDate?.trim()) {
+    descParts.push(`กำหนดการ: ${camp.eventDate.trim()}`);
+  }
+  if (camp.pricingType === 'paid' && camp.feeAmount) {
+    descParts.push(`ค่าดำเนินการ: ฿${camp.feeAmount}`);
+  }
+
+  return {
+    summary: camp.title,
+    location: camp.location || '',
+    description: descParts.join('\n'),
+    allDay: false,
+    startDateTimeLocal: startLocal,
+    endDateTimeLocal: endLocal,
+  };
+}
+
+function escapeIcsText(raw: string): string {
+  return raw
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+export function buildCalendarIcsContent(
+  input: CalendarEventInput,
+  uidSeed = 'changemakers-event'
+): string {
+  const nowUtc = new Date()
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}Z$/, 'Z');
+  const safeSeed = uidSeed.replace(/[^a-zA-Z0-9_-]/g, '') || 'event';
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Change Makers//Civic Portal Calendar//TH',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'BEGIN:VEVENT',
+    `UID:${safeSeed}-${nowUtc}@changemakers.local`,
+    `DTSTAMP:${nowUtc}`,
+    `SUMMARY:${escapeIcsText(input.summary.trim() || 'กิจกรรม')}`,
+  ];
+
+  if (input.allDay && input.startDate) {
+    const endInc =
+      input.endDate && input.endDate >= input.startDate ? input.endDate : input.startDate;
+    const endExc = addOneDay(endInc);
+    lines.push(`DTSTART;VALUE=DATE:${input.startDate.replace(/-/g, '')}`);
+    lines.push(`DTEND;VALUE=DATE:${endExc.replace(/-/g, '')}`);
+  } else if (input.startDateTimeLocal) {
+    const startUtc = formatBangkokLocalToCalendarUtc(input.startDateTimeLocal);
+    if (startUtc) {
+      let endUtc = input.endDateTimeLocal
+        ? formatBangkokLocalToCalendarUtc(input.endDateTimeLocal)
+        : null;
+      if (!endUtc || endUtc <= startUtc) {
+        const startMs = Date.parse(toBangkokRfc3339(input.startDateTimeLocal));
+        const fallbackEnd = new Date(startMs + 2 * 60 * 60 * 1000);
+        endUtc = fallbackEnd
+          .toISOString()
+          .replace(/[-:]/g, '')
+          .replace(/\.\d{3}Z$/, 'Z');
+      }
+      lines.push(`DTSTART:${startUtc}`);
+      lines.push(`DTEND:${endUtc}`);
+    }
+  }
+
+  if (input.location?.trim()) {
+    lines.push(`LOCATION:${escapeIcsText(input.location.trim())}`);
+  }
+  if (input.description?.trim()) {
+    lines.push(`DESCRIPTION:${escapeIcsText(input.description.trim())}`);
+  }
+
+  lines.push('END:VEVENT', 'END:VCALENDAR');
+  return lines.join('\r\n');
+}
+
+export function downloadCalendarIcs(input: CalendarEventInput, filename = 'event.ics'): void {
+  const ics = buildCalendarIcsContent(input, input.summary);
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename.endsWith('.ics') ? filename : `${filename}.ics`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(objectUrl);
 }
 
 export async function listCalendars(): Promise<CalendarListEntry[]> {

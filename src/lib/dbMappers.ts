@@ -113,6 +113,7 @@ export function mapCampaignFromRow(row: any): Campaign {
     capacityMode: row.capacity_mode,
     maxParticipants: Number(row.max_participants || 0),
     confirmedCount: Number(row.confirmed_count || 0),
+    checkedInCount: Number(row.checked_in_count || 0),
     activeHoldCount: Number(row.active_hold_count || 0),
     status: row.status,
     createdBy: row.created_by,

@@ -1,6 +1,6 @@
 {
   "name": "CivicHub Unified Platform",
-  "description": "Integrated 3-app civic ecosystem: Public News & QR Event Portal, Activist Back Office (Asana Boards & Discussions), and Passbolt-style Org Vault with KeePass (.kdbx) sync.",
+  "description": "Integrated 3-app civic ecosystem: เว็บข่าว (Portal) with Read/Edit/Write Google Calendar & QR passes, เว็บบริหารกลุ่ม (Org) with project boards & check-in desk, and เว็บจัดเก็บแอคเคาท์ (Vault) with KeePass (.kdbx) sync.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

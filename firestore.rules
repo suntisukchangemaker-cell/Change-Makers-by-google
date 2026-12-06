@@ -48,20 +48,16 @@ service cloud.firestore {
       );
     }
 
-    // Strictly member / lead / admin (excludes 'public' and 'editor')
+    // Team staff: member / editor / lead / admin (excludes 'public')
     function isTeamStaff() {
       return isAdmin() || (
-        isSignedIn() && globalRole() in ['member', 'lead', 'admin']
+        isSignedIn() && globalRole() in ['member', 'editor', 'lead', 'admin']
       );
     }
 
-    function isGlobalEditor() {
-      return isSignedIn() && globalRole() == 'editor';
-    }
-
-    // Any Web 2 user (including 'editor' for CMS editing & publishing only)
+    // Any Web 2 user
     function isAnyWeb2User() {
-      return isTeamStaff() || isGlobalEditor();
+      return isTeamStaff();
     }
 
     // Org-scoped membership helpers
@@ -76,7 +72,7 @@ service cloud.firestore {
 
     function isOrgTeamStaff(orgId) {
       return isAdmin() || (
-        isOrgMember(orgId) && orgRole(orgId) in ['member', 'lead', 'admin']
+        isOrgMember(orgId) && orgRole(orgId) in ['member', 'editor', 'lead', 'admin']
       );
     }
 
@@ -261,7 +257,7 @@ service cloud.firestore {
 
     function isValidProjectTask(data, taskId, projectId) {
       return data.keys().hasAll(['id', 'projectId', 'title', 'status', 'priority', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'assigneeName', 'dueDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'assigneeName', 'assigneeIds', 'assigneeNames', 'capacityMode', 'maxParticipants', 'startDate', 'endDate', 'dueDate', 'location', 'meetingLink', 'pricingType', 'feeAmount', 'createdBy', 'createdAt', 'updatedAt'])
         && data.id == taskId && data.projectId == projectId
         && isValidId(data.id) && isValidId(data.projectId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
@@ -270,7 +266,19 @@ service cloud.firestore {
         && data.priority in ['low', 'medium', 'high', 'urgent']
         && (!('assigneeId' in data) || (data.assigneeId is string && data.assigneeId.size() <= 128))
         && (!('assigneeName' in data) || (data.assigneeName is string && data.assigneeName.size() <= 100))
+        && (!('assigneeIds' in data) || (data.assigneeIds is list && data.assigneeIds.size() <= 50 && (data.assigneeIds.size() == 0 || (data.assigneeIds[0] is string && isValidId(data.assigneeIds[0])))))
+        && (!('assigneeNames' in data) || (data.assigneeNames is list && data.assigneeNames.size() <= 50 && (data.assigneeNames.size() == 0 || (data.assigneeNames[0] is string && data.assigneeNames[0].size() >= 1 && data.assigneeNames[0].size() <= 100))))
+        && (!('capacityMode' in data) || data.capacityMode in ['unlimited', 'limited'])
+        && (!('maxParticipants' in data) || (data.maxParticipants is number && data.maxParticipants >= 0))
+        && (!('capacityMode' in data) || data.capacityMode != 'limited' || ('maxParticipants' in data && data.maxParticipants is number && data.maxParticipants >= 1))
+        && (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 40))
+        && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 40))
+        && (!('startDate' in data) || !('endDate' in data) || data.startDate == '' || data.endDate == '' || data.endDate >= data.startDate)
         && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 40))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 200))
+        && (!('meetingLink' in data) || (data.meetingLink is string && data.meetingLink.size() <= 500 && (data.meetingLink == '' || data.meetingLink.matches('^https?://.*'))))
+        && (!('pricingType' in data) || data.pricingType in ['free', 'paid'])
+        && (!('feeAmount' in data) || (data.feeAmount is number && data.feeAmount >= 0 && data.feeAmount <= 100000))
         && isValidId(data.createdBy)
         && data.createdAt is string && data.createdAt.size() <= 60
         && data.updatedAt is string && data.updatedAt.size() <= 60;
@@ -307,7 +315,7 @@ service cloud.firestore {
 
     function isValidCampaign(data, campaignId) {
       return data.keys().hasAll(['id', 'sourceProjectId', 'title', 'summary', 'pricingType', 'feeAmount', 'capacityMode', 'maxParticipants', 'confirmedCount', 'activeHoldCount', 'status', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'orgId', 'sourceProjectId', 'type', 'title', 'summary', 'content', 'coverImage', 'category', 'eventDate', 'startAt', 'endAt', 'eventStartAt', 'eventStartAtMs', 'location', 'pricingType', 'feeAmount', 'promptPayId', 'capacityMode', 'maxParticipants', 'confirmedCount', 'activeHoldCount', 'status', 'googleCalendarEventId', 'calendarSyncStatus', 'calendarSyncError', 'approvedBy', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'sourceProjectId', 'type', 'title', 'summary', 'content', 'coverImage', 'category', 'eventDate', 'startAt', 'endAt', 'eventStartAt', 'eventStartAtMs', 'location', 'pricingType', 'feeAmount', 'promptPayId', 'capacityMode', 'maxParticipants', 'confirmedCount', 'checkedInCount', 'activeHoldCount', 'status', 'googleCalendarEventId', 'calendarSyncStatus', 'calendarSyncError', 'approvedBy', 'createdBy', 'createdAt', 'updatedAt'])
         && data.id == campaignId
         && isValidId(data.id) && isValidId(data.sourceProjectId)
         && (!('orgId' in data) || isValidId(data.orgId))
@@ -327,8 +335,10 @@ service cloud.firestore {
         && data.feeAmount is number && data.feeAmount >= 0 && data.feeAmount <= 100000
         && (!('promptPayId' in data) || (data.promptPayId is string && data.promptPayId.size() <= 32))
         && data.capacityMode in ['unlimited', 'limited']
-        && data.maxParticipants is number && data.maxParticipants >= 0 && data.maxParticipants <= 100000
+        && data.maxParticipants is number && data.maxParticipants >= 0
+        && (data.capacityMode != 'limited' || data.maxParticipants >= 1)
         && data.confirmedCount is number && data.confirmedCount >= 0
+        && (!('checkedInCount' in data) || (data.checkedInCount is number && data.checkedInCount >= 0))
         && data.activeHoldCount is number && data.activeHoldCount >= 0
         && data.status in ['draft', 'pending_review', 'published', 'closed', 'completed']
         && (!('googleCalendarEventId' in data) || data.googleCalendarEventId == null || (data.googleCalendarEventId is string && data.googleCalendarEventId.size() <= 200))
@@ -584,9 +594,9 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isAdmin();
     }
 
-    // 5. Web 2: Projects, Master Gate Members & Asana Tasks (Editor excluded from Tasks)
+    // 5. Web 2: Projects, Master Gate Members & Tasks (Team Staff including member & editor)
     match /projects/{projectId} {
-      allow get: if isValidId(projectId) && (isAnyWeb2User() && (isAdmin() || isGlobalEditor() || isMemberOfDocOrg(existing())));
+      allow get: if isValidId(projectId) && (isAnyWeb2User() && isMemberOfDocOrg(existing()));
       allow list: if isAnyWeb2User();
       allow create: if isValidId(projectId) && isMemberOfDocOrg(incoming()) && isValidProject(incoming(), projectId) && incoming().ownerId == request.auth.uid;
       allow update: if isValidId(projectId) && isMemberOfDocOrg(existing()) && isValidProject(incoming(), projectId) && incoming().id == existing().id && incoming().ownerId == existing().ownerId;
@@ -613,7 +623,7 @@ service cloud.firestore {
       }
     }
 
-    // 6. Web 2: Discussion Threads & Comments (Team Staff only; Editor excluded)
+    // 6. Web 2: Discussion Threads & Comments (Team Staff including member & editor)
     match /threads/{threadId} {
       allow get: if isValidId(threadId) && isMemberOfDocOrg(existing());
       allow list: if isTeamStaff();
@@ -634,7 +644,7 @@ service cloud.firestore {
     }
 
     // 7. Web 1 <-> Web 2 Bridge: Campaigns, Registrations & Articles
-    // Editor is permitted strictly for CMS create/edit/approve-to-public here.
+    // Editor has full member permissions plus CMS create/edit/approve-to-public here.
     match /campaigns/{campaignId} {
       allow get: if isValidId(campaignId) && (existing().status in ['published', 'closed', 'completed'] || isAnyWeb2User());
       allow list: if existing().status in ['published', 'closed', 'completed'] || isAnyWeb2User();
@@ -653,6 +663,13 @@ service cloud.firestore {
             incoming().confirmedCount == existing().confirmedCount - 1 ||
             incoming().confirmedCount == existing().confirmedCount
           )
+        ) ||
+        (
+          isTeamStaff()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['confirmedCount', 'checkedInCount', 'activeHoldCount', 'updatedAt'])
+          && incoming().confirmedCount is number && incoming().confirmedCount >= 0
+          && incoming().checkedInCount is number && incoming().checkedInCount >= 0
+          && (existing().capacityMode != 'limited' || incoming().confirmedCount <= existing().maxParticipants)
         )
       );
       allow delete: if isValidId(campaignId) && isAdmin();
@@ -725,7 +742,7 @@ service cloud.firestore {
     }
 
     // 8. Web 3: Org-Scoped Passbolt Vault Folders, Items & Immutable Audit Logs
-    // Strictly requires isTeamStaff() + Org membership (blocks 'public' and 'editor')
+    // Strictly requires isTeamStaff() + Org membership (blocks 'public'; allows member, editor, lead, admin)
     match /vault_folders/{folderId} {
       allow get: if isValidId(folderId) && canReadVaultDoc(existing());
       allow list: if isTeamStaff() && (

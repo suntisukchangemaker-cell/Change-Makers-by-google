@@ -126,7 +126,7 @@ export async function exportKeePassFile(
   const credentials = new kdbxweb.Credentials(
     kdbxweb.ProtectedValue.fromString(masterPassword)
   );
-  const db = kdbxweb.Kdbx.create(credentials, 'CivicHub Org Vault');
+  const db = kdbxweb.Kdbx.create(credentials, 'Change makers Vault');
   const rootGroup = db.getDefaultGroup();
 
   for (const folder of foldersWithItems) {

@@ -4,13 +4,28 @@ import {
   disconnectGoogleWorkspace,
   DRIVE_SCOPES,
   getWorkspaceAccessToken,
+  hasFullWorkspaceScope,
   initWorkspaceAuth,
 } from './googleWorkspace';
 
 export { DRIVE_SCOPES };
-export const initDriveAuth = initWorkspaceAuth;
-export const connectGoogleDrive = connectGoogleWorkspace;
-export const getDriveAccessToken = getWorkspaceAccessToken;
+export const initDriveAuth = (
+  onAuthSuccess?: Parameters<typeof initWorkspaceAuth>[0],
+  onAuthFailure?: Parameters<typeof initWorkspaceAuth>[1]
+) =>
+  initWorkspaceAuth(
+    (user, token) => {
+      if (hasFullWorkspaceScope()) {
+        onAuthSuccess?.(user, token);
+      } else {
+        onAuthFailure?.();
+      }
+    },
+    onAuthFailure
+  );
+export const connectGoogleDrive = () => connectGoogleWorkspace({ portalCalendarOnly: false });
+export const getDriveAccessToken = (): string | null =>
+  hasFullWorkspaceScope() ? getWorkspaceAccessToken() : null;
 export const disconnectGoogleDrive = disconnectGoogleWorkspace;
 
 export interface DriveFileItem {

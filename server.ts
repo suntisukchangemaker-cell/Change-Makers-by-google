@@ -367,7 +367,7 @@ export class ErrorOverlay extends HTMLElement {}
 
   const PORT = 3000;
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CivicHub server running on http://localhost:${PORT}`);
+    console.log(`Change makers server running on http://localhost:${PORT}`);
   });
 }
 

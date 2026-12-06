@@ -16,6 +16,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -58,9 +59,12 @@ import {
   STARTER_VAULT_FOLDERS,
   STARTER_VAULT_ITEMS,
 } from './lib/seedData';
+import { needsCampaignCountReconciliation } from './lib/campaignStats';
 import type {
   AppKey,
   AuthProviderType,
+  Campaign,
+  CampaignRegistration,
   OrgInvite,
   OrgMember,
   OrgRoleType,
@@ -212,6 +216,7 @@ async function bootstrapStarterDataIfNeeded(uid: string, displayName: string, em
           capacityMode: c.capacityMode,
           maxParticipants: c.maxParticipants,
           confirmedCount: c.confirmedCount,
+          checkedInCount: c.checkedInCount ?? 0,
           activeHoldCount: c.activeHoldCount,
           status: c.status,
           calendarSyncStatus: c.calendarSyncStatus || 'pending',
@@ -222,6 +227,24 @@ async function bootstrapStarterDataIfNeeded(uid: string, displayName: string, em
       );
     }
     await campBatch.commit();
+  } else {
+    // Reconcile starter campaigns so applicant/attendee counts match real registrations
+    for (const starter of STARTER_CAMPAIGNS) {
+      const starterRef = doc(db, 'campaigns', starter.id);
+      const starterSnap = await getDoc(starterRef);
+      if (!starterSnap.exists()) continue;
+      const regsSnap = await getDocs(collection(db, 'campaigns', starter.id, 'registrations'));
+      const regs = regsSnap.docs.map((d) => d.data() as CampaignRegistration);
+      const campData = starterSnap.data() as Campaign;
+      const diff = needsCampaignCountReconciliation(campData, regs);
+      if (diff.needsSync || campData.checkedInCount === undefined) {
+        await updateDoc(starterRef, {
+          confirmedCount: diff.nextConfirmedCount,
+          checkedInCount: diff.nextCheckedInCount,
+          updatedAt: now,
+        });
+      }
+    }
   }
 
   const artCheck = await getDocs(query(collection(db, 'articles'), limit(1)));
@@ -428,7 +451,7 @@ export default function App() {
       const displayName = (
         fbUser.displayName ||
         fbUser.email?.split('@')[0] ||
-        'สมาชิก CivicHub'
+        'สมาชิก Change makers'
       ).slice(0, 100);
       const safeEmail = fbUser.email ? fbUser.email.slice(0, 160) : '';
       const safePhoto =
@@ -898,38 +921,38 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-        {/* Top Sticky Bar (56px / h-14) */}
-        <header className="sticky top-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
-          <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2">
+      <div className="min-h-screen w-full overflow-x-clip flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+        {/* Top Sticky Bar (48px mobile / 56px desktop — within 15% mobile sticky cap) */}
+        <header className="sticky top-0 z-30 h-12 md:h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+          <div className="max-w-7xl mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 md:gap-6">
             {/* Left: Brand & Org Switcher Dropdown */}
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 md:flex-initial">
               <button
                 type="button"
                 onClick={() => navigateTo('portal')}
-                className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 min-h-[44px] inline-flex items-center"
+                className="text-sm sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 min-h-[44px] inline-flex items-center"
               >
-                Change markers
+                Change makers
               </button>
 
               {currentUser && (
-                <div ref={orgDropdownRef} className="relative min-w-0">
+                <div ref={orgDropdownRef} className="relative min-w-0 flex-1 max-w-[140px] sm:max-w-[220px]">
                   <button
                     type="button"
                     onClick={() => setOrgDropdownOpen((o) => !o)}
                     aria-expanded={orgDropdownOpen}
                     aria-label="สลับองค์กร"
-                    className="min-h-[40px] max-w-[165px] sm:max-w-[240px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                    className="w-full min-w-0 min-h-[40px] px-2 sm:px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 sm:gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors duration-150"
                   >
                     <Building2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                    <span className="truncate">
+                    <span className="truncate flex-1 text-left">
                       {activeOrgEntry?.org.name || 'เลือกองค์กร'}
                     </span>
                     <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   </button>
 
                   {orgDropdownOpen && (
-                    <div className="absolute left-0 top-full mt-1.5 z-50 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-lg p-2 space-y-1.5">
+                    <div className="fixed inset-x-3 top-[52px] md:top-full md:inset-x-auto md:left-0 md:mt-1.5 md:absolute z-50 md:w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-lg p-2 space-y-1.5">
                       <p className="px-2.5 pt-1 text-[11px] font-medium text-slate-500">
                         องค์กรของคุณ ({joinedOrgs.length})
                       </p>
@@ -999,39 +1022,44 @@ export default function App() {
               )}
             </div>
 
-            {/* Desktop Primary Navigation */}
-            <nav className="hidden md:flex items-center gap-1" aria-label="เมนูหลัก">
+            {/* Desktop Primary Navigation — Clean Typographic Links */}
+            <nav className="hidden md:flex items-center gap-5 lg:gap-7" aria-label="เมนูหลัก">
               <button
                 type="button"
                 onClick={() => navigateTo('portal')}
-                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+                title="เว็บข่าว (Portal)"
+                className={`min-h-[44px] px-1 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors duration-150 ${
                   activeApp === 'portal' && !joinInviteCode
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'border-blue-600 text-slate-900 dark:text-slate-100 font-semibold'
+                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
                 }`}
               >
                 <Home className="w-3.5 h-3.5" />
-                หน้าแรก
+                <span>เว็บข่าว</span>
+                <span className="hidden xl:inline">(Portal)</span>
               </button>
               <button
                 type="button"
                 onClick={() => navigateTo('hub', { tab: null })}
-                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+                title="เว็บบริหารกลุ่ม (Org)"
+                className={`min-h-[44px] px-1 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors duration-150 ${
                   activeApp === 'hub' && hubRequestedTab !== 'registrations'
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'border-blue-600 text-slate-900 dark:text-slate-100 font-semibold'
+                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
                 }`}
               >
                 <Kanban className="w-3.5 h-3.5" />
-                งานทีม
+                <span>เว็บบริหารกลุ่ม</span>
+                <span className="hidden xl:inline">(Org)</span>
               </button>
               <button
                 type="button"
                 onClick={() => navigateTo('hub', { tab: 'registrations' })}
-                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+                title="เช็กอินหน้างาน — เว็บบริหารกลุ่ม (Org)"
+                className={`min-h-[44px] px-1 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors duration-150 ${
                   activeApp === 'hub' && hubRequestedTab === 'registrations'
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'border-blue-600 text-slate-900 dark:text-slate-100 font-semibold'
+                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
                 }`}
               >
                 <ClipboardList className="w-3.5 h-3.5" />
@@ -1040,24 +1068,26 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateTo('vault')}
-                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+                title="เว็บจัดเก็บแอคเคาท์ (Vault)"
+                className={`min-h-[44px] px-1 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors duration-150 ${
                   activeApp === 'vault'
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'border-blue-600 text-slate-900 dark:text-slate-100 font-semibold'
+                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
                 }`}
               >
                 <Lock className="w-3.5 h-3.5" />
-                คลังทีม
+                <span>จัดเก็บแอคเคาท์</span>
+                <span className="hidden xl:inline">(Vault)</span>
               </button>
             </nav>
 
             {/* Right: Theme Toggle & Avatar / Login */}
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
                 aria-label="สลับโหมดสี"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
@@ -1069,7 +1099,7 @@ export default function App() {
                   type="button"
                   onClick={handleSignOut}
                   title={`ออกจากระบบ (${currentUser.displayName} · ${effectiveRole})`}
-                  className="min-h-[44px] pl-1.5 pr-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                  className="min-h-[40px] sm:min-h-[44px] pl-1 sm:pl-1.5 pr-2 sm:pr-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0"
                 >
                   {currentUser.photoURL ? (
                     <img
@@ -1093,7 +1123,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setAuthModalOpen(true)}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <LogIn className="w-3.5 h-3.5" />
                   เข้าสู่ระบบ
@@ -1181,11 +1211,12 @@ export default function App() {
           </main>
         ) : (
           /* Active App Viewport */
-          <main className="flex-1 pb-[72px] md:pb-0">
+          <main className="flex-1 pb-[68px] md:pb-0">
             {activeApp === 'portal' && (
               <PortalApp
                 currentUser={currentUser}
                 userEmail={userEmail}
+                userRole={effectiveRole}
                 onRequireAuth={() => setAuthModalOpen(true)}
               />
             )}
@@ -1218,22 +1249,24 @@ export default function App() {
           </main>
         )}
 
-        {/* Mobile Bottom Nav Bar (60px / h-[60px]) — 4 Tabs */}
+        {/* Mobile Bottom Nav Bar (56px / h-14) — 4 Tabs */}
         <nav
           aria-label="แถบนำทางล่าง"
-          className="md:hidden fixed bottom-0 inset-x-0 z-30 h-[60px] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 px-1"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 px-1"
         >
           {[
             {
               id: 'portal',
-              label: 'หน้าแรก',
+              label: 'เว็บข่าว',
+              ariaLabel: 'เว็บข่าว (Portal)',
               icon: Home,
               active: activeApp === 'portal' && !joinInviteCode,
               onClick: () => navigateTo('portal'),
             },
             {
               id: 'hub',
-              label: 'งานทีม',
+              label: 'บริหารกลุ่ม',
+              ariaLabel: 'เว็บบริหารกลุ่ม (Org)',
               icon: Kanban,
               active: activeApp === 'hub' && hubRequestedTab !== 'registrations',
               onClick: () => navigateTo('hub', { tab: null }),
@@ -1241,13 +1274,15 @@ export default function App() {
             {
               id: 'checkin',
               label: 'เช็กอิน',
+              ariaLabel: 'เช็กอินหน้างาน (Org)',
               icon: ClipboardList,
               active: activeApp === 'hub' && hubRequestedTab === 'registrations',
               onClick: () => navigateTo('hub', { tab: 'registrations' }),
             },
             {
               id: 'vault',
-              label: 'คลังทีม',
+              label: 'แอคเคาท์',
+              ariaLabel: 'เว็บจัดเก็บแอคเคาท์ (Vault)',
               icon: Lock,
               active: activeApp === 'vault',
               onClick: () => navigateTo('vault'),
@@ -1258,15 +1293,16 @@ export default function App() {
               <button
                 key={tab.id}
                 type="button"
+                aria-label={tab.ariaLabel}
                 onClick={tab.onClick}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                className={`min-h-[44px] min-w-0 px-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                   tab.active
                     ? 'text-blue-600 dark:text-blue-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span>{tab.label}</span>
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="truncate max-w-full">{tab.label}</span>
               </button>
             );
           })}

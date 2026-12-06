@@ -32,6 +32,7 @@ import {
   Kanban,
   Link2,
   List,
+  MapPin,
   Megaphone,
   MessageSquare,
   Plus,
@@ -44,8 +45,14 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
+import {
+  formatDateDDMMYYYY,
+  formatDateTimeDDMMYYYY,
+  formatTimeHHMM,
+} from '../lib/dateFormat';
 import {
   db,
   getFirebaseIdToken,
@@ -60,8 +67,28 @@ import {
 } from '../lib/googleCalendar';
 import {
   connectGoogleWorkspace,
+  formatGoogleWorkspaceAuthError,
   getWorkspaceAccessToken,
 } from '../lib/googleWorkspace';
+import {
+  buildProjectEventPayload,
+  formatTaskAssigneesLabel,
+  formatTaskCapacityLabel,
+  formatTaskDateRangeLabel,
+  formatTaskPricingLabel,
+  getSafeMeetingUrl,
+  getTaskAssigneeIds,
+  resolveOrgAssignees,
+  toggleAssigneeUid,
+  validateParticipantCapacity,
+  validateProjectEventDates,
+  validateProjectEventMeetingLink,
+  validateProjectEventPricing,
+} from '../lib/projectEvents';
+import {
+  computeCampaignCountsFromRegistrations,
+  needsCampaignCountReconciliation,
+} from '../lib/campaignStats';
 import {
   decodeCheckInQrPayload,
   generateCheckInToken,
@@ -121,18 +148,18 @@ export const HubApp: React.FC<HubAppProps> = ({
   onOpenCreatePrimaryOrg,
   onRequireAuth,
 }) => {
-  const isEditorOnly = userRole === 'editor';
   const canAccessTeamOps =
-    userRole === 'member' || userRole === 'lead' || userRole === 'admin';
+    userRole === 'member' ||
+    userRole === 'editor' ||
+    userRole === 'lead' ||
+    userRole === 'admin';
   const isEditorOrAbove =
     userRole === 'editor' || userRole === 'lead' || userRole === 'admin';
   const canManageTeamInvites = userRole === 'lead' || userRole === 'admin';
   const isAdmin = userRole === 'admin';
-  const isStaff = canAccessTeamOps || isEditorOnly;
+  const isStaff = canAccessTeamOps;
 
-  const [activeTab, setActiveTab] = useState<HubTab>(() =>
-    userRole === 'editor' ? 'cms' : 'tasks'
-  );
+  const [activeTab, setActiveTab] = useState<HubTab>('tasks');
   const [guestWorkspaceTab, setGuestWorkspaceTab] = useState<'drive' | 'calendar'>('drive');
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
@@ -158,8 +185,35 @@ export const HubApp: React.FC<HubAppProps> = ({
 
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskPriority, setNewTaskPriority] = useState<ProjectTask['priority']>('medium');
-  const [newTaskAssignee, setNewTaskAssignee] = useState('');
-  const [newTaskDue, setNewTaskDue] = useState('');
+  const [newTaskAssigneeIds, setNewTaskAssigneeIds] = useState<string[]>([]);
+  const [taskAssigneeDropdownOpen, setTaskAssigneeDropdownOpen] = useState(false);
+  const [taskAssigneeSearch, setTaskAssigneeSearch] = useState('');
+  const taskAssigneeDropdownRef = useRef<HTMLDivElement | null>(null);
+  const [newTaskUnlimited, setNewTaskUnlimited] = useState(true);
+  const [newTaskMaxPax, setNewTaskMaxPax] = useState('30');
+  const [newTaskStartDate, setNewTaskStartDate] = useState('');
+  const [newTaskEndDate, setNewTaskEndDate] = useState('');
+  const [newTaskLocation, setNewTaskLocation] = useState('');
+  const [newTaskMeetingLink, setNewTaskMeetingLink] = useState('');
+  const [newTaskPricingType, setNewTaskPricingType] = useState<'free' | 'paid'>('free');
+  const [newTaskFeeAmount, setNewTaskFeeAmount] = useState('');
+
+  // Edit Project Event (ProjectTask) modal state
+  const [editingTask, setEditingTask] = useState<ProjectTask | null>(null);
+  const [editTaskTitle, setEditTaskTitle] = useState('');
+  const [editTaskDesc, setEditTaskDesc] = useState('');
+  const [editTaskPriority, setEditTaskPriority] = useState<ProjectTask['priority']>('medium');
+  const [editTaskStatus, setEditTaskStatus] = useState<ProjectTask['status']>('todo');
+  const [editTaskAssigneeIds, setEditTaskAssigneeIds] = useState<string[]>([]);
+  const [editTaskUnlimited, setEditTaskUnlimited] = useState(true);
+  const [editTaskMaxPax, setEditTaskMaxPax] = useState('30');
+  const [editTaskStartDate, setEditTaskStartDate] = useState('');
+  const [editTaskEndDate, setEditTaskEndDate] = useState('');
+  const [editTaskLocation, setEditTaskLocation] = useState('');
+  const [editTaskMeetingLink, setEditTaskMeetingLink] = useState('');
+  const [editTaskPricingType, setEditTaskPricingType] = useState<'free' | 'paid'>('free');
+  const [editTaskFeeAmount, setEditTaskFeeAmount] = useState('');
+  const [editTaskBusy, setEditTaskBusy] = useState(false);
 
   // Threads UI
   const [selectedThread, setSelectedThread] = useState<DiscussionThread | null>(null);
@@ -181,7 +235,7 @@ export const HubApp: React.FC<HubAppProps> = ({
   const [campEndLocal, setCampEndLocal] = useState('');
   const [campLocation, setCampLocation] = useState('');
   const [campCapMode, setCampCapMode] = useState<'unlimited' | 'limited'>('unlimited');
-  const [campMaxPax, setCampMaxPax] = useState(50);
+  const [campMaxPax, setCampMaxPax] = useState('50');
   const [campCover, setCampCover] = useState(URBAN_FOREST_IMG);
   const [campStatus, setCampStatus] = useState<Campaign['status']>(
     isEditorOrAbove ? 'published' : 'pending_review'
@@ -211,6 +265,7 @@ export const HubApp: React.FC<HubAppProps> = ({
 
   // Registrations & Onsite Check-in Desk
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>('');
+  const [loadedRegsCampaignId, setLoadedRegsCampaignId] = useState<string>('');
   const [registrations, setRegistrations] = useState<CampaignRegistration[]>([]);
   const [regFilter, setRegFilter] = useState<
     'all' | 'confirmed' | 'checked_in' | 'walk_in' | 'cancelled'
@@ -246,18 +301,13 @@ export const HubApp: React.FC<HubAppProps> = ({
     [activeOrgId]
   );
 
-  // Enforce strict editor tab restriction & requestedTab routing
+  // RequestedTab routing from top navigation
   useEffect(() => {
-    if (isEditorOnly) {
-      if (activeTab !== 'cms') setActiveTab('cms');
-      if (requestedTab) onClearRequestedTab?.();
-      return;
-    }
     if (requestedTab === 'registrations' && canAccessTeamOps) {
       setActiveTab('registrations');
       onClearRequestedTab?.();
     }
-  }, [isEditorOnly, activeTab, requestedTab, canAccessTeamOps, onClearRequestedTab]);
+  }, [requestedTab, canAccessTeamOps, onClearRequestedTab]);
 
   // Reset per-org selection when switching active organization
   useEffect(() => {
@@ -266,6 +316,10 @@ export const HubApp: React.FC<HubAppProps> = ({
     setSelectedThread(null);
     setEditingCampaignId(null);
     setEditingArticleId(null);
+    setNewTaskAssigneeIds([]);
+    setTaskAssigneeDropdownOpen(false);
+    setTaskAssigneeSearch('');
+    setEditingTask(null);
     setCampStartLocal('');
     setCampEndLocal('');
     setCmsNotice('');
@@ -348,11 +402,10 @@ export const HubApp: React.FC<HubAppProps> = ({
     };
   }, [currentUser, isStaff, belongsToOrg]);
 
-  // Org Members & Auto-Invites listeners (lead & admin)
+  // Org Members listener (all team staff in activeOrgId for 0..N event assignee selection)
   useEffect(() => {
-    if (!currentUser || !canManageTeamInvites || !activeOrgId) {
+    if (!currentUser || !isStaff || !activeOrgId) {
       setOrgMembers([]);
-      setOrgInvites([]);
       return;
     }
 
@@ -361,10 +414,11 @@ export const HubApp: React.FC<HubAppProps> = ({
       (snap) => {
         const list = snap.docs
           .map((d) => ({ ...(d.data() as OrgMember), uid: d.id }))
-          .sort((a, b) => (b.joinedAt || '').localeCompare(a.joinedAt || ''));
+          .sort((a, b) => (a.displayName || a.email || a.uid).localeCompare(b.displayName || b.email || b.uid, 'th'));
         setOrgMembers(list);
       },
       (err) => {
+        setOrgMembers([]);
         try {
           handleFirestoreError(err, OperationType.LIST, `organizations/${activeOrgId}/members`);
         } catch (logged) {
@@ -372,6 +426,18 @@ export const HubApp: React.FC<HubAppProps> = ({
         }
       }
     );
+
+    return () => {
+      unsubMembers();
+    };
+  }, [currentUser, isStaff, activeOrgId]);
+
+  // Auto-Invites listener (lead & admin)
+  useEffect(() => {
+    if (!currentUser || !canManageTeamInvites || !activeOrgId) {
+      setOrgInvites([]);
+      return;
+    }
 
     const unsubInvites = onSnapshot(
       query(collection(db, 'org_invites'), where('orgId', '==', activeOrgId)),
@@ -391,7 +457,6 @@ export const HubApp: React.FC<HubAppProps> = ({
     );
 
     return () => {
-      unsubMembers();
       unsubInvites();
     };
   }, [currentUser, canManageTeamInvites, activeOrgId]);
@@ -505,27 +570,31 @@ export const HubApp: React.FC<HubAppProps> = ({
     return () => unsub();
   }, [selectedThread, canAccessTeamOps]);
 
-  // Selected campaign registrations listener (team staff only; excluded for editor)
+  // Selected campaign registrations listener (team staff)
   useEffect(() => {
     if (!selectedCampaignId || !canAccessTeamOps) {
       setRegistrations([]);
+      setLoadedRegsCampaignId('');
       return;
     }
 
+    const activeCampId = selectedCampaignId;
     const unsub = onSnapshot(
-      collection(db, 'campaigns', selectedCampaignId, 'registrations'),
+      collection(db, 'campaigns', activeCampId, 'registrations'),
       (snap) => {
         const list = snap.docs
           .map((d) => ({ ...(d.data() as CampaignRegistration), uid: d.id }))
           .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         setRegistrations(list);
+        setLoadedRegsCampaignId(activeCampId);
       },
       (err) => {
+        setLoadedRegsCampaignId('');
         try {
           handleFirestoreError(
             err,
             OperationType.LIST,
-            `campaigns/${selectedCampaignId}/registrations`
+            `campaigns/${activeCampId}/registrations`
           );
         } catch (logged) {
           console.error(logged);
@@ -550,6 +619,41 @@ export const HubApp: React.FC<HubAppProps> = ({
         p.category.toLowerCase().includes(q)
     );
   }, [projects, projectSearchQuery]);
+
+  const filteredOrgMembers = useMemo(() => {
+    const q = taskAssigneeSearch.trim().toLowerCase();
+    if (!q) return orgMembers;
+    return orgMembers.filter(
+      (m) =>
+        (m.displayName || '').toLowerCase().includes(q) ||
+        (m.email || '').toLowerCase().includes(q) ||
+        m.uid.toLowerCase().includes(q)
+    );
+  }, [orgMembers, taskAssigneeSearch]);
+
+  useEffect(() => {
+    if (!taskAssigneeDropdownOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        taskAssigneeDropdownRef.current &&
+        !taskAssigneeDropdownRef.current.contains(event.target as Node)
+      ) {
+        setTaskAssigneeDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setTaskAssigneeDropdownOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [taskAssigneeDropdownOpen]);
 
   useEffect(() => {
     if (!projectDropdownOpen) return;
@@ -603,12 +707,7 @@ export const HubApp: React.FC<HubAppProps> = ({
         return;
       }
       if (reg.status === 'checked_in') {
-        const checkedTime = reg.checkedInAt
-          ? new Date(reg.checkedInAt).toLocaleTimeString('th-TH', {
-              hour: '2-digit',
-              minute: '2-digit',
-            })
-          : '-';
+        const checkedTime = reg.checkedInAt ? formatTimeHHMM(reg.checkedInAt) : '-';
         setDeskWarning(
           `เช็กอินไปแล้วเมื่อเวลา ${checkedTime} — ${reg.fullName} (${reg.participantCode || '-'})`
         );
@@ -617,11 +716,34 @@ export const HubApp: React.FC<HubAppProps> = ({
 
       const now = new Date().toISOString();
       try {
-        await updateDoc(doc(db, 'campaigns', reg.campaignId, 'registrations', reg.uid), {
-          status: 'checked_in',
-          checkedInAt: now,
-          checkedInBy: currentUser.uid,
-          updatedAt: now,
+        const campRef = doc(db, 'campaigns', reg.campaignId);
+        const regRef = doc(db, 'campaigns', reg.campaignId, 'registrations', reg.uid);
+        await runTransaction(db, async (tx) => {
+          const [campSnap, regSnap] = await Promise.all([tx.get(campRef), tx.get(regRef)]);
+          if (!regSnap.exists()) {
+            throw new Error('ไม่พบข้อมูลการลงทะเบียน');
+          }
+          const latestReg = regSnap.data() as CampaignRegistration;
+          if (latestReg.status === 'checked_in') {
+            return;
+          }
+          if (latestReg.status === 'cancelled') {
+            throw new Error(`ผู้สมัคร ${reg.fullName} ยกเลิกสิทธิ์ไปแล้ว ไม่สามารถเช็กอินได้`);
+          }
+          tx.update(regRef, {
+            status: 'checked_in',
+            checkedInAt: now,
+            checkedInBy: currentUser.uid,
+            updatedAt: now,
+          });
+          if (campSnap.exists()) {
+            const campData = campSnap.data() as Campaign;
+            tx.update(campRef, {
+              confirmedCount: campData.confirmedCount || 0,
+              checkedInCount: (campData.checkedInCount || 0) + 1,
+              updatedAt: now,
+            });
+          }
         });
         setDeskNotice(
           `เช็กอินสำเร็จ: ${reg.fullName}${reg.participantCode ? ` (${reg.participantCode})` : ''}`
@@ -740,16 +862,36 @@ export const HubApp: React.FC<HubAppProps> = ({
     [campaigns, selectedCampaignId]
   );
 
+  // Reconcile campaign confirmedCount / checkedInCount with actual registration docs
+  useEffect(() => {
+    if (
+      !selectedCampaign ||
+      !canAccessTeamOps ||
+      loadedRegsCampaignId !== selectedCampaign.id
+    ) {
+      return;
+    }
+    const diff = needsCampaignCountReconciliation(selectedCampaign, registrations);
+    if (!diff.needsSync && selectedCampaign.checkedInCount !== undefined) return;
+    void updateDoc(doc(db, 'campaigns', selectedCampaign.id), {
+      confirmedCount: diff.nextConfirmedCount,
+      checkedInCount: diff.nextCheckedInCount,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {
+      // Ignore silent reconciliation errors if campaign doc is starter-only
+    });
+  }, [selectedCampaign, registrations, loadedRegsCampaignId, canAccessTeamOps]);
+
   if (!currentUser) {
     return (
       <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-8">
         <div className="max-w-3xl mx-auto text-center space-y-4">
           <Shield className="w-10 h-10 text-blue-600 mx-auto" />
           <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-            พื้นที่ทำงานทีมนักกิจกรรมและ Back Office (Web 2)
+            เว็บบริหารกลุ่ม (Org) — พื้นที่ทำงานทีมงานและผู้ดูแล
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            กรุณาเข้าสู่ระบบด้วยบัญชีกลางของคุณเพื่อจัดการโครงการ กระทู้พูดคุย และตรวจรับผู้สมัครจาก Web 1
+            กรุณาเข้าสู่ระบบด้วยบัญชีกลางของคุณเพื่อจัดการโครงการ กระทู้พูดคุย และตรวจรับผู้สมัครจากเว็บข่าว (Portal)
           </p>
           <button
             type="button"
@@ -808,9 +950,9 @@ export const HubApp: React.FC<HubAppProps> = ({
             บัญชีของคุณอยู่ในบทบาทสมาชิกทั่วไป (Public)
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            ระบบ Back Office และบอร์ดงานโครงการสงวนสิทธิ์เฉพาะทีมงานองค์กร (Member / Editor / Lead / Admin)
+            ระบบเว็บบริหารกลุ่ม (Org) และกิจกรรม/อีเว้นท์ในโครงการสงวนสิทธิ์เฉพาะทีมงานองค์กร (Member / Editor / Lead / Admin)
             กรุณาติดต่อผู้ดูแลองค์กร (<span className="font-mono">{userEmail}</span> หรือ Admin)
-            เพื่อปรับสิทธิ์ในหน้าจัดการบทบาทกลางของ Web 2
+            เพื่อปรับสิทธิ์ในหน้าจัดการบทบาทกลางของเว็บบริหารกลุ่ม (Org)
           </p>
         </div>
       </div>
@@ -861,31 +1003,161 @@ export const HubApp: React.FC<HubAppProps> = ({
 
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedProjectId || !newTaskTitle.trim()) return;
+    if (!selectedProjectId) return;
 
     setHubError('');
     const id = `task_${Date.now()}`;
     const now = new Date().toISOString();
+    const built = buildProjectEventPayload({
+      id,
+      projectId: selectedProjectId,
+      title: newTaskTitle,
+      priority: newTaskPriority,
+      selectedAssigneeUids: newTaskAssigneeIds,
+      orgMembers,
+      isUnlimitedParticipants: newTaskUnlimited,
+      rawMaxParticipants: newTaskMaxPax,
+      startDate: newTaskStartDate,
+      endDate: newTaskEndDate,
+      location: newTaskLocation,
+      meetingLink: newTaskMeetingLink,
+      pricingType: newTaskPricingType,
+      rawFeeAmount: newTaskFeeAmount,
+      createdBy: currentUser.uid,
+      nowIso: now,
+    });
+
+    if (!built.ok) {
+      setHubError(built.error);
+      return;
+    }
+
     try {
       await setDoc(
         doc(db, 'projects', selectedProjectId, 'tasks', id),
-        stripUndefined({
-          id,
-          projectId: selectedProjectId,
-          title: newTaskTitle.trim().slice(0, 180),
-          status: 'todo',
-          priority: newTaskPriority,
-          assigneeName: (newTaskAssignee.trim() || currentUser.displayName).slice(0, 100),
-          dueDate: newTaskDue || undefined,
-          createdBy: currentUser.uid,
-          createdAt: now,
-          updatedAt: now,
-        })
+        stripUndefined(built.payload as unknown as Record<string, unknown>)
       );
       setNewTaskTitle('');
-      setNewTaskDue('');
+      setNewTaskAssigneeIds([]);
+      setTaskAssigneeDropdownOpen(false);
+      setTaskAssigneeSearch('');
+      setNewTaskUnlimited(true);
+      setNewTaskMaxPax('30');
+      setNewTaskStartDate('');
+      setNewTaskEndDate('');
+      setNewTaskLocation('');
+      setNewTaskMeetingLink('');
+      setNewTaskPricingType('free');
+      setNewTaskFeeAmount('');
     } catch (err) {
-      setHubError(err instanceof Error ? err.message : 'เพิ่มงานไม่สำเร็จ');
+      setHubError(err instanceof Error ? err.message : 'เพิ่มกิจกรรม/อีเว้นท์ไม่สำเร็จ');
+    }
+  };
+
+  const openEditTaskModal = (task: ProjectTask) => {
+    const memberUidSet = new Set(orgMembers.map((m) => m.uid));
+    const currentUids = getTaskAssigneeIds(task).filter((uid) => memberUidSet.has(uid));
+    setEditingTask(task);
+    setEditTaskTitle(task.title);
+    setEditTaskDesc(task.description || '');
+    setEditTaskPriority(task.priority);
+    setEditTaskStatus(task.status);
+    setEditTaskAssigneeIds(currentUids);
+    const isLimited = task.capacityMode === 'limited';
+    setEditTaskUnlimited(!isLimited);
+    setEditTaskMaxPax(
+      isLimited && typeof task.maxParticipants === 'number' && task.maxParticipants >= 1
+        ? String(task.maxParticipants)
+        : '30'
+    );
+    setEditTaskStartDate(task.startDate || '');
+    setEditTaskEndDate(task.endDate || task.dueDate || '');
+    setEditTaskLocation(task.location || '');
+    setEditTaskMeetingLink(task.meetingLink || '');
+    setEditTaskPricingType(task.pricingType === 'paid' ? 'paid' : 'free');
+    setEditTaskFeeAmount(
+      task.pricingType === 'paid' && typeof task.feeAmount === 'number' && task.feeAmount > 0
+        ? String(task.feeAmount)
+        : ''
+    );
+    setHubError('');
+  };
+
+  const handleUpdateTaskDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTask) return;
+
+    const cleanTitle = editTaskTitle.trim().slice(0, 180);
+    if (!cleanTitle) {
+      setHubError('กรุณาระบุชื่อกิจกรรม/อีเว้นท์');
+      return;
+    }
+
+    const cap = validateParticipantCapacity({
+      isUnlimited: editTaskUnlimited,
+      rawMaxParticipants: editTaskMaxPax,
+    });
+    if (!cap.ok) {
+      setHubError(cap.error || 'จำนวนผู้เข้าร่วมไม่ถูกต้อง');
+      return;
+    }
+
+    const dateCheck = validateProjectEventDates({
+      startDate: editTaskStartDate,
+      endDate: editTaskEndDate,
+    });
+    if (!dateCheck.ok) {
+      setHubError(dateCheck.error || 'ช่วงวันที่กิจกรรม/อีเว้นท์ไม่ถูกต้อง');
+      return;
+    }
+
+    const linkCheck = validateProjectEventMeetingLink(editTaskMeetingLink);
+    if (!linkCheck.ok) {
+      setHubError(linkCheck.error || 'ลิงก์ประชุมไม่ถูกต้อง');
+      return;
+    }
+
+    const pricingCheck = validateProjectEventPricing({
+      pricingType: editTaskPricingType,
+      rawFeeAmount: editTaskFeeAmount,
+    });
+    if (!pricingCheck.ok) {
+      setHubError(pricingCheck.error || 'รูปแบบค่าใช้จ่ายไม่ถูกต้อง');
+      return;
+    }
+
+    const assignees = resolveOrgAssignees(editTaskAssigneeIds, orgMembers);
+    const cleanDesc = editTaskDesc.trim().slice(0, 2000);
+    const cleanLocation = editTaskLocation.trim().slice(0, 200);
+
+    setEditTaskBusy(true);
+    setHubError('');
+    try {
+      await updateDoc(doc(db, 'projects', editingTask.projectId, 'tasks', editingTask.id), {
+        title: cleanTitle,
+        description: cleanDesc || deleteField(),
+        status: editTaskStatus,
+        priority: editTaskPriority,
+        assigneeIds: assignees.assigneeIds,
+        assigneeNames: assignees.assigneeNames,
+        assigneeId: assignees.assigneeId ? assignees.assigneeId : deleteField(),
+        assigneeName: assignees.assigneeName ? assignees.assigneeName : deleteField(),
+        capacityMode: cap.capacityMode,
+        maxParticipants: cap.maxParticipants,
+        startDate: dateCheck.startDate || deleteField(),
+        endDate: dateCheck.endDate || deleteField(),
+        dueDate: deleteField(),
+        location: cleanLocation || deleteField(),
+        meetingLink: linkCheck.meetingLink || deleteField(),
+        pricingType: pricingCheck.pricingType,
+        feeAmount: pricingCheck.feeAmount !== undefined ? pricingCheck.feeAmount : deleteField(),
+        updatedAt: new Date().toISOString(),
+      });
+      setEditingTask(null);
+    } catch (err) {
+      setHubError(err instanceof Error ? err.message : 'บันทึกการแก้ไขกิจกรรม/อีเว้นท์ไม่สำเร็จ');
+    } finally {
+      setEditTaskBusy(false);
     }
   };
 
@@ -896,7 +1168,7 @@ export const HubApp: React.FC<HubAppProps> = ({
         updatedAt: new Date().toISOString(),
       });
     } catch (err) {
-      setHubError(err instanceof Error ? err.message : 'อัปเดตสถานะงานไม่สำเร็จ');
+      setHubError(err instanceof Error ? err.message : 'อัปเดตสถานะกิจกรรม/อีเว้นท์ไม่สำเร็จ');
     }
   };
 
@@ -904,7 +1176,7 @@ export const HubApp: React.FC<HubAppProps> = ({
     try {
       await deleteDoc(doc(db, 'projects', task.projectId, 'tasks', task.id));
     } catch (err) {
-      setHubError(err instanceof Error ? err.message : 'ลบงานไม่สำเร็จ');
+      setHubError(err instanceof Error ? err.message : 'ลบกิจกรรม/อีเว้นท์ไม่สำเร็จ');
     }
   };
 
@@ -1074,11 +1346,7 @@ export const HubApp: React.FC<HubAppProps> = ({
       });
       setCmsNotice(`ดำเนินการซิงก์กิจกรรม "${camp.title}" กับ Google Calendar เรียบร้อยแล้ว`);
     } catch (err) {
-      setCmsError(
-        err instanceof Error
-          ? err.message
-          : 'ไม่สามารถเชื่อมต่อ Google Calendar เพื่อซิงก์ซ้ำได้'
-      );
+      setCmsError(formatGoogleWorkspaceAuthError(err, 'Google Calendar'));
     }
   };
 
@@ -1092,7 +1360,7 @@ export const HubApp: React.FC<HubAppProps> = ({
     setCampEndLocal('');
     setCampLocation('');
     setCampCapMode('unlimited');
-    setCampMaxPax(50);
+    setCampMaxPax('50');
     setCampCover(URBAN_FOREST_IMG);
     setCampStatus(isEditorOrAbove ? 'published' : 'pending_review');
     setCmsError('');
@@ -1118,7 +1386,9 @@ export const HubApp: React.FC<HubAppProps> = ({
     setCampEndLocal(endLocal);
     setCampLocation(c.location || '');
     setCampCapMode(c.capacityMode || 'unlimited');
-    setCampMaxPax(c.maxParticipants || 50);
+    setCampMaxPax(
+      c.capacityMode === 'limited' && c.maxParticipants ? String(c.maxParticipants) : '50'
+    );
     setCampCover(c.coverImage || URBAN_FOREST_IMG);
     setCampStatus(isEditorOrAbove ? c.status : 'pending_review');
     setCmsNotice('');
@@ -1133,6 +1403,15 @@ export const HubApp: React.FC<HubAppProps> = ({
     setHubError('');
     setCmsNotice('');
     setCmsError('');
+
+    const capCheck = validateParticipantCapacity({
+      isUnlimited: campCapMode === 'unlimited',
+      rawMaxParticipants: campMaxPax,
+    });
+    if (!capCheck.ok) {
+      setCmsError(capCheck.error || 'จำนวนผู้เข้าร่วมไม่ถูกต้อง');
+      return;
+    }
 
     const effectiveStatus: Campaign['status'] = isEditorOrAbove
       ? campStatus
@@ -1195,8 +1474,8 @@ export const HubApp: React.FC<HubAppProps> = ({
             location: cleanLocation,
             pricingType: 'free',
             feeAmount: 0,
-            capacityMode: campCapMode,
-            maxParticipants: campCapMode === 'limited' ? Number(campMaxPax) || 1 : 0,
+            capacityMode: capCheck.capacityMode,
+            maxParticipants: capCheck.maxParticipants,
             status: effectiveStatus,
             approvedBy:
               effectiveStatus === 'published' ? currentUser.uid : existingCamp.approvedBy,
@@ -1230,7 +1509,7 @@ export const HubApp: React.FC<HubAppProps> = ({
 
         setCmsNotice(
           effectiveStatus === 'published'
-            ? 'อัปเดตและเผยแพร่กิจกรรมบน Web 1 เรียบร้อยแล้ว'
+            ? 'อัปเดตและเผยแพร่กิจกรรมบนเว็บข่าว (Portal) เรียบร้อยแล้ว'
             : 'อัปเดตฉบับร่าง / คำขออนุมัติเรียบร้อยแล้ว'
         );
       } else {
@@ -1255,9 +1534,10 @@ export const HubApp: React.FC<HubAppProps> = ({
             location: cleanLocation,
             pricingType: 'free',
             feeAmount: 0,
-            capacityMode: campCapMode,
-            maxParticipants: campCapMode === 'limited' ? Number(campMaxPax) || 1 : 0,
+            capacityMode: capCheck.capacityMode,
+            maxParticipants: capCheck.maxParticipants,
             confirmedCount: 0,
+            checkedInCount: 0,
             activeHoldCount: 0,
             status: effectiveStatus,
             calendarSyncStatus: effectiveStatus === 'published' ? 'pending' : undefined,
@@ -1283,7 +1563,7 @@ export const HubApp: React.FC<HubAppProps> = ({
 
         setCmsNotice(
           effectiveStatus === 'published'
-            ? 'เผยแพร่กิจกรรมฟรีขึ้น Web 1 เรียบร้อยแล้ว'
+            ? 'เผยแพร่กิจกรรมฟรีขึ้นเว็บข่าว (Portal) เรียบร้อยแล้ว'
             : effectiveStatus === 'pending_review'
             ? 'ส่งคำขออนุมัติเผยแพร่ให้ Editor / Lead / Admin ตรวจสอบแล้ว'
             : 'บันทึกฉบับร่างกิจกรรมเรียบร้อยแล้ว'
@@ -1354,7 +1634,7 @@ export const HubApp: React.FC<HubAppProps> = ({
 
       setCmsNotice(
         nextStatus === 'published'
-          ? `อนุมัติและเผยแพร่ "${camp.title}" ขึ้น Web 1 เรียบร้อยแล้ว`
+          ? `อนุมัติและเผยแพร่ "${camp.title}" ขึ้นเว็บข่าว (Portal) เรียบร้อยแล้ว`
           : `ปรับสถานะ "${camp.title}" เป็น ${nextStatus} แล้ว`
       );
     } catch (err) {
@@ -1420,7 +1700,7 @@ export const HubApp: React.FC<HubAppProps> = ({
         );
         resetRecapForm();
         setCmsNotice(
-          isPub ? 'แก้ไขและเผยแพร่บทความบน Web 1 แล้ว' : 'อัปเดตฉบับร่างบทความเรียบร้อยแล้ว'
+          isPub ? 'แก้ไขและเผยแพร่บทความบนเว็บข่าว (Portal) แล้ว' : 'อัปเดตฉบับร่างบทความเรียบร้อยแล้ว'
         );
       } else {
         const id = `art_${Date.now()}`;
@@ -1448,7 +1728,7 @@ export const HubApp: React.FC<HubAppProps> = ({
         resetRecapForm();
         setCmsNotice(
           isPub
-            ? 'เผยแพร่ข่าว/บทความขึ้น Web 1 เรียบร้อยแล้ว'
+            ? 'เผยแพร่ข่าว/บทความขึ้นเว็บข่าว (Portal) เรียบร้อยแล้ว'
             : effectiveStatus === 'pending_review'
             ? 'ส่งข่าวเข้าคิวรอ Editor / Lead / Admin อนุมัติแล้ว'
             : 'บันทึกฉบับร่างข่าวเรียบร้อยแล้ว'
@@ -1477,7 +1757,7 @@ export const HubApp: React.FC<HubAppProps> = ({
       );
       setCmsNotice(
         nextStatus === 'published'
-          ? `อนุมัติเผยแพร่ "${art.title}" ขึ้น Web 1 แล้ว`
+          ? `อนุมัติเผยแพร่ "${art.title}" ขึ้นเว็บข่าว (Portal) แล้ว`
           : `ปรับสถานะ "${art.title}" เป็น ${nextStatus} แล้ว`
       );
     } catch (err) {
@@ -1490,11 +1770,27 @@ export const HubApp: React.FC<HubAppProps> = ({
     setDeskError('');
     const now = new Date().toISOString();
     try {
-      await updateDoc(doc(db, 'campaigns', reg.campaignId, 'registrations', reg.uid), {
-        status: 'confirmed',
-        checkedInAt: deleteField(),
-        checkedInBy: deleteField(),
-        updatedAt: now,
+      const campRef = doc(db, 'campaigns', reg.campaignId);
+      const regRef = doc(db, 'campaigns', reg.campaignId, 'registrations', reg.uid);
+      await runTransaction(db, async (tx) => {
+        const [campSnap, regSnap] = await Promise.all([tx.get(campRef), tx.get(regRef)]);
+        if (!regSnap.exists()) return;
+        const latestReg = regSnap.data() as CampaignRegistration;
+        if (latestReg.status !== 'checked_in') return;
+        tx.update(regRef, {
+          status: 'confirmed',
+          checkedInAt: deleteField(),
+          checkedInBy: deleteField(),
+          updatedAt: now,
+        });
+        if (campSnap.exists()) {
+          const campData = campSnap.data() as Campaign;
+          tx.update(campRef, {
+            confirmedCount: campData.confirmedCount || 0,
+            checkedInCount: Math.max(0, (campData.checkedInCount || 0) - 1),
+            updatedAt: now,
+          });
+        }
       });
       setDeskNotice(`ยกเลิกเช็กอิน (Undo) ของ ${reg.fullName} กลับเป็น "รอเช็กอิน" แล้ว`);
     } catch (err) {
@@ -1584,6 +1880,7 @@ export const HubApp: React.FC<HubAppProps> = ({
         tx.set(regRef, payload);
         tx.update(campRef, {
           confirmedCount: taken + 1,
+          checkedInCount: (campData.checkedInCount || 0) + 1,
           updatedAt: now,
         });
       });
@@ -1630,7 +1927,7 @@ export const HubApp: React.FC<HubAppProps> = ({
         : r.status === 'cancelled'
         ? 'ยกเลิกแล้ว'
         : r.status,
-      r.checkedInAt ? new Date(r.checkedInAt).toLocaleString('th-TH') : '',
+      r.checkedInAt ? formatDateTimeDDMMYYYY(r.checkedInAt) : '',
       r.note || '',
     ]);
     const csv = [headers, ...rows]
@@ -1681,7 +1978,7 @@ export const HubApp: React.FC<HubAppProps> = ({
         stripUndefined({
           inviteCode,
           orgId: activeOrgId,
-          orgName: activeOrg?.name || 'CivicHub',
+          orgName: activeOrg?.name || 'Change makers',
           defaultRole: 'member',
           createdBy: currentUser.uid,
           expiresAt,
@@ -1787,13 +2084,13 @@ export const HubApp: React.FC<HubAppProps> = ({
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 pb-24 md:pb-12">
       {/* Project Header & Switcher */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
                 <Building2 className="w-3.5 h-3.5 text-blue-600" />
-                {activeOrg?.name || 'CivicHub'}
+                {activeOrg?.name || 'Change makers'}
               </span>
               {!primaryOrgId && onOpenCreatePrimaryOrg && (
                 <>
@@ -1809,143 +2106,141 @@ export const HubApp: React.FC<HubAppProps> = ({
               )}
             </div>
 
-            {isEditorOnly ? (
-              <p className="text-xs font-medium text-blue-700 dark:text-blue-300 mt-1.5">
-                โหมด Editor: แก้ไขโพสต์/กิจกรรม และอนุมัติเผยแพร่ขึ้น Web 1 สาธารณะเท่านั้น
-              </p>
-            ) : (
-              <div className="flex items-center gap-2 mt-1">
-                <div ref={projectDropdownRef} className="relative max-w-full sm:max-w-md min-w-[200px]">
-                  <button
-                    type="button"
-                    aria-label="เลือกโครงการ"
-                    aria-expanded={projectDropdownOpen}
-                    aria-haspopup="listbox"
-                    onClick={() => setProjectDropdownOpen((open) => !open)}
-                    className="w-full min-h-[44px] px-3 py-2 text-sm font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-slate-700/60 transition-colors"
-                  >
-                    <span className="truncate">
-                      {selectedProject ? selectedProject.title : 'เลือกโครงการ...'}
-                    </span>
-                    <ChevronDown
-                      className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-                        projectDropdownOpen ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </button>
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 mt-1 min-w-0">
+              <div ref={projectDropdownRef} className="relative flex-1 min-w-0 sm:max-w-md">
+                <button
+                  type="button"
+                  aria-label="เลือกโครงการ"
+                  aria-expanded={projectDropdownOpen}
+                  aria-haspopup="listbox"
+                  onClick={() => setProjectDropdownOpen((open) => !open)}
+                  className="w-full min-h-[44px] px-3 py-2 text-sm font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-slate-700/60 transition-colors"
+                >
+                  <span className="truncate">
+                    {selectedProject ? selectedProject.title : 'เลือกโครงการ...'}
+                  </span>
+                  <ChevronDown
+                    className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                      projectDropdownOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
 
-                  {projectDropdownOpen && (
-                    <div className="absolute left-0 top-full mt-1.5 z-40 w-full min-w-[280px] sm:w-[380px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden">
-                      <div className="p-2 border-b border-slate-100 dark:border-slate-800">
-                        <div className="relative">
-                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                          <input
-                            ref={projectSearchInputRef}
-                            type="text"
-                            value={projectSearchQuery}
-                            onChange={(e) => setProjectSearchQuery(e.target.value)}
-                            placeholder="ค้นหาชื่อโครงการหรือหมวดหมู่..."
-                            className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                          />
-                          {projectSearchQuery && (
-                            <button
-                              type="button"
-                              onClick={() => setProjectSearchQuery('')}
-                              aria-label="ล้างคำค้นหา"
-                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div
-                        role="listbox"
-                        aria-label="รายการโครงการ"
-                        className="max-h-64 overflow-y-auto p-1.5 space-y-0.5"
-                      >
-                        {filteredProjects.map((p) => {
-                          const isSelected = p.id === selectedProjectId;
-                          return (
-                            <button
-                              key={p.id}
-                              type="button"
-                              role="option"
-                              aria-selected={isSelected}
-                              onClick={() => {
-                                setSelectedProjectId(p.id);
-                                setProjectDropdownOpen(false);
-                                setProjectSearchQuery('');
-                              }}
-                              className={`w-full min-h-[44px] px-2.5 py-2 rounded-lg text-left flex items-start justify-between gap-2 transition-colors ${
-                                isSelected
-                                  ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold truncate">{p.title}</p>
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                                  {p.category}
-                                </p>
-                              </div>
-                              {isSelected && <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
-                            </button>
-                          );
-                        })}
-                        {filteredProjects.length === 0 && (
-                          <p className="px-3 py-4 text-center text-xs text-slate-400">
-                            ไม่พบโครงการในองค์กรนี้
-                          </p>
+                {projectDropdownOpen && (
+                  <div className="absolute left-0 top-full mt-1.5 z-40 w-[min(calc(100vw-2.5rem),380px)] sm:w-[380px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden">
+                    <div className="p-2 border-b border-slate-100 dark:border-slate-800">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          ref={projectSearchInputRef}
+                          type="text"
+                          value={projectSearchQuery}
+                          onChange={(e) => setProjectSearchQuery(e.target.value)}
+                          placeholder="ค้นหาชื่อโครงการหรือหมวดหมู่..."
+                          className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        />
+                        {projectSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setProjectSearchQuery('')}
+                            aria-label="ล้างคำค้นหา"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
                         )}
                       </div>
                     </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowNewProject((v) => !v)}
-                  className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-4 h-4" />
-                  โครงการใหม่
-                </button>
+
+                    <div
+                      role="listbox"
+                      aria-label="รายการโครงการ"
+                      className="max-h-64 overflow-y-auto p-1.5 space-y-0.5"
+                    >
+                      {filteredProjects.map((p) => {
+                        const isSelected = p.id === selectedProjectId;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            onClick={() => {
+                              setSelectedProjectId(p.id);
+                              setProjectDropdownOpen(false);
+                              setProjectSearchQuery('');
+                            }}
+                            className={`w-full min-h-[44px] px-2.5 py-2 rounded-lg text-left flex items-start justify-between gap-2 transition-colors ${
+                              isSelected
+                                ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold truncate">{p.title}</p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                {p.category}
+                              </p>
+                            </div>
+                            {isSelected && <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                          </button>
+                        );
+                      })}
+                      {filteredProjects.length === 0 && (
+                        <p className="px-3 py-4 text-center text-xs text-slate-400">
+                          ไม่พบโครงการในองค์กรนี้
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
+              <button
+                type="button"
+                onClick={() => setShowNewProject((v) => !v)}
+                className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                โครงการใหม่
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Workspace Tabs */}
-        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl overflow-x-auto">
-          {(isEditorOnly
-            ? [{ id: 'cms', label: 'เผยแพร่ขึ้น Web 1', icon: Megaphone }]
-            : [
-                { id: 'tasks', label: 'บอร์ดงาน Asana', icon: Kanban },
-                { id: 'threads', label: 'กระดานพูดคุย', icon: MessageSquare },
-                { id: 'cms', label: 'เผยแพร่ขึ้น Web 1', icon: Megaphone },
-                { id: 'registrations', label: 'เช็กอินและผู้สมัคร', icon: ClipboardList },
-                { id: 'drive', label: 'Google Drive', icon: HardDrive },
-                { id: 'calendar', label: 'Google Calendar', icon: Calendar },
-                ...(canManageTeamInvites
-                  ? [{ id: 'roles', label: 'ทีมและลิงก์เชิญ', icon: Users }]
-                  : []),
-              ]
-          ).map((tab) => {
+        <div
+          role="tablist"
+          aria-label="เครื่องมือเว็บบริหารกลุ่ม"
+          className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl overflow-x-auto max-w-full scroll-px-1 no-scrollbar"
+        >
+          {[
+            { id: 'tasks' as const, label: 'กิจกรรม/อีเว้นท์', icon: Kanban },
+            { id: 'threads' as const, label: 'กระดานพูดคุย', icon: MessageSquare },
+            { id: 'cms' as const, label: 'เผยแพร่ขึ้นเว็บข่าว (Portal)', icon: Megaphone },
+            { id: 'registrations' as const, label: 'เช็กอินและผู้สมัคร', icon: ClipboardList },
+            { id: 'drive' as const, label: 'Google Drive', icon: HardDrive },
+            { id: 'calendar' as const, label: 'Google Calendar', icon: Calendar },
+            ...(canManageTeamInvites
+              ? [{ id: 'roles' as const, label: 'ทีมและลิงก์เชิญ', icon: Users }]
+              : []),
+          ].map((tab) => {
             const Icon = tab.icon;
+            const isSelected = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id as HubTab)}
-                className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                  activeTab === tab.id
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => setActiveTab(tab.id)}
+                className={`min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 ${
+                  isSelected
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                {tab.label}
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tab.label}</span>
               </button>
             );
           })}
@@ -1966,12 +2261,13 @@ export const HubApp: React.FC<HubAppProps> = ({
         >
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              สร้างโครงการใหม่ใน Web 2
+              สร้างโครงการใหม่ในเว็บบริหารกลุ่ม (Org)
             </h3>
             <button
               type="button"
               onClick={() => setShowNewProject(false)}
-              className="text-slate-400 hover:text-slate-600"
+              aria-label="ปิดแบบฟอร์มโครงการใหม่"
+              className="min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1983,48 +2279,48 @@ export const HubApp: React.FC<HubAppProps> = ({
               value={newProjTitle}
               onChange={(e) => setNewProjTitle(e.target.value)}
               placeholder="ชื่อโครงการ"
-              className="sm:col-span-2 px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+              className="sm:col-span-2 min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
             />
             <input
               type="text"
               value={newProjCategory}
               onChange={(e) => setNewProjCategory(e.target.value)}
               placeholder="หมวดหมู่"
-              className="px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+              className="min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
             />
           </div>
-          <input
-            type="text"
+          <textarea
+            rows={3}
             value={newProjDesc}
             onChange={(e) => setNewProjDesc(e.target.value)}
             placeholder="รายละเอียดเป้าหมายโครงการ"
-            className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+            className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 leading-relaxed"
           />
           <button
             type="submit"
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
+            className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 active:scale-[0.98] transition-all duration-150"
           >
             บันทึกโครงการ
           </button>
         </form>
       )}
 
-      {/* TAB 1: ASANA-STYLE TASK BOARD & LIST */}
+      {/* TAB 1: PROJECT EVENTS / ACTIVITIES (ProjectTask) */}
       {activeTab === 'tasks' && (
         <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                งานในโครงการ ({tasks.length})
+                กิจกรรม/อีเว้นท์ในโครงการ ({tasks.length})
               </h2>
-              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setTaskViewMode('board')}
-                  className={`px-2.5 py-1 rounded text-xs font-medium inline-flex items-center gap-1 ${
+                  className={`min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
                     taskViewMode === 'board'
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-500'
+                      : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   <Kanban className="w-3.5 h-3.5" />
@@ -2033,10 +2329,10 @@ export const HubApp: React.FC<HubAppProps> = ({
                 <button
                   type="button"
                   onClick={() => setTaskViewMode('list')}
-                  className={`px-2.5 py-1 rounded text-xs font-medium inline-flex items-center gap-1 ${
+                  className={`min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
                     taskViewMode === 'list'
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-500'
+                      : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   <List className="w-3.5 h-3.5" />
@@ -2048,45 +2344,303 @@ export const HubApp: React.FC<HubAppProps> = ({
 
           <form
             onSubmit={handleCreateTask}
-            className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3"
           >
-            <input
-              type="text"
-              required
-              value={newTaskTitle}
-              onChange={(e) => setNewTaskTitle(e.target.value)}
-              placeholder="เพิ่มงานใหม่ในโครงการ (เช่น ประสานงานสถานที่, ร่างข่าวประชาสัมพันธ์)..."
-              className="sm:col-span-5 px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-            />
-            <input
-              type="text"
-              value={newTaskAssignee}
-              onChange={(e) => setNewTaskAssignee(e.target.value)}
-              placeholder="ผู้รับผิดชอบ"
-              className="sm:col-span-2 px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-            />
-            <select
-              value={newTaskPriority}
-              onChange={(e) => setNewTaskPriority(e.target.value as ProjectTask['priority'])}
-              className="sm:col-span-2 px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-            >
-              <option value="low">ปกติ</option>
-              <option value="medium">ปานกลาง</option>
-              <option value="high">สำคัญ</option>
-              <option value="urgent">เร่งด่วน</option>
-            </select>
-            <input
-              type="date"
-              value={newTaskDue}
-              onChange={(e) => setNewTaskDue(e.target.value)}
-              className="sm:col-span-2 px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-            />
-            <button
-              type="submit"
-              className="sm:col-span-1 min-h-[44px] px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
-            >
-              เพิ่ม
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <input
+                type="text"
+                required
+                value={newTaskTitle}
+                onChange={(e) => setNewTaskTitle(e.target.value)}
+                placeholder="เพิ่มกิจกรรม/อีเว้นท์ใหม่ในโครงการ (เช่น ประสานงานสถานที่, ลงพื้นที่อาสา)..."
+                className="sm:col-span-6 min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+              />
+
+              {/* Multi-select Org Members Assignee Picker (0..N) */}
+              <div ref={taskAssigneeDropdownRef} className="sm:col-span-4 relative">
+                <button
+                  type="button"
+                  onClick={() => setTaskAssigneeDropdownOpen((open) => !open)}
+                  aria-expanded={taskAssigneeDropdownOpen}
+                  aria-label="เลือกผู้รับผิดชอบจากสมาชิกในองค์กร (0 ถึง N คน)"
+                  className="w-full min-h-[44px] px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-slate-700/50"
+                >
+                  <span className="truncate">
+                    {newTaskAssigneeIds.length === 0
+                      ? 'ผู้รับผิดชอบ (0 คน)'
+                      : `ผู้รับผิดชอบ (${newTaskAssigneeIds.length} คน)`}
+                  </span>
+                  <ChevronDown
+                    className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                      taskAssigneeDropdownOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {taskAssigneeDropdownOpen && (
+                  <div className="absolute left-0 top-full mt-1.5 z-40 w-[min(calc(100vw-2.5rem),340px)] sm:w-[340px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden">
+                    <div className="p-2 border-b border-slate-100 dark:border-slate-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-slate-500">
+                          เลือกสมาชิกในองค์กรนี้ (0..N คน)
+                        </span>
+                        {newTaskAssigneeIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setNewTaskAssigneeIds([])}
+                            className="text-[11px] font-medium text-blue-600 hover:underline"
+                          >
+                            ล้างทั้งหมด (0 คน)
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={taskAssigneeSearch}
+                          onChange={(e) => setTaskAssigneeSearch(e.target.value)}
+                          placeholder="ค้นหาชื่อหรืออีเมลสมาชิก..."
+                          className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="max-h-56 overflow-y-auto p-1.5 space-y-1">
+                      {filteredOrgMembers.map((member) => {
+                        const checked = newTaskAssigneeIds.includes(member.uid);
+                        return (
+                          <label
+                            key={member.uid}
+                            className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg cursor-pointer text-xs transition-colors ${
+                              checked
+                                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setNewTaskAssigneeIds((prev) =>
+                                  toggleAssigneeUid(prev, member.uid)
+                                )
+                              }
+                              className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-medium truncate">
+                                {member.displayName || member.email || member.uid}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {member.email || member.uid} · {member.role}
+                              </p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                      {orgMembers.length === 0 && (
+                        <p className="px-3 py-4 text-center text-xs text-slate-500">
+                          ยังไม่มีสมาชิกในองค์กรนี้ (เลือกเป็น 0 คนได้ หรือเชิญสมาชิกเพิ่มในแท็บ ทีมและลิงก์เชิญ)
+                        </p>
+                      )}
+                      {orgMembers.length > 0 && filteredOrgMembers.length === 0 && (
+                        <p className="px-3 py-4 text-center text-xs text-slate-500">
+                          ไม่พบสมาชิกที่ค้นหา
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <select
+                value={newTaskPriority}
+                onChange={(e) => setNewTaskPriority(e.target.value as ProjectTask['priority'])}
+                aria-label="ระดับความสำคัญ"
+                className="sm:col-span-2 min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+              >
+                <option value="low">ปกติ</option>
+                <option value="medium">ปานกลาง</option>
+                <option value="high">สำคัญ</option>
+                <option value="urgent">เร่งด่วน</option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div className="sm:col-span-4 relative">
+                <MapPin className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={newTaskLocation}
+                  onChange={(e) => setNewTaskLocation(e.target.value)}
+                  maxLength={200}
+                  placeholder="สถานที่จัดกิจกรรม (ไม่บังคับ)"
+                  aria-label="สถานที่จัดกิจกรรม/อีเว้นท์ (ไม่บังคับ)"
+                  className="w-full min-h-[40px] pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                />
+              </div>
+
+              <div className="sm:col-span-4 relative">
+                <Video className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={newTaskMeetingLink}
+                  onChange={(e) => setNewTaskMeetingLink(e.target.value)}
+                  maxLength={500}
+                  placeholder="ลิงก์ประชุมออนไลน์ (ไม่บังคับ)"
+                  aria-label="ลิงก์ประชุมออนไลน์ (ไม่บังคับ)"
+                  className="w-full min-h-[40px] pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                />
+              </div>
+
+              <div className="sm:col-span-4 flex flex-wrap items-center gap-3 min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50">
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="radio"
+                    name="new-task-pricing"
+                    value="free"
+                    checked={newTaskPricingType === 'free'}
+                    onChange={() => {
+                      setNewTaskPricingType('free');
+                      setNewTaskFeeAmount('');
+                    }}
+                    className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span>เข้าร่วมฟรี</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="radio"
+                    name="new-task-pricing"
+                    value="paid"
+                    checked={newTaskPricingType === 'paid'}
+                    onChange={() => setNewTaskPricingType('paid')}
+                    className="w-3.5 h-3.5 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span>มีค่าใช้จ่าย</span>
+                </label>
+                {newTaskPricingType === 'paid' && (
+                  <input
+                    type="number"
+                    min={0}
+                    max={100000}
+                    step="1"
+                    value={newTaskFeeAmount}
+                    onChange={(e) => setNewTaskFeeAmount(e.target.value)}
+                    placeholder="บาท (ถ้ามี)"
+                    aria-label="จำนวนค่าใช้จ่าย (บาท)"
+                    className="w-24 min-h-[30px] px-2 py-1 text-xs font-mono-tabular rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900"
+                  />
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="new-task-start-date"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
+                  >
+                    วันเริ่ม
+                  </label>
+                  <input
+                    id="new-task-start-date"
+                    type="date"
+                    value={newTaskStartDate}
+                    onChange={(e) => setNewTaskStartDate(e.target.value)}
+                    aria-label="วันเริ่มกิจกรรม/อีเว้นท์"
+                    className="min-h-[40px] px-3 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="new-task-end-date"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
+                  >
+                    วันสิ้นสุด
+                  </label>
+                  <input
+                    id="new-task-end-date"
+                    type="date"
+                    min={newTaskStartDate || undefined}
+                    value={newTaskEndDate}
+                    onChange={(e) => setNewTaskEndDate(e.target.value)}
+                    aria-label="วันสิ้นสุดกิจกรรม/อีเว้นท์"
+                    className="min-h-[40px] px-3 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  />
+                </div>
+
+                <label className="inline-flex items-center gap-2 min-h-[36px] text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={newTaskUnlimited}
+                    onChange={(e) => setNewTaskUnlimited(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span>ไม่จำกัดผู้เข้าร่วม</span>
+                </label>
+
+                {!newTaskUnlimited && (
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="new-task-max-pax"
+                      className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
+                    >
+                      จำนวนผู้เข้าร่วม (1 ถึง N):
+                    </label>
+                    <input
+                      id="new-task-max-pax"
+                      type="number"
+                      min={1}
+                      step={1}
+                      required
+                      value={newTaskMaxPax}
+                      onChange={(e) => setNewTaskMaxPax(e.target.value)}
+                      placeholder="1..N"
+                      className="w-28 min-h-[40px] px-3 py-1.5 text-xs font-mono-tabular rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    />
+                    <span className="text-xs text-slate-500">คน</span>
+                  </div>
+                )}
+
+                {newTaskAssigneeIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {resolveOrgAssignees(newTaskAssigneeIds, orgMembers).assigneeIds.map(
+                      (uid, idx) => {
+                        const name =
+                          resolveOrgAssignees(newTaskAssigneeIds, orgMembers).assigneeNames[idx] ||
+                          uid;
+                        return (
+                          <button
+                            key={uid}
+                            type="button"
+                            onClick={() =>
+                              setNewTaskAssigneeIds((prev) => prev.filter((id) => id !== uid))
+                            }
+                            title="คลิกเพื่อนำออก"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 text-[11px] font-medium hover:bg-blue-100 dark:hover:bg-blue-900/60"
+                          >
+                            <span className="truncate max-w-[140px]">{name}</span>
+                            <X className="w-3 h-3 shrink-0" />
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                เพิ่มกิจกรรม/อีเว้นท์
+              </button>
+            </div>
           </form>
 
           {taskViewMode === 'board' ? (
@@ -2108,7 +2662,9 @@ export const HubApp: React.FC<HubAppProps> = ({
                     </div>
 
                     <div className="space-y-2.5">
-                      {colTasks.map((task) => (
+                      {colTasks.map((task) => {
+                        const safeMeetingUrl = getSafeMeetingUrl(task.meetingLink);
+                        return (
                         <div
                           key={task.id}
                           className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2.5"
@@ -2117,41 +2673,96 @@ export const HubApp: React.FC<HubAppProps> = ({
                             <p className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-snug">
                               {task.title}
                             </p>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteTask(task)}
-                              aria-label="ลบงาน"
-                              className="text-slate-400 hover:text-red-600 shrink-0"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-0.5 -mr-2 -mt-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openEditTaskModal(task)}
+                                aria-label="แก้ไขกิจกรรม/อีเว้นท์"
+                                className="min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteTask(task)}
+                                aria-label="ลบกิจกรรม/อีเว้นท์"
+                                className="min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                            <span>{task.assigneeName || 'ทีมงาน'}</span>
-                            <span aria-hidden="true">·</span>
-                            <span
-                              className={
-                                task.priority === 'urgent'
-                                  ? 'text-red-600 font-medium'
+                          {task.description && (
+                            <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
+                              {task.description}
+                            </p>
+                          )}
+
+                          <div className="space-y-1 text-xs text-slate-500">
+                            <p className="text-slate-600 dark:text-slate-300">
+                              {formatTaskAssigneesLabel(task)}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{formatTaskCapacityLabel(task)}</span>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={
+                                  task.pricingType === 'paid'
+                                    ? 'text-amber-700 dark:text-amber-400 font-medium'
+                                    : 'text-teal-700 dark:text-teal-400 font-medium'
+                                }
+                              >
+                                {formatTaskPricingLabel(task)}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={
+                                  task.priority === 'urgent'
+                                    ? 'text-red-600 font-medium'
+                                    : task.priority === 'high'
+                                    ? 'text-amber-600 font-medium'
+                                    : ''
+                                }
+                              >
+                                {task.priority === 'urgent'
+                                  ? 'เร่งด่วน'
                                   : task.priority === 'high'
-                                  ? 'text-amber-600 font-medium'
-                                  : ''
-                              }
-                            >
-                              {task.priority === 'urgent'
-                                ? 'เร่งด่วน'
-                                : task.priority === 'high'
-                                ? 'สำคัญ'
-                                : task.priority === 'medium'
-                                ? 'ปานกลาง'
-                                : 'ปกติ'}
-                            </span>
-                            {task.dueDate && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-mono-tabular">{task.dueDate}</span>
-                              </>
+                                  ? 'สำคัญ'
+                                  : task.priority === 'medium'
+                                  ? 'ปานกลาง'
+                                  : 'ปกติ'}
+                              </span>
+                              {formatTaskDateRangeLabel(task) && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono-tabular">
+                                    {formatTaskDateRangeLabel(task)}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            {(task.location || safeMeetingUrl) && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px]">
+                                {task.location && (
+                                  <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                                    <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                                    <span className="truncate max-w-[180px]">{task.location}</span>
+                                  </span>
+                                )}
+                                {safeMeetingUrl && (
+                                  <a
+                                    href={safeMeetingUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                                  >
+                                    <Video className="w-3 h-3 shrink-0" />
+                                    <span>ลิงก์ประชุม</span>
+                                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                  </a>
+                                )}
+                              </div>
                             )}
                           </div>
 
@@ -2160,8 +2771,8 @@ export const HubApp: React.FC<HubAppProps> = ({
                             onChange={(e) =>
                               void handleUpdateTaskStatus(task, e.target.value as ProjectTask['status'])
                             }
-                            aria-label="เปลี่ยนสถานะงาน"
-                            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                            aria-label="เปลี่ยนสถานะกิจกรรม/อีเว้นท์"
+                            className="w-full min-h-[44px] sm:min-h-[36px] px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                           >
                             {taskColumns.map((opt) => (
                               <option key={opt.key} value={opt.key}>
@@ -2170,9 +2781,12 @@ export const HubApp: React.FC<HubAppProps> = ({
                             ))}
                           </select>
                         </div>
-                      ))}
+                        );
+                      })}
                       {colTasks.length === 0 && (
-                        <p className="text-xs text-slate-400 text-center py-6">ไม่มีงานในคอลัมน์นี้</p>
+                        <p className="text-xs text-slate-400 text-center py-6">
+                          ไม่มีกิจกรรม/อีเว้นท์ในคอลัมน์นี้
+                        </p>
                       )}
                     </div>
                   </div>
@@ -2181,7 +2795,9 @@ export const HubApp: React.FC<HubAppProps> = ({
             </div>
           ) : (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
-              {tasks.map((task) => (
+              {tasks.map((task) => {
+                const safeMeetingUrl = getSafeMeetingUrl(task.meetingLink);
+                return (
                 <div
                   key={task.id}
                   className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/40"
@@ -2191,7 +2807,21 @@ export const HubApp: React.FC<HubAppProps> = ({
                       {task.title}
                     </p>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      <span>{task.assigneeName || 'ทีมงาน'}</span>
+                      <span className="text-slate-600 dark:text-slate-300">
+                        {formatTaskAssigneesLabel(task)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatTaskCapacityLabel(task)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={
+                          task.pricingType === 'paid'
+                            ? 'text-amber-700 dark:text-amber-400 font-medium'
+                            : 'text-teal-700 dark:text-teal-400 font-medium'
+                        }
+                      >
+                        {formatTaskPricingLabel(task)}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span>
                         {task.priority === 'urgent'
@@ -2202,10 +2832,36 @@ export const HubApp: React.FC<HubAppProps> = ({
                           ? 'ปานกลาง'
                           : 'ปกติ'}
                       </span>
-                      {task.dueDate && (
+                      {formatTaskDateRangeLabel(task) && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="font-mono-tabular">{task.dueDate}</span>
+                          <span className="font-mono-tabular">
+                            {formatTaskDateRangeLabel(task)}
+                          </span>
+                        </>
+                      )}
+                      {task.location && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                            <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span>{task.location}</span>
+                          </span>
+                        </>
+                      )}
+                      {safeMeetingUrl && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <a
+                            href={safeMeetingUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                          >
+                            <Video className="w-3 h-3 shrink-0" />
+                            <span>ลิงก์ประชุม</span>
+                            <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                          </a>
                         </>
                       )}
                     </div>
@@ -2216,7 +2872,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                       onChange={(e) =>
                         void handleUpdateTaskStatus(task, e.target.value as ProjectTask['status'])
                       }
-                      aria-label="สถานะงาน"
+                      aria-label="สถานะกิจกรรม/อีเว้นท์"
                       className="min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                     >
                       {taskColumns.map((opt) => (
@@ -2227,18 +2883,27 @@ export const HubApp: React.FC<HubAppProps> = ({
                     </select>
                     <button
                       type="button"
+                      onClick={() => openEditTaskModal(task)}
+                      aria-label="แก้ไขกิจกรรม/อีเว้นท์"
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleDeleteTask(task)}
-                      aria-label="ลบงาน"
+                      aria-label="ลบกิจกรรม/อีเว้นท์"
                       className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-600"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
               {tasks.length === 0 && (
                 <p className="p-8 text-center text-xs text-slate-500">
-                  ยังไม่มีรายการงานในโครงการนี้
+                  ยังไม่มีกิจกรรม/อีเว้นท์ในโครงการนี้
                 </p>
               )}
             </div>
@@ -2265,20 +2930,20 @@ export const HubApp: React.FC<HubAppProps> = ({
                 placeholder="หัวข้อกระทู้..."
                 className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
                   type="text"
                   value={newThreadCategory}
                   onChange={(e) => setNewThreadCategory(e.target.value)}
                   placeholder="หมวดหมู่"
-                  className="px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
                 <select
                   value={newThreadLinkedTask}
                   onChange={(e) => setNewThreadLinkedTask(e.target.value)}
-                  className="px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 >
-                  <option value="">เชื่อมโยงงาน (ถ้ามี)</option>
+                  <option value="">เชื่อมโยงกิจกรรม/อีเว้นท์ (ถ้ามี)</option>
                   {tasks.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.title.slice(0, 40)}
@@ -2351,40 +3016,40 @@ export const HubApp: React.FC<HubAppProps> = ({
                   </p>
                 </div>
 
-                <div className="space-y-3 max-h-96 overflow-y-auto">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
                   {threadComments.map((c) => (
                     <div
                       key={c.id}
-                      className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 space-y-1"
+                      className="py-3.5 first:pt-0 space-y-1"
                     >
-                      <div className="flex items-center justify-between text-xs text-slate-500">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                         <span className="font-medium text-slate-800 dark:text-slate-200">
                           {c.authorName}
                         </span>
                         <span className="font-mono-tabular">
-                          {new Date(c.createdAt).toLocaleString('th-TH')}
+                          {formatDateTimeDDMMYYYY(c.createdAt)}
                         </span>
                       </div>
-                      <p className="text-sm text-slate-700 dark:text-slate-300">{c.body}</p>
+                      <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">{c.body}</p>
                     </div>
                   ))}
                   {threadComments.length === 0 && (
-                    <p className="text-xs text-slate-400">ยังไม่มีความคิดเห็น</p>
+                    <p className="py-4 text-xs text-slate-400">ยังไม่มีความคิดเห็น</p>
                   )}
                 </div>
 
-                <form onSubmit={handleAddComment} className="flex items-center gap-2 pt-2">
+                <form onSubmit={handleAddComment} className="flex items-center gap-2 pt-2 min-w-0">
                   <input
                     type="text"
                     required
                     value={newCommentBody}
                     onChange={(e) => setNewCommentBody(e.target.value)}
                     placeholder="พิมพ์ความเห็นตอบกลับ..."
-                    className="flex-1 px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    className="flex-1 min-w-0 min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   />
                   <button
                     type="submit"
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5"
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 active:scale-[0.98] transition-all duration-150 inline-flex items-center gap-1.5 shrink-0"
                   >
                     <Send className="w-3.5 h-3.5" />
                     ส่ง
@@ -2404,7 +3069,7 @@ export const HubApp: React.FC<HubAppProps> = ({
       {activeTab === 'cms' && (
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5">
-            <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span>
                 บทบาทของคุณ:{' '}
                 <strong className="text-slate-800 dark:text-slate-200 font-mono">
@@ -2422,24 +3087,24 @@ export const HubApp: React.FC<HubAppProps> = ({
               <button
                 type="button"
                 onClick={() => setCmsMode('campaign')}
-                className={`flex-1 py-2 text-xs font-medium rounded-lg ${
+                className={`flex-1 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs font-medium rounded-lg whitespace-nowrap transition-colors ${
                   cmsMode === 'campaign'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                1. กิจกรรมเปิดรับสมัคร (ฟรี) ขึ้น Web 1
+                กิจกรรมเปิดรับสมัคร
               </button>
               <button
                 type="button"
                 onClick={() => setCmsMode('recap')}
-                className={`flex-1 py-2 text-xs font-medium rounded-lg ${
+                className={`flex-1 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs font-medium rounded-lg whitespace-nowrap transition-colors ${
                   cmsMode === 'recap'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                2. ข่าวและสรุปผลโครงการขึ้น Web 1
+                ข่าวและสรุปผลโครงการ
               </button>
             </div>
 
@@ -2471,7 +3136,7 @@ export const HubApp: React.FC<HubAppProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    ชื่อกิจกรรมที่จะแสดงบน Web 1
+                    ชื่อกิจกรรมที่จะแสดงบนเว็บข่าว (Portal)
                   </label>
                   <input
                     type="text"
@@ -2537,7 +3202,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                       type="text"
                       value={campDate}
                       onChange={(e) => setCampDate(e.target.value)}
-                      placeholder="เช่น เสาร์ 14 มิ.ย. · 09:00-12:00 น."
+                      placeholder="เช่น 19/12/2026 · 09:00 - 12:00 น."
                       className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                     />
                   </div>
@@ -2555,36 +3220,45 @@ export const HubApp: React.FC<HubAppProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                  <div>
-                    <label className="block text-xs font-medium mb-1">จำนวนผู้เข้าร่วม</label>
-                    <select
-                      value={campCapMode}
-                      onChange={(e) => setCampCapMode(e.target.value as 'unlimited' | 'limited')}
-                      className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                    >
-                      <option value="unlimited">ไม่จำกัดผู้เข้าร่วม</option>
-                      <option value="limited">จำกัดจำนวนผู้เข้าร่วม</option>
-                    </select>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 py-4 border-y border-slate-100 dark:border-slate-800 items-end">
+                  <div className="flex items-center min-h-[44px] sm:min-h-[40px]">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={campCapMode === 'unlimited'}
+                        onChange={(e) =>
+                          setCampCapMode(e.target.checked ? 'unlimited' : 'limited')
+                        }
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                      />
+                      <span>ไม่จำกัดผู้เข้าร่วม</span>
+                    </label>
                   </div>
                   {campCapMode === 'limited' && (
                     <div>
-                      <label className="block text-xs font-medium mb-1">จำนวนสูงสุด (คน)</label>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        จำนวนผู้เข้าร่วมสูงสุด (1 ถึง N คน)
+                      </label>
                       <input
                         type="number"
                         min={1}
+                        step={1}
+                        required
                         value={campMaxPax}
-                        onChange={(e) => setCampMaxPax(Number(e.target.value))}
-                        className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        onChange={(e) => setCampMaxPax(e.target.value)}
+                        placeholder="ระบุ 1..N"
+                        className="w-full min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                       />
                     </div>
                   )}
                   <div>
-                    <label className="block text-xs font-medium mb-1">ภาพหน้าปก</label>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      ภาพหน้าปก
+                    </label>
                     <select
                       value={campCover}
                       onChange={(e) => setCampCover(e.target.value)}
-                      className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      className="w-full min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                     >
                       <option value={URBAN_FOREST_IMG}>กิจกรรมปลูกป่าชุมชน</option>
                       <option value={DIGITAL_RIGHTS_IMG}>เวิร์กชอปดิจิทัล</option>
@@ -2598,10 +3272,10 @@ export const HubApp: React.FC<HubAppProps> = ({
                   <select
                     value={campStatus}
                     onChange={(e) => setCampStatus(e.target.value as Campaign['status'])}
-                    className="px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    className="w-full sm:w-auto min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   >
                     {isEditorOrAbove && (
-                      <option value="published">เผยแพร่ทันทีบน Web 1</option>
+                      <option value="published">เผยแพร่ทันทีบนเว็บข่าว (Portal)</option>
                     )}
                     <option value="pending_review">ส่งขออนุมัติเผยแพร่ (Pending Review)</option>
                     <option value="draft">บันทึกเป็นฉบับร่าง (Draft)</option>
@@ -2611,13 +3285,13 @@ export const HubApp: React.FC<HubAppProps> = ({
                   </select>
                   <button
                     type="submit"
-                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 inline-flex items-center gap-2"
+                    className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 active:scale-[0.98] transition-all duration-150 inline-flex items-center justify-center gap-2"
                   >
                     <Megaphone className="w-4 h-4" />
                     {editingCampaignId
                       ? 'บันทึกการแก้ไขกิจกรรม'
                       : isEditorOrAbove && campStatus === 'published'
-                      ? 'เผยแพร่กิจกรรมขึ้น Web 1'
+                      ? 'เผยแพร่กิจกรรมขึ้นเว็บข่าว (Portal)'
                       : 'บันทึก / ส่งขออนุมัติ'}
                   </button>
                 </div>
@@ -2655,7 +3329,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                   required
                   value={recapExcerpt}
                   onChange={(e) => setRecapExcerpt(e.target.value)}
-                  placeholder="บทคัดย่อสั้นๆ สำหรับการ์ดข่าวบน Web 1"
+                  placeholder="บทคัดย่อสั้นๆ สำหรับการ์ดข่าวบนเว็บข่าว (Portal)"
                   className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
                 <textarea
@@ -2670,7 +3344,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                   <select
                     value={recapType}
                     onChange={(e) => setRecapType(e.target.value as Article['articleType'])}
-                    className="px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    className="w-full min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   >
                     <option value="project_recap">สรุปผลโครงการ</option>
                     <option value="news">ข่าวสารองค์กร</option>
@@ -2681,12 +3355,12 @@ export const HubApp: React.FC<HubAppProps> = ({
                     value={recapCategory}
                     onChange={(e) => setRecapCategory(e.target.value)}
                     placeholder="หมวดหมู่"
-                    className="px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    className="w-full min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   />
                   <select
                     value={recapCover}
                     onChange={(e) => setRecapCover(e.target.value)}
-                    className="px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    className="w-full min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   >
                     <option value={CLIMATE_RECAP_IMG}>เวทีสรุปผลสาธารณะ</option>
                     <option value={URBAN_FOREST_IMG}>ภาพลงพื้นที่ปลูกป่า</option>
@@ -2701,23 +3375,23 @@ export const HubApp: React.FC<HubAppProps> = ({
                     onChange={(e) =>
                       setRecapStatus(e.target.value as 'draft' | 'pending_review' | 'published')
                     }
-                    className="px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    className="w-full sm:w-auto min-w-0 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                   >
                     {isEditorOrAbove && (
-                      <option value="published">เผยแพร่ทันทีบน Web 1</option>
+                      <option value="published">เผยแพร่ทันทีบนเว็บข่าว (Portal)</option>
                     )}
                     <option value="pending_review">ส่งขออนุมัติเผยแพร่ (Pending Review)</option>
                     <option value="draft">บันทึกเป็นฉบับร่าง (Draft)</option>
                   </select>
                   <button
                     type="submit"
-                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 inline-flex items-center gap-2"
+                    className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 active:scale-[0.98] transition-all duration-150 inline-flex items-center justify-center gap-2"
                   >
                     <FilePlus2 className="w-4 h-4" />
                     {editingArticleId
                       ? 'บันทึกการแก้ไขข่าว'
                       : isEditorOrAbove && recapStatus === 'published'
-                      ? 'เผยแพร่ข่าวขึ้น Web 1'
+                      ? 'เผยแพร่ข่าวขึ้นเว็บข่าว (Portal)'
                       : 'บันทึก / ส่งขออนุมัติ'}
                   </button>
                 </div>
@@ -2733,24 +3407,26 @@ export const HubApp: React.FC<HubAppProps> = ({
                 <h3 className="text-sm font-semibold text-amber-900 dark:text-amber-200">
                   คิวรออนุมัติเผยแพร่ (Pending Review)
                 </h3>
-                <div className="space-y-2.5">
+                <div className="divide-y divide-amber-200/70 dark:divide-amber-900/60">
                   {campaigns
                     .filter((c) => c.status === 'pending_review')
                     .map((c) => (
-                      <div
-                        key={c.id}
-                        className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 space-y-2"
-                      >
-                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          [กิจกรรม] {c.title}
-                        </p>
+                      <div key={c.id} className="py-3 first:pt-0 last:pb-0 space-y-2">
+                        <div>
+                          <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                            กิจกรรม · รออนุมัติ
+                          </p>
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                            {c.title}
+                          </p>
+                        </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => handleEditCampaign(c)}
-                            className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-medium inline-flex items-center gap-1"
+                            className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium inline-flex items-center gap-1"
                           >
-                            <Edit3 className="w-3 h-3" />
+                            <Edit3 className="w-3.5 h-3.5" />
                             แก้ไข
                           </button>
                           {isEditorOrAbove && (
@@ -2758,14 +3434,14 @@ export const HubApp: React.FC<HubAppProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleCampaignStatusChange(c, 'published')}
-                                className="px-2.5 py-1 rounded-lg bg-teal-700 text-white text-[11px] font-medium hover:bg-teal-800"
+                                className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium hover:bg-teal-800"
                               >
                                 อนุมัติและเผยแพร่
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void handleCampaignStatusChange(c, 'draft')}
-                                className="px-2.5 py-1 rounded-lg border border-slate-300 text-[11px] font-medium"
+                                className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
                               >
                                 ส่งกลับ Draft
                               </button>
@@ -2777,20 +3453,22 @@ export const HubApp: React.FC<HubAppProps> = ({
                   {articles
                     .filter((a) => a.status === 'pending_review')
                     .map((a) => (
-                      <div
-                        key={a.id}
-                        className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 space-y-2"
-                      >
-                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          [บทความ] {a.title}
-                        </p>
+                      <div key={a.id} className="py-3 first:pt-0 last:pb-0 space-y-2">
+                        <div>
+                          <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                            บทความ · รออนุมัติ
+                          </p>
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                            {a.title}
+                          </p>
+                        </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => handleEditArticle(a)}
-                            className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-medium inline-flex items-center gap-1"
+                            className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium inline-flex items-center gap-1"
                           >
-                            <Edit3 className="w-3 h-3" />
+                            <Edit3 className="w-3.5 h-3.5" />
                             แก้ไข
                           </button>
                           {isEditorOrAbove && (
@@ -2798,14 +3476,14 @@ export const HubApp: React.FC<HubAppProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleArticleStatusChange(a, 'published')}
-                                className="px-2.5 py-1 rounded-lg bg-teal-700 text-white text-[11px] font-medium hover:bg-teal-800"
+                                className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium hover:bg-teal-800"
                               >
                                 อนุมัติและเผยแพร่
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void handleArticleStatusChange(a, 'draft')}
-                                className="px-2.5 py-1 rounded-lg border border-slate-300 text-[11px] font-medium"
+                                className="min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
                               >
                                 ส่งกลับ Draft
                               </button>
@@ -2822,7 +3500,7 @@ export const HubApp: React.FC<HubAppProps> = ({
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 กิจกรรมทั้งหมด ({campaigns.length})
               </h3>
-              <div className="space-y-2.5">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {campaigns.map((c) => {
                   const canEditItem =
                     isEditorOrAbove || c.status === 'draft' || c.status === 'pending_review';
@@ -2831,7 +3509,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                   return (
                     <div
                       key={c.id}
-                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5"
+                      className="py-3.5 first:pt-0 last:pb-0 space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
@@ -2839,7 +3517,11 @@ export const HubApp: React.FC<HubAppProps> = ({
                             {c.title}
                           </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">
-                            {c.status}
+                            {c.status === 'published'
+                              ? 'เผยแพร่แล้ว'
+                              : c.status === 'pending_review'
+                              ? 'รออนุมัติ'
+                              : 'ฉบับร่าง'}
                             {c.status === 'published' && (
                               <>
                                 {' · '}
@@ -2869,8 +3551,8 @@ export const HubApp: React.FC<HubAppProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
                         <span>
                           {c.capacityMode === 'unlimited'
-                            ? `ยืนยัน ${c.confirmedCount || 0} (ไม่จำกัด)`
-                            : `ยืนยัน ${c.confirmedCount || 0}/${c.maxParticipants}`}
+                            ? `ผู้สมัคร ${c.confirmedCount || 0} · ผู้เข้าร่วม ${c.checkedInCount || 0} (ไม่จำกัด)`
+                            : `ผู้สมัคร ${c.confirmedCount || 0}/${c.maxParticipants} · ผู้เข้าร่วม ${c.checkedInCount || 0}`}
                         </span>
                         <div className="flex flex-wrap items-center gap-1.5">
                           {syncFailedOrPending && isEditorOrAbove && (
@@ -2878,10 +3560,10 @@ export const HubApp: React.FC<HubAppProps> = ({
                               type="button"
                               disabled={syncingCampaignId === c.id}
                               onClick={() => void handleRetryCalendarSync(c)}
-                              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-[11px] font-medium text-amber-900 dark:text-amber-200 inline-flex items-center gap-1 disabled:opacity-60"
+                              className="min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-xs font-medium text-amber-900 dark:text-amber-200 inline-flex items-center gap-1 disabled:opacity-60"
                             >
                               <RefreshCw
-                                className={`w-3 h-3 ${
+                                className={`w-3.5 h-3.5 ${
                                   syncingCampaignId === c.id ? 'animate-spin' : ''
                                 }`}
                               />
@@ -2892,9 +3574,9 @@ export const HubApp: React.FC<HubAppProps> = ({
                             <button
                               type="button"
                               onClick={() => handleEditCampaign(c)}
-                              className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                              className="min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
                             >
-                              <Edit3 className="w-3 h-3" />
+                              <Edit3 className="w-3.5 h-3.5" />
                               แก้ไข
                             </button>
                           ) : (
@@ -2906,7 +3588,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleCampaignStatusChange(c, 'draft')}
-                              className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] text-slate-600 hover:bg-slate-50"
+                              className="min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
                             >
                               ซ่อนเป็น Draft
                             </button>
@@ -2915,7 +3597,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleCampaignStatusChange(c, 'published')}
-                              className="min-h-[36px] px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[11px] hover:bg-blue-700"
+                              className="min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
                             >
                               เผยแพร่
                             </button>
@@ -2932,33 +3614,42 @@ export const HubApp: React.FC<HubAppProps> = ({
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 ข่าวและสรุปผล ({articles.length})
               </h3>
-              <div className="space-y-2.5">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {articles.map((a) => {
                   const artStatus = a.status || (a.published ? 'published' : 'draft');
                   const canEditArt =
                     isEditorOrAbove || artStatus === 'draft' || artStatus === 'pending_review';
                   return (
-                    <div
-                      key={a.id}
-                      className="text-xs border-b border-slate-100 dark:border-slate-800 pb-2.5 space-y-1.5"
-                    >
+                    <div key={a.id} className="text-xs py-3 first:pt-0 last:pb-0 space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <p className="font-medium text-slate-900 dark:text-slate-100">{a.title}</p>
-                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
-                          {artStatus}
+                        <span
+                          className={`text-[11px] font-medium shrink-0 ${
+                            artStatus === 'published'
+                              ? 'text-teal-700 dark:text-teal-400'
+                              : artStatus === 'pending_review'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {artStatus === 'published'
+                            ? 'เผยแพร่แล้ว'
+                            : artStatus === 'pending_review'
+                            ? 'รออนุมัติ'
+                            : 'ฉบับร่าง'}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2 text-slate-500">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500">
                         <span>
                           {a.articleType === 'project_recap' ? 'สรุปผลโครงการ' : 'ข่าวสาร'} ·{' '}
                           {a.category}
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {canEditArt && (
                             <button
                               type="button"
                               onClick={() => handleEditArticle(a)}
-                              className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200"
+                              className="min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                             >
                               แก้ไข
                             </button>
@@ -2967,7 +3658,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleArticleStatusChange(a, 'draft')}
-                              className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[11px]"
+                              className="min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
                             >
                               ซ่อน
                             </button>
@@ -2976,7 +3667,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleArticleStatusChange(a, 'published')}
-                              className="px-2 py-0.5 rounded bg-blue-600 text-white text-[11px]"
+                              className="min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
                             >
                               เผยแพร่
                             </button>
@@ -2996,12 +3687,12 @@ export const HubApp: React.FC<HubAppProps> = ({
       {activeTab === 'registrations' && (
         <section className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3 min-w-0 w-full sm:w-auto">
               <select
                 value={selectedCampaignId}
                 onChange={(e) => setSelectedCampaignId(e.target.value)}
                 aria-label="เลือกแคมเปญ"
-                className="px-3 py-2 text-sm font-medium rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 text-sm font-medium rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               >
                 {campaigns.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -3014,8 +3705,8 @@ export const HubApp: React.FC<HubAppProps> = ({
                   {selectedCampaign.capacityMode === 'unlimited'
                     ? 'ไม่จำกัดจำนวน'
                     : `โควตา ${selectedCampaign.maxParticipants} ที่นั่ง`}{' '}
-                  · ยืนยันแล้ว {selectedCampaign.confirmedCount || 0} · เช็กอินแล้ว{' '}
-                  {registrations.filter((r) => r.status === 'checked_in').length}
+                  · ผู้สมัคร {computeCampaignCountsFromRegistrations(registrations).applicantCount} ·
+                  เช็กอินเข้าร่วมแล้ว {computeCampaignCountsFromRegistrations(registrations).checkedInCount}
                 </span>
               )}
             </div>
@@ -3067,15 +3758,15 @@ export const HubApp: React.FC<HubAppProps> = ({
               />
             </div>
 
-            <form onSubmit={handleQuickTicketCheckIn} className="lg:col-span-6 flex items-center gap-2">
-              <div className="relative flex-1">
+            <form onSubmit={handleQuickTicketCheckIn} className="lg:col-span-6 flex items-center gap-2 min-w-0">
+              <div className="relative flex-1 min-w-0">
                 <QrCode className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={ticketCodeInput}
                   onChange={(e) => setTicketCodeInput(e.target.value)}
                   placeholder="กรอกรหัสตั๋ว (เช่น CH-A9F2K1) เพื่อเช็กอินทันที..."
-                  className="w-full pl-10 pr-4 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                  className="w-full min-w-0 pl-10 pr-4 py-2.5 text-sm font-mono rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
                 />
               </div>
               <button
@@ -3104,47 +3795,53 @@ export const HubApp: React.FC<HubAppProps> = ({
             </p>
           )}
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl overflow-x-auto w-fit max-w-full">
+          <div
+            role="tablist"
+            aria-label="ตัวกรองรายชื่อผู้สมัคร"
+            className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl overflow-x-auto w-fit max-w-full scroll-px-1 no-scrollbar"
+          >
             {[
-              { id: 'all', label: `ทั้งหมด (${registrations.length})` },
+              { id: 'all' as const, label: 'ทั้งหมด', count: registrations.length },
               {
-                id: 'confirmed',
-                label: `รอเช็กอิน (${
-                  registrations.filter((r) => r.status === 'confirmed').length
-                })`,
+                id: 'confirmed' as const,
+                label: 'รอเช็กอิน',
+                count: registrations.filter((r) => r.status === 'confirmed').length,
               },
               {
-                id: 'checked_in',
-                label: `เช็กอินแล้ว (${
-                  registrations.filter((r) => r.status === 'checked_in').length
-                })`,
+                id: 'checked_in' as const,
+                label: 'เช็กอินแล้ว',
+                count: registrations.filter((r) => r.status === 'checked_in').length,
               },
               {
-                id: 'walk_in',
-                label: `Walk-in (${
-                  registrations.filter((r) => r.registrationSource === 'walk_in').length
-                })`,
+                id: 'walk_in' as const,
+                label: 'Walk-in',
+                count: registrations.filter((r) => r.registrationSource === 'walk_in').length,
               },
               {
-                id: 'cancelled',
-                label: `ยกเลิกแล้ว (${
-                  registrations.filter((r) => r.status === 'cancelled').length
-                })`,
+                id: 'cancelled' as const,
+                label: 'ยกเลิกแล้ว',
+                count: registrations.filter((r) => r.status === 'cancelled').length,
               },
-            ].map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setRegFilter(f.id as typeof regFilter)}
-                className={`min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap ${
-                  regFilter === f.id
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
+            ].map((f) => {
+              const isSelected = regFilter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => setRegFilter(f.id)}
+                  className={`min-h-[44px] px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1 tabular-nums ${
+                    isSelected
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <span>{f.label}</span>
+                  <span>({f.count})</span>
+                </button>
+              );
+            })}
           </div>
 
           {/* Responsive Card List for Onsite Check-in & Registrations */}
@@ -3167,12 +3864,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                     {reg.status === 'checked_in' ? (
                       <span className="font-medium text-emerald-700 dark:text-emerald-400">
                         เช็กอินแล้ว
-                        {reg.checkedInAt
-                          ? ` (${new Date(reg.checkedInAt).toLocaleTimeString('th-TH', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })})`
-                          : ''}
+                        {reg.checkedInAt ? ` (${formatTimeHHMM(reg.checkedInAt)})` : ''}
                       </span>
                     ) : reg.status === 'confirmed' ? (
                       <span className="font-medium text-blue-600 dark:text-blue-400">
@@ -3240,10 +3932,10 @@ export const HubApp: React.FC<HubAppProps> = ({
       )}
 
       {/* TAB 5: GOOGLE DRIVE WORKSPACE */}
-      {activeTab === 'drive' && !isEditorOnly && <DriveWorkspace />}
+      {activeTab === 'drive' && <DriveWorkspace />}
 
       {/* TAB 6: GOOGLE CALENDAR WORKSPACE */}
-      {activeTab === 'calendar' && !isEditorOnly && (
+      {activeTab === 'calendar' && (
         <CalendarWorkspace mode="hub" campaigns={campaigns} tasks={tasks} />
       )}
 
@@ -3264,15 +3956,15 @@ export const HubApp: React.FC<HubAppProps> = ({
                   ลิงก์เชิญเข้าร่วมองค์กรอัตโนมัติ (Auto-Invite)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  ผู้ที่กดลิงก์เชิญจะเข้าร่วมองค์กร "{activeOrg?.name || 'CivicHub'}" ในบทบาท member ทันที โดยยังคงองค์กรหลักเดิมไว้
+                  ผู้ที่กดลิงก์เชิญจะเข้าร่วมองค์กร "{activeOrg?.name || 'Change makers'}" ในบทบาท member ทันที โดยยังคงองค์กรหลักเดิมไว้
                 </p>
               </div>
-              <form onSubmit={handleCreateInviteLink} className="flex items-center gap-2 shrink-0">
+              <form onSubmit={handleCreateInviteLink} className="flex flex-wrap items-center gap-2 shrink-0">
                 <select
                   value={inviteExpiresDays}
                   onChange={(e) => setInviteExpiresDays(Number(e.target.value))}
                   aria-label="อายุลิงก์เชิญ"
-                  className="min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="min-h-[44px] min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 >
                   <option value={1}>หมดอายุ 1 วัน</option>
                   <option value={7}>หมดอายุ 7 วัน</option>
@@ -3316,7 +4008,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="text-slate-500">
-                              หมดอายุ {new Date(inv.expiresAt).toLocaleDateString('th-TH')}
+                              หมดอายุ {formatDateDDMMYYYY(inv.expiresAt)}
                             </span>
                           </>
                         )}
@@ -3390,10 +4082,10 @@ export const HubApp: React.FC<HubAppProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
             <div className="p-5 border-b border-slate-200 dark:border-slate-800">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                สมาชิกในองค์กร "{activeOrg?.name || 'CivicHub'}" ({orgMembers.length})
+                สมาชิกในองค์กร "{activeOrg?.name || 'Change makers'}" ({orgMembers.length})
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                บทบาท editor จำกัดเฉพาะแก้ไขโพสต์และอนุมัติเผยแพร่ขึ้น Web 1 เท่านั้น
+                บทบาท editor มีสิทธิ์ของ member ทั้งหมด (กิจกรรม/อีเว้นท์, กระดานพูดคุย, เช็กอิน, Drive, Calendar และคลังรหัสผ่าน) พร้อมสิทธิ์แก้ไขและอนุมัติโพสต์ขึ้นเว็บข่าว (Portal)
               </p>
             </div>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -3420,10 +4112,10 @@ export const HubApp: React.FC<HubAppProps> = ({
                         )
                       }
                       aria-label="บทบาทในองค์กร"
-                      className="min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                      className="w-full sm:w-auto max-w-full min-w-0 min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                     >
                       <option value="member">member (งานทีม & คลังทีม)</option>
-                      <option value="editor">editor (แก้ไขโพสต์ & อนุมัติ Web 1 เท่านั้น)</option>
+                      <option value="editor">editor (สิทธิ์ member + แก้ไขโพสต์ &amp; อนุมัติเว็บข่าว (Portal))</option>
                       <option value="lead">lead (หัวหน้าทีม & สร้างลิงก์เชิญ)</option>
                       <option value="admin">admin (ผู้ดูแลองค์กร)</option>
                     </select>
@@ -3450,7 +4142,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                   บัญชีผู้ใช้ทั้งหมดในระบบกลาง ({orgRoles.length})
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  ผู้ใช้ที่สมัครจาก Web 1 จะเริ่มเป็น public — Admin สามารถกำหนดบทบาทกลางได้ที่นี่
+                  ผู้ใช้ที่สมัครจากเว็บข่าว (Portal) จะเริ่มเป็น public — Admin สามารถกำหนดบทบาทกลางได้ที่นี่
                 </p>
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -3473,11 +4165,11 @@ export const HubApp: React.FC<HubAppProps> = ({
                         void handleRoleUpdate(r, e.target.value as OrgRoleType)
                       }
                       aria-label="บทบาทกลาง"
-                      className="min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                      className="w-full sm:w-auto max-w-full min-w-0 min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                     >
-                      <option value="public">public (เข้าได้เฉพาะ Web 1)</option>
-                      <option value="member">member (ทีมงาน Web 2 & Web 3)</option>
-                      <option value="editor">editor (แก้ไขโพสต์ & อนุมัติ Web 1 เท่านั้น)</option>
+                      <option value="public">public (เข้าได้เฉพาะเว็บข่าว (Portal))</option>
+                      <option value="member">member (ทีมงานเว็บบริหารกลุ่ม (Org) &amp; เว็บจัดเก็บแอคเคาท์ (Vault))</option>
+                      <option value="editor">editor (สิทธิ์ member + แก้ไขโพสต์ &amp; อนุมัติเว็บข่าว (Portal))</option>
                       <option value="lead">lead (หัวหน้าทีม)</option>
                       <option value="admin">admin (ผู้ดูแลระบบ)</option>
                     </select>
@@ -3537,11 +4229,12 @@ export const HubApp: React.FC<HubAppProps> = ({
       {/* Walk-in Attendee Modal */}
       {showWalkInModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4">
-          <div className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <UserPlus className="w-4 h-4 text-teal-600" />
-                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+          <div className="w-full max-w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <UserPlus className="w-4 h-4 text-teal-600 shrink-0" />
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                   เพิ่มผู้เข้าร่วม Walk-in หน้างาน
                 </h3>
               </div>
@@ -3549,7 +4242,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                 type="button"
                 onClick={() => setShowWalkInModal(false)}
                 aria-label="ปิดหน้าต่าง Walk-in"
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3566,7 +4259,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                   value={walkInName}
                   onChange={(e) => setWalkInName(e.target.value)}
                   placeholder="ชื่อ-นามสกุล"
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-w-0 px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
               </div>
 
@@ -3580,24 +4273,24 @@ export const HubApp: React.FC<HubAppProps> = ({
                   value={walkInLineId}
                   onChange={(e) => setWalkInLineId(e.target.value)}
                   placeholder="@line_id"
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-w-0 px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
                   type="tel"
                   value={walkInPhone}
                   onChange={(e) => setWalkInPhone(e.target.value)}
                   placeholder="เบอร์โทร (ถ้ามี)"
-                  className="px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-w-0 px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
                 <input
                   type="email"
                   value={walkInEmail}
                   onChange={(e) => setWalkInEmail(e.target.value)}
                   placeholder="อีเมล (ถ้ามี)"
-                  className="px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-w-0 px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
               </div>
 
@@ -3606,7 +4299,7 @@ export const HubApp: React.FC<HubAppProps> = ({
                 value={walkInNote}
                 onChange={(e) => setWalkInNote(e.target.value)}
                 placeholder="หมายเหตุหน้างาน (ถ้ามี)"
-                className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                className="w-full min-w-0 px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               />
 
               <button
@@ -3616,6 +4309,295 @@ export const HubApp: React.FC<HubAppProps> = ({
               >
                 {walkInBusy ? 'กำลังบันทึก...' : 'บันทึกและเช็กอิน Walk-in ทันที'}
               </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Project Event (ProjectTask) Modal */}
+      {editingTask && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4">
+          <div className="w-full max-w-full sm:max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Edit3 className="w-4 h-4 text-blue-600 shrink-0" />
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  แก้ไขกิจกรรม/อีเว้นท์
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTask(null)}
+                aria-label="ปิดหน้าต่างแก้ไขกิจกรรม/อีเว้นท์"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateTaskDetails} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  ชื่อกิจกรรม/อีเว้นท์ <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editTaskTitle}
+                  onChange={(e) => setEditTaskTitle(e.target.value)}
+                  className="w-full min-w-0 min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  รายละเอียดกิจกรรม/อีเว้นท์ (ถ้ามี)
+                </label>
+                <textarea
+                  rows={3}
+                  value={editTaskDesc}
+                  onChange={(e) => setEditTaskDesc(e.target.value)}
+                  placeholder="ระบุรายละเอียดเพิ่มเติม..."
+                  className="w-full min-w-0 px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    สถานะ
+                  </label>
+                  <select
+                    value={editTaskStatus}
+                    onChange={(e) => setEditTaskStatus(e.target.value as ProjectTask['status'])}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  >
+                    {taskColumns.map((opt) => (
+                      <option key={opt.key} value={opt.key}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    ความสำคัญ
+                  </label>
+                  <select
+                    value={editTaskPriority}
+                    onChange={(e) =>
+                      setEditTaskPriority(e.target.value as ProjectTask['priority'])
+                    }
+                    className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  >
+                    <option value="low">ปกติ</option>
+                    <option value="medium">ปานกลาง</option>
+                    <option value="high">สำคัญ</option>
+                    <option value="urgent">เร่งด่วน</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    วันเริ่มกิจกรรม/อีเว้นท์
+                  </label>
+                  <input
+                    type="date"
+                    value={editTaskStartDate}
+                    onChange={(e) => setEditTaskStartDate(e.target.value)}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    วันสิ้นสุดกิจกรรม/อีเว้นท์
+                  </label>
+                  <input
+                    type="date"
+                    min={editTaskStartDate || undefined}
+                    value={editTaskEndDate}
+                    onChange={(e) => setEditTaskEndDate(e.target.value)}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    สถานที่จัดกิจกรรม (ไม่บังคับ)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    value={editTaskLocation}
+                    onChange={(e) => setEditTaskLocation(e.target.value)}
+                    placeholder="เช่น อาคาร Civic Lab หรือ ออนไลน์"
+                    className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    ลิงก์ประชุมออนไลน์ (ไม่บังคับ)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={editTaskMeetingLink}
+                    onChange={(e) => setEditTaskMeetingLink(e.target.value)}
+                    placeholder="https://meet.google.com/..."
+                    className="w-full min-h-[44px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  รูปแบบค่าใช้จ่ายในการเข้าร่วม
+                </label>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="radio"
+                      name="edit-task-pricing"
+                      value="free"
+                      checked={editTaskPricingType === 'free'}
+                      onChange={() => {
+                        setEditTaskPricingType('free');
+                        setEditTaskFeeAmount('');
+                      }}
+                      className="w-4 h-4 text-blue-600 focus:ring-blue-600"
+                    />
+                    <span>เข้าร่วมฟรี</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="radio"
+                      name="edit-task-pricing"
+                      value="paid"
+                      checked={editTaskPricingType === 'paid'}
+                      onChange={() => setEditTaskPricingType('paid')}
+                      className="w-4 h-4 text-blue-600 focus:ring-blue-600"
+                    />
+                    <span>มีค่าใช้จ่าย</span>
+                  </label>
+                  {editTaskPricingType === 'paid' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100000}
+                        step="1"
+                        value={editTaskFeeAmount}
+                        onChange={(e) => setEditTaskFeeAmount(e.target.value)}
+                        placeholder="จำนวนเงิน (ถ้ามี)"
+                        className="w-36 min-h-[38px] px-3 py-1.5 text-xs font-mono-tabular rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                      />
+                      <span className="text-xs text-slate-500">บาท</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    ผู้รับผิดชอบจากสมาชิกในองค์กร ({editTaskAssigneeIds.length} คน)
+                  </label>
+                  {editTaskAssigneeIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setEditTaskAssigneeIds([])}
+                      className="text-[11px] font-medium text-blue-600 hover:underline"
+                    >
+                      ล้างผู้รับผิดชอบ (0 คน)
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-40 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-xl p-2 space-y-1 bg-slate-50/70 dark:bg-slate-800/50">
+                  {orgMembers.map((member) => {
+                    const checked = editTaskAssigneeIds.includes(member.uid);
+                    return (
+                      <label
+                        key={member.uid}
+                        className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg cursor-pointer text-xs ${
+                          checked
+                            ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200'
+                            : 'hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setEditTaskAssigneeIds((prev) => toggleAssigneeUid(prev, member.uid))
+                          }
+                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                        />
+                        <span className="truncate flex-1 font-medium">
+                          {member.displayName || member.email || member.uid}
+                        </span>
+                        <span className="text-[11px] text-slate-400 shrink-0">
+                          {member.role}
+                        </span>
+                      </label>
+                    );
+                  })}
+                  {orgMembers.length === 0 && (
+                    <p className="text-xs text-slate-500 text-center py-3">
+                      ยังไม่มีสมาชิกในองค์กรนี้ (บันทึกแบบ 0 ผู้รับผิดชอบได้)
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={editTaskUnlimited}
+                    onChange={(e) => setEditTaskUnlimited(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span>ไม่จำกัดผู้เข้าร่วม</span>
+                </label>
+
+                {!editTaskUnlimited && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      จำนวนผู้เข้าร่วม (1 ถึง N คน) <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      required
+                      value={editTaskMaxPax}
+                      onChange={(e) => setEditTaskMaxPax(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-sm font-mono-tabular rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingTask(null)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  disabled={editTaskBusy}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-60"
+                >
+                  {editTaskBusy ? 'กำลังบันทึก...' : 'บันทึกกิจกรรม/อีเว้นท์'}
+                </button>
+              </div>
             </form>
           </div>
         </div>

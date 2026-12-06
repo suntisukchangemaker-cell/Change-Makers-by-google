@@ -36,6 +36,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { formatDateTimeDDMMYYYY } from '../lib/dateFormat';
 import {
   db,
   getFirebaseIdToken,
@@ -78,9 +79,9 @@ export const VaultApp: React.FC<VaultAppProps> = ({
   activeOrg,
   onRequireAuth,
 }) => {
-  const isEditorOnly = userRole === 'editor';
   const isStaff =
     userRole === 'member' ||
+    userRole === 'editor' ||
     userRole === 'lead' ||
     userRole === 'admin';
 
@@ -273,9 +274,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
       collection(db, 'organizations', activeOrgId, 'members'),
       (snap) => {
         setOrgMembers(
-          snap.docs
-            .map((d) => ({ ...(d.data() as OrgMember), uid: d.id }))
-            .filter((m) => m.role !== 'editor')
+          snap.docs.map((d) => ({ ...(d.data() as OrgMember), uid: d.id }))
         );
       },
       (err) => {
@@ -383,6 +382,19 @@ export const VaultApp: React.FC<VaultAppProps> = ({
     return () => clearTimeout(timer);
   }, [clipboardCountdown]);
 
+  const visibleItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      const folderMatch = selectedFolderId === 'all' || item.folderId === selectedFolderId;
+      const queryMatch =
+        !q ||
+        item.title.toLowerCase().includes(q) ||
+        item.username.toLowerCase().includes(q) ||
+        (item.url || '').toLowerCase().includes(q);
+      return folderMatch && queryMatch;
+    });
+  }, [items, selectedFolderId, searchQuery]);
+
   const logAudit = async (
     action: VaultAuditLog['action'],
     detail: string,
@@ -449,7 +461,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
       <div className="max-w-3xl mx-auto px-4 py-16 text-center space-y-4">
         <Lock className="w-10 h-10 text-blue-600 mx-auto" />
         <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-          คลังจัดเก็บรหัสผ่านองค์กร (Web 3 — Passbolt & KeePass)
+          เว็บจัดเก็บแอคเคาท์ (Vault) — คลังรหัสผ่านองค์กร
         </h2>
         <p className="text-sm text-slate-600 dark:text-slate-400">
           กรุณาเข้าสู่ระบบด้วยบัญชีกลางเพื่อเข้าถึงรหัสผ่านส่วนตัวและโฟลเดอร์ทีมงาน
@@ -465,22 +477,6 @@ export const VaultApp: React.FC<VaultAppProps> = ({
     );
   }
 
-  if (isEditorOnly) {
-    return (
-      <div className="max-w-2xl mx-auto px-4 py-16">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3">
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            บทบาท Editor จำกัดเฉพาะงานบรรณาธิการใน Web 2
-          </h2>
-          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            บัญชี Editor มีสิทธิ์เฉพาะการแก้ไขโพสต์/กิจกรรมและอนุมัติเผยแพร่ขึ้น Web 1 สาธารณะเท่านั้น
-            จึงไม่สามารถเข้าถึงคลังรหัสผ่านองค์กร (Web 3) ได้
-          </p>
-        </div>
-      </div>
-    );
-  }
-
   if (!isStaff) {
     return (
       <div className="max-w-2xl mx-auto px-4 py-16">
@@ -489,7 +485,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
             คลังรหัสผ่านสงวนสิทธิ์เฉพาะทีมงานองค์กร
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            บัญชีสาธารณะไม่สามารถเข้าถึงข้อมูลรหัสผ่านภายในได้ หากคุณเป็นทีมงานกรุณาให้ Admin ปรับบทบาทใน Web 2 หรือรับลิงก์เชิญเข้าองค์กร
+            บัญชีสาธารณะไม่สามารถเข้าถึงข้อมูลรหัสผ่านภายในได้ หากคุณเป็นทีมงานกรุณาให้ Admin ปรับบทบาทในเว็บบริหารกลุ่ม (Org) หรือรับลิงก์เชิญเข้าองค์กร
           </p>
         </div>
       </div>
@@ -923,7 +919,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `civichub-vault-${new Date().toISOString().slice(0, 10)}.${exportFormat}`;
+      a.download = `changemakers-vault-${new Date().toISOString().slice(0, 10)}.${exportFormat}`;
       a.click();
       URL.revokeObjectURL(url);
 
@@ -940,19 +936,6 @@ export const VaultApp: React.FC<VaultAppProps> = ({
     }
   };
 
-  const visibleItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return items.filter((item) => {
-      const folderMatch = selectedFolderId === 'all' || item.folderId === selectedFolderId;
-      const queryMatch =
-        !q ||
-        item.title.toLowerCase().includes(q) ||
-        item.username.toLowerCase().includes(q) ||
-        (item.url || '').toLowerCase().includes(q);
-      return folderMatch && queryMatch;
-    });
-  }, [items, selectedFolderId, searchQuery]);
-
   const personalFolders = folders.filter((f) => f.scope === 'personal');
   const teamFolders = folders.filter((f) => f.scope === 'team');
 
@@ -962,15 +945,15 @@ export const VaultApp: React.FC<VaultAppProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
         <div>
           <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            คลังรหัสผ่านองค์กร · {activeOrg?.name || 'CivicHub'}
+            คลังรหัสผ่านองค์กร · {activeOrg?.name || 'Change makers'}
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
             เข้ารหัส AES-256-GCM ฝั่งเซิร์ฟเวอร์ · บันทึก Audit Log ทุกการเปิดดูและคัดลอก
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl max-w-full overflow-x-auto">
             <button
               type="button"
               onClick={() => setViewTab('items')}
@@ -1004,7 +987,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
               setKdbxStatus('');
               setShowKeePassModal(true);
             }}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+            className="min-h-[44px] sm:min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 active:scale-[0.98] transition-transform duration-150"
           >
             <FileArchive className="w-3.5 h-3.5" />
             KeePass (.kdbx) Import/Export
@@ -1013,7 +996,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
           <button
             type="button"
             onClick={openNewItemModal}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5"
+            className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5 active:scale-[0.98] transition-transform duration-150"
           >
             <Plus className="w-3.5 h-3.5" />
             เพิ่มรหัสผ่าน
@@ -1028,7 +1011,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
       )}
 
       {clipboardCountdown > 0 && (
-        <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 text-xs text-teal-800 dark:text-teal-200 flex items-center justify-between">
+        <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 text-xs text-teal-800 dark:text-teal-200 flex flex-wrap items-center justify-between gap-2">
           <span>คัดลอกข้อมูลลงคลิปบอร์ดและบันทึก Audit Log แล้ว</span>
           <span className="font-mono-tabular font-semibold">
             ล้างคลิปบอร์ดอัตโนมัติใน {clipboardCountdown} วิ
@@ -1110,8 +1093,8 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                         <Folder className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate">{f.name}</span>
                         {!canWriteFolder(f) && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
-                            Read
+                          <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 shrink-0">
+                            · อ่านเท่านั้น
                           </span>
                         )}
                       </span>
@@ -1124,7 +1107,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                         type="button"
                         onClick={() => setShareFolder(f)}
                         title="ตั้งค่าสิทธิ์แบบ Passbolt"
-                        className="p-2 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800"
                       >
                         <Share2 className="w-3.5 h-3.5" />
                       </button>
@@ -1244,7 +1227,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleRevealToggle(item)}
-                          className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+                          className="min-h-[44px] sm:min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.98] transition-transform duration-150"
                         >
                           {revealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                           {revealed ? 'ซ่อน' : 'เปิดดู'}
@@ -1252,7 +1235,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleCopyField(item, 'password')}
-                          className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5"
+                          className="min-h-[44px] sm:min-h-[40px] px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5 active:scale-[0.98] transition-transform duration-150"
                         >
                           {copiedLabel === `${item.id}:password` ? (
                             <Check className="w-3.5 h-3.5" />
@@ -1267,7 +1250,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                               type="button"
                               onClick={() => void openEditItemModal(item)}
                               aria-label="แก้ไขบัญชี"
-                              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              className="min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800"
                             >
                               <Edit3 className="w-4 h-4" />
                             </button>
@@ -1275,7 +1258,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                               type="button"
                               onClick={() => void handleDeleteItem(item)}
                               aria-label="ลบบัญชี"
-                              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              className="min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-slate-800"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -1297,7 +1280,8 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                             type="button"
                             onClick={() => void handleCopyField(item, 'username', item.username)}
                             title="คัดลอกชื่อผู้ใช้"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white dark:hover:bg-slate-700 shrink-0"
+                            aria-label="คัดลอกชื่อผู้ใช้"
+                            className="min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white dark:hover:bg-slate-700 shrink-0"
                           >
                             {copiedLabel === `${item.id}:username` ? (
                               <Check className="w-3.5 h-3.5 text-teal-600" />
@@ -1318,7 +1302,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                           <span className="text-slate-400 block">รหัส 2FA (TOTP)</span>
                           {totp ? (
                             <div className="flex items-center gap-2 font-mono-tabular">
-                              <span className="text-sm font-bold text-blue-600">{totp.code}</span>
+                              <span className="text-sm font-bold text-blue-600 dark:text-blue-400">{totp.code}</span>
                               <span className="text-slate-500">{totp.remainingSec}s</span>
                             </div>
                           ) : (
@@ -1330,7 +1314,8 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                             type="button"
                             onClick={() => void handleCopyField(item, 'totp', totp.code)}
                             title="คัดลอกรหัส 2FA"
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white dark:hover:bg-slate-700 shrink-0"
+                            aria-label="คัดลอกรหัส 2FA"
+                            className="min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-blue-600 hover:bg-white dark:hover:bg-slate-700 shrink-0"
                           >
                             {copiedLabel === `${item.id}:totp` ? (
                               <Check className="w-3.5 h-3.5 text-teal-600" />
@@ -1393,7 +1378,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                   </p>
                 </div>
                 <span className="text-[11px] font-mono-tabular text-slate-400 shrink-0">
-                  {new Date(log.createdAt).toLocaleString('th-TH')}
+                  {formatDateTimeDDMMYYYY(log.createdAt)}
                 </span>
               </div>
             ))}
@@ -1410,8 +1395,9 @@ export const VaultApp: React.FC<VaultAppProps> = ({
       {showItemModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-0 sm:p-4">
           <div className="w-full sm:max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-base font-semibold min-w-0">
                 {editingItem ? `แก้ไขบัญชี: ${editingItem.title}` : 'เพิ่มรหัสผ่านเข้าคลังองค์กร'}
               </h3>
               <button
@@ -1420,7 +1406,8 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                   setEditingItem(null);
                   setShowItemModal(false);
                 }}
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="ปิดหน้าต่างบัญชี"
+                className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1432,7 +1419,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                   required
                   value={itemFolderId}
                   onChange={(e) => setItemFolderId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 >
                   {writableFolders.map((f) => (
                     <option key={f.id} value={f.id}>
@@ -1447,28 +1434,28 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                 value={itemTitle}
                 onChange={(e) => setItemTitle(e.target.value)}
                 placeholder="ชื่อบัญชี (เช่น TikTok Official, Canva Pro)"
-                className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               />
               <input
                 type="text"
                 value={itemUsername}
                 onChange={(e) => setItemUsername(e.target.value)}
                 placeholder="Username / Email"
-                className="w-full px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               />
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <input
                   type="text"
                   required
                   value={itemPassword}
                   onChange={(e) => setItemPassword(e.target.value)}
                   placeholder="Password"
-                  className="flex-1 px-3 py-2 text-sm font-mono rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="flex-1 min-w-0 min-h-[44px] px-3 py-2 text-sm font-mono rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
                 <button
                   type="button"
                   onClick={() => setItemPassword(generateStrongPassword(18))}
-                  className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   สุ่มรหัส
@@ -1538,7 +1525,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                 required
                 value={shareUid}
                 onChange={(e) => setShareUid(e.target.value)}
-                className="min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                className="w-full min-w-0 min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               >
                 <option value="">เลือกสมาชิกในองค์กร ({activeOrg?.name || 'องค์กร'})...</option>
                 {orgMembers.map((m) => (
@@ -1547,11 +1534,11 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                   </option>
                 ))}
               </select>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <select
                   value={shareAccess}
                   onChange={(e) => setShareAccess(e.target.value as VaultPermission['access'])}
-                  className="flex-1 min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="flex-1 min-w-0 min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 >
                   <option value="read">Can Read (ดูและคัดลอกเท่านั้น)</option>
                   <option value="update">Can Update (เพิ่ม/แก้ไขรหัสได้)</option>
@@ -1566,30 +1553,36 @@ export const VaultApp: React.FC<VaultAppProps> = ({
               </div>
             </form>
 
-            <div className="space-y-2 border-t border-slate-200 dark:border-slate-800 pt-3 max-h-60 overflow-y-auto">
-              <p className="text-xs font-medium text-slate-500">สมาชิกที่มีสิทธิ์ปัจจุบัน</p>
-              {folderPerms.map((p) => (
-                <div
-                  key={p.uid}
-                  className="flex items-center justify-between gap-2 text-xs p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70"
-                >
-                  <div className="min-w-0">
-                    <span className="font-medium block truncate">{p.displayName || p.uid}</span>
-                    <span className="font-mono text-blue-600">{p.access}</span>
+            <div className="border-t border-slate-200 dark:border-slate-800 pt-3 max-h-60 overflow-y-auto">
+              <p className="text-xs font-medium text-slate-500 pb-2">สมาชิกที่มีสิทธิ์ปัจจุบัน</p>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {folderPerms.map((p) => (
+                  <div
+                    key={p.uid}
+                    className="flex items-center justify-between gap-2 text-xs py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-medium block truncate text-slate-900 dark:text-slate-100">
+                        {p.displayName || p.uid}
+                      </span>
+                      <span className="font-mono text-blue-600 dark:text-blue-400">{p.access}</span>
+                    </div>
+                    {p.uid !== shareFolder.ownerId && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeShare(p)}
+                        className="min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 text-[11px] font-medium hover:bg-red-50 dark:hover:bg-red-950/30 shrink-0"
+                      >
+                        ถอดสิทธิ์
+                      </button>
+                    )}
                   </div>
-                  {p.uid !== shareFolder.ownerId && (
-                    <button
-                      type="button"
-                      onClick={() => void handleRevokeShare(p)}
-                      className="min-h-[36px] px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 text-[11px] font-medium hover:bg-red-50"
-                    >
-                      ถอดสิทธิ์
-                    </button>
-                  )}
-                </div>
-              ))}
+                ))}
+              </div>
               {folderPerms.length === 0 && (
-                <p className="text-xs text-slate-400">เปิดให้ทีมงานในองค์กรตามค่าเริ่มต้นของคอลเลกชัน</p>
+                <p className="text-xs text-slate-400 py-2">
+                  เปิดให้ทีมงานในองค์กรตามค่าเริ่มต้นของคอลเลกชัน
+                </p>
               )}
             </div>
           </div>
@@ -1600,9 +1593,10 @@ export const VaultApp: React.FC<VaultAppProps> = ({
       {showKeePassModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-0 sm:p-4">
           <div className="w-full sm:max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <FileArchive className="w-5 h-5 text-blue-600" />
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileArchive className="w-5 h-5 text-blue-600 shrink-0" />
                 <h3 className="text-base font-semibold">
                   นำเข้า / ส่งออกฐานข้อมูล KeePass (.kdbx / .xml)
                 </h3>
@@ -1610,7 +1604,8 @@ export const VaultApp: React.FC<VaultAppProps> = ({
               <button
                 type="button"
                 onClick={() => setShowKeePassModal(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="ปิดหน้าต่าง KeePass"
+                className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1623,10 +1618,10 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                   setKdbxTab('import');
                   setKdbxError('');
                 }}
-                className={`flex-1 py-2 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 ${
+                className={`flex-1 min-h-[44px] sm:min-h-[38px] px-3 py-2 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                   kdbxTab === 'import'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                    : 'text-slate-600'
+                    : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 <Upload className="w-3.5 h-3.5" />
@@ -1638,10 +1633,10 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                   setKdbxTab('export');
                   setKdbxError('');
                 }}
-                className={`flex-1 py-2 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 ${
+                className={`flex-1 min-h-[44px] sm:min-h-[38px] px-3 py-2 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                   kdbxTab === 'export'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                    : 'text-slate-600'
+                    : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 <Download className="w-3.5 h-3.5" />
@@ -1651,9 +1646,9 @@ export const VaultApp: React.FC<VaultAppProps> = ({
 
             {kdbxTab === 'import' ? (
               <form onSubmit={handleParseKeePass} className="space-y-3.5">
-                <p className="text-xs text-slate-500 leading-relaxed">
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                   รองรับไฟล์ฐานข้อมูล KeePass มาตรฐาน (.kdbx v3/v4 และ .xml) โดยจะแปลง Group
-                  เป็นโฟลเดอร์ใน Web 3 และเข้ารหัสรหัสผ่านทั้งหมดก่อนบันทึกลงฐานข้อมูลที่เข้ารหัส (Firebase Firestore)
+                  เป็นโฟลเดอร์ในเว็บจัดเก็บแอคเคาท์ (Vault) และเข้ารหัสรหัสผ่านทั้งหมดก่อนบันทึกลงฐานข้อมูลที่เข้ารหัส (Firebase Firestore)
                 </p>
                 <input
                   type="file"
@@ -1663,7 +1658,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                     setKdbxFile(e.target.files?.[0] || null);
                     setParsedEntries(null);
                   }}
-                  className="w-full text-xs file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700"
+                  className="w-full text-xs file:mr-3 file:min-h-[40px] file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 dark:file:bg-blue-950/50 file:text-blue-700 dark:file:text-blue-300"
                 />
                 <input
                   type="password"
@@ -1671,20 +1666,20 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                   value={kdbxMasterPw}
                   onChange={(e) => setKdbxMasterPw(e.target.value)}
                   placeholder="กรอก Master Password ของไฟล์ KeePass"
-                  className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
                 <button
                   type="submit"
                   disabled={kdbxBusy}
-                  className="w-full min-h-[44px] py-2.5 rounded-xl border border-blue-600 text-blue-600 text-xs font-medium hover:bg-blue-50"
+                  className="w-full min-h-[44px] py-2.5 rounded-xl border border-blue-600 dark:border-blue-500 text-blue-600 dark:text-blue-400 text-xs font-medium hover:bg-blue-50 dark:hover:bg-blue-950/30"
                 >
                   {kdbxBusy ? 'กำลังถอดรหัสไฟล์...' : 'ตรวจสอบและอ่านรายการจากไฟล์'}
                 </button>
 
                 {parsedEntries && (
-                  <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200 space-y-2.5">
-                    <p className="text-xs font-medium text-teal-800">{kdbxStatus}</p>
-                    <div className="max-h-36 overflow-y-auto space-y-1 text-xs text-teal-900">
+                  <div className="p-3.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 space-y-2.5">
+                    <p className="text-xs font-medium text-teal-800 dark:text-teal-200">{kdbxStatus}</p>
+                    <div className="max-h-36 overflow-y-auto space-y-1 text-xs text-teal-900 dark:text-teal-100">
                       {parsedEntries.slice(0, 15).map((e, idx) => (
                         <div key={idx} className="truncate">
                           [{e.groupName}] {e.title} ({e.username || 'no-user'})
@@ -1695,23 +1690,23 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                       type="button"
                       disabled={kdbxBusy}
                       onClick={() => void handleConfirmKeePassImport()}
-                      className="w-full min-h-[44px] py-2.5 rounded-xl bg-teal-700 text-white text-xs font-medium hover:bg-teal-800"
+                      className="w-full min-h-[44px] py-2.5 rounded-xl bg-teal-700 text-white text-xs font-medium hover:bg-teal-800 active:scale-[0.98] transition-all duration-150"
                     >
-                      ยืนยันนำเข้า {parsedEntries.length} รายการเข้า Web 3
+                      ยืนยันนำเข้า {parsedEntries.length} รายการเข้าเว็บจัดเก็บแอคเคาท์ (Vault)
                     </button>
                   </div>
                 )}
               </form>
             ) : (
               <form onSubmit={handleExportKeePass} className="space-y-3.5">
-                <p className="text-xs text-slate-500 leading-relaxed">
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                   ส่งออกโฟลเดอร์ที่เลือกเป็นไฟล์ KeePass (.kdbx หรือ .xml) เพื่อนำไปเปิดใน KeePassXC /
                   KeePass 2.x แบบออฟไลน์ได้ทันที
                 </p>
                 <select
                   value={exportFormat}
                   onChange={(e) => setExportFormat(e.target.value as 'kdbx' | 'xml')}
-                  className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 >
                   <option value="kdbx">KeePass 2.x Database (.kdbx)</option>
                   <option value="xml">KeePass XML (.xml)</option>
@@ -1723,12 +1718,12 @@ export const VaultApp: React.FC<VaultAppProps> = ({
                   value={kdbxMasterPw}
                   onChange={(e) => setKdbxMasterPw(e.target.value)}
                   placeholder="ตั้ง Master Password สำหรับล็อกไฟล์ส่งออก"
-                  className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                  className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
                 <button
                   type="submit"
                   disabled={kdbxBusy}
-                  className="w-full min-h-[44px] py-2.5 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
+                  className="w-full min-h-[44px] py-2.5 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 active:scale-[0.98] transition-all duration-150"
                 >
                   {kdbxBusy ? 'กำลังสร้างไฟล์ .kdbx...' : 'ดาวน์โหลดไฟล์ KeePass'}
                 </button>
@@ -1736,7 +1731,7 @@ export const VaultApp: React.FC<VaultAppProps> = ({
             )}
 
             {kdbxError && (
-              <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg p-2.5">
+              <p className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg p-2.5">
                 {kdbxError}
               </p>
             )}

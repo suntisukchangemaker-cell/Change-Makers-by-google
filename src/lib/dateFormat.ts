@@ -1,0 +1,128 @@
+const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function toBangkokDate(value: string | Date | number): Date | null {
+  const ms =
+    value instanceof Date
+      ? value.getTime()
+      : typeof value === 'number'
+      ? value
+      : Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms + BANGKOK_OFFSET_MS);
+}
+
+/**
+ * Formats a date string (YYYY-MM-DD, YYYY-MM-DDTHH:mm, ISO 8601), Date, or timestamp
+ * into dd/mm/yyyy (Gregorian, Asia/Bangkok timezone).
+ */
+export function formatDateDDMMYYYY(value?: string | Date | number | null): string {
+  if (value === undefined || value === null || value === '') return '';
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+
+    const dateOnly = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (dateOnly) {
+      return `${dateOnly[3]}/${dateOnly[2]}/${dateOnly[1]}`;
+    }
+
+    const localDt = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (localDt) {
+      return `${localDt[3]}/${localDt[2]}/${localDt[1]}`;
+    }
+
+    const alreadyDmy = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (alreadyDmy) {
+      return `${pad2(Number(alreadyDmy[1]))}/${pad2(Number(alreadyDmy[2]))}/${alreadyDmy[3]}`;
+    }
+  }
+
+  const shifted = toBangkokDate(value);
+  if (!shifted) return typeof value === 'string' ? value : '';
+  return `${pad2(shifted.getUTCDate())}/${pad2(shifted.getUTCMonth() + 1)}/${shifted.getUTCFullYear()}`;
+}
+
+/**
+ * Formats time into 24-hour HH:mm (Asia/Bangkok timezone).
+ */
+export function formatTimeHHMM(value?: string | Date | number | null): string {
+  if (value === undefined || value === null || value === '') return '';
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const localDt = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (localDt) {
+      return `${localDt[4]}:${localDt[5]}`;
+    }
+  }
+
+  const shifted = toBangkokDate(value);
+  if (!shifted) return '';
+  return `${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}`;
+}
+
+/**
+ * Formats a date & time into "dd/mm/yyyy HH:mm" (Asia/Bangkok timezone).
+ */
+export function formatDateTimeDDMMYYYY(value?: string | Date | number | null): string {
+  const datePart = formatDateDDMMYYYY(value);
+  if (!datePart) return '';
+  const timePart = formatTimeHHMM(value);
+  return timePart ? `${datePart} ${timePart}` : datePart;
+}
+
+/**
+ * Formats campaign event schedule for UI cards and badges using dd/mm/yyyy.
+ */
+export function formatCampaignDateDisplay(
+  camp: {
+    eventDate?: string;
+    startAt?: string;
+    endAt?: string;
+    eventStartAt?: string;
+  },
+  fallback = 'ตามกำหนดการ'
+): string {
+  const rawEventDate = camp.eventDate?.trim() || '';
+  if (/\b\d{1,2}\/\d{1,2}\/\d{4}\b/.test(rawEventDate)) {
+    return rawEventDate.replace(
+      /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g,
+      (_, d, m, y) => `${pad2(Number(d))}/${pad2(Number(m))}/${y}`
+    );
+  }
+
+  const startIso = camp.startAt || camp.eventStartAt;
+  if (startIso) {
+    const startDate = formatDateDDMMYYYY(startIso);
+    const startTime = formatTimeHHMM(startIso);
+    if (startDate) {
+      if (camp.endAt) {
+        const endDate = formatDateDDMMYYYY(camp.endAt);
+        const endTime = formatTimeHHMM(camp.endAt);
+        if (endDate && endDate === startDate && startTime && endTime) {
+          return `${startDate} · ${startTime} - ${endTime} น.`;
+        }
+        if (endDate) {
+          return `${startDate}${startTime ? ` ${startTime}` : ''} – ${endDate}${
+            endTime ? ` ${endTime}` : ''
+          }`;
+        }
+      }
+      return startTime ? `${startDate} · ${startTime} น.` : startDate;
+    }
+  }
+
+  if (rawEventDate) {
+    return rawEventDate.replace(
+      /\b(\d{4})-(\d{2})-(\d{2})\b/g,
+      (_, y, m, d) => `${d}/${m}/${y}`
+    );
+  }
+
+  return fallback;
+}

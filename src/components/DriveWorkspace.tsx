@@ -31,6 +31,8 @@ import {
   uploadDriveFile,
   type DriveFileItem,
 } from '../lib/googleDrive';
+import { formatDateDDMMYYYY } from '../lib/dateFormat';
+import { formatGoogleWorkspaceAuthError } from '../lib/googleWorkspace';
 
 interface BreadcrumbNode {
   id: string;
@@ -144,9 +146,7 @@ export const DriveWorkspace: React.FC = () => {
       setNeedsAuth(false);
       await loadFiles(currentFolder.id, searchText);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Google Drive ได้'
-      );
+      setErrorMsg(formatGoogleWorkspaceAuthError(err, 'Google Drive'));
     } finally {
       setConnecting(false);
     }
@@ -267,10 +267,10 @@ export const DriveWorkspace: React.FC = () => {
         </div>
         <div className="max-w-md mx-auto space-y-2">
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            เชื่อมต่อ Google Drive ใน Web 2
+            เชื่อมต่อ Google Drive ในเว็บบริหารกลุ่ม (Org)
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            เปิดดู ค้นหา อัปโหลด และจัดการเอกสารโครงการของทีมจาก Google Drive ได้โดยตรงในพื้นที่ทำงาน Web 2
+            เปิดดู ค้นหา อัปโหลด และจัดการเอกสารโครงการของทีมจาก Google Drive ได้โดยตรงในพื้นที่ทำงานเว็บบริหารกลุ่ม (Org)
             (สิทธิ์จะถูกขอเฉพาะเมื่อคุณอนุญาตเท่านั้น)
           </p>
         </div>
@@ -339,7 +339,7 @@ export const DriveWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => void loadFiles(currentFolder.id, searchText)}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              className="min-h-[44px] sm:min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap active:scale-[0.98] transition-transform duration-150"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingFiles ? 'animate-spin' : ''}`} />
               รีเฟรช
@@ -347,12 +347,12 @@ export const DriveWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowFolderForm((v) => !v)}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+              className="min-h-[44px] sm:min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap active:scale-[0.98] transition-transform duration-150"
             >
               <FolderPlus className="w-3.5 h-3.5" />
               สร้างโฟลเดอร์
             </button>
-            <label className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 cursor-pointer inline-flex items-center gap-1.5">
+            <label className="min-h-[44px] sm:min-h-[40px] px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-transform duration-150">
               <Upload className="w-3.5 h-3.5" />
               {uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดไฟล์'}
               <input
@@ -365,7 +365,7 @@ export const DriveWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleDisconnect()}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+              className="min-h-[44px] sm:min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-transform duration-150"
             >
               <LogOut className="w-3.5 h-3.5" />
               ออก
@@ -394,20 +394,20 @@ export const DriveWorkspace: React.FC = () => {
             ))}
           </nav>
 
-          <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-            <div className="relative">
+          <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 w-full sm:w-auto min-w-0">
+            <div className="relative flex-1 min-w-0">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="search"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 placeholder="ค้นหาชื่อไฟล์ใน Drive..."
-                className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 w-56"
+                className="min-h-[44px] sm:min-h-[40px] pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 w-full sm:w-56 min-w-0"
               />
             </div>
             <button
               type="submit"
-              className="min-h-[34px] px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium"
+              className="min-h-[44px] sm:min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium whitespace-nowrap shrink-0"
             >
               ค้นหา
             </button>
@@ -415,18 +415,18 @@ export const DriveWorkspace: React.FC = () => {
         </div>
 
         {showFolderForm && (
-          <form onSubmit={handleCreateFolder} className="flex items-center gap-2 pt-2">
+          <form onSubmit={handleCreateFolder} className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-2">
             <input
               type="text"
               required
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               placeholder="ชื่อโฟลเดอร์ใหม่ใน Google Drive..."
-              className="flex-1 px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+              className="flex-1 min-w-0 px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
             />
             <button
               type="submit"
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium"
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium whitespace-nowrap"
             >
               สร้างโฟลเดอร์
             </button>
@@ -435,130 +435,209 @@ export const DriveWorkspace: React.FC = () => {
       </div>
 
       {statusMsg && (
-        <p className="text-xs text-teal-700 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 rounded-xl p-3">
+        <p className="text-xs text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-900 rounded-xl p-3">
           {statusMsg}
         </p>
       )}
       {errorMsg && (
-        <p className="text-xs text-red-600 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-xl p-3">
+        <p className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-xl p-3">
           {errorMsg}
         </p>
       )}
 
-      {/* Files Table */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
-            <tr>
-              <th className="px-4 py-3 font-medium">ชื่อไฟล์ / โฟลเดอร์</th>
-              <th className="px-4 py-3 font-medium">ขนาด</th>
-              <th className="px-4 py-3 font-medium">แก้ไขล่าสุด</th>
-              <th className="px-4 py-3 font-medium text-right">จัดการ</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {files.map((file) => {
-              const isFolder = file.mimeType === 'application/vnd.google-apps.folder';
-              return (
-                <tr key={file.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                  <td className="px-4 py-3">
+      {/* Files List (Mobile Cards + Desktop Table) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+        {/* Mobile Card View */}
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+          {files.map((file) => {
+            const isFolder = file.mimeType === 'application/vnd.google-apps.folder';
+            return (
+              <div key={file.id} className="p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
                     {isFolder ? (
                       <button
                         type="button"
                         onClick={() => handleOpenFolder(file)}
-                        className="inline-flex items-center gap-2.5 font-medium text-slate-900 dark:text-slate-100 hover:text-blue-600 text-left"
+                        className="inline-flex items-center gap-2.5 font-medium text-sm text-slate-900 dark:text-slate-100 hover:text-blue-600 text-left break-words min-h-[44px]"
                       >
                         {renderFileIcon(file.mimeType)}
                         <span>{file.name}</span>
                       </button>
                     ) : (
-                      <div className="inline-flex items-center gap-2.5 font-medium text-slate-900 dark:text-slate-100">
+                      <div className="inline-flex items-center gap-2.5 font-medium text-sm text-slate-900 dark:text-slate-100 break-words py-1">
                         {renderFileIcon(file.mimeType)}
                         <span>{file.name}</span>
                       </div>
                     )}
-                  </td>
-                  <td className="px-4 py-3 text-xs font-mono-tabular text-slate-500">
-                    {isFolder ? 'โฟลเดอร์' : formatFileSize(file.size)}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-500">
-                    <span className="font-mono-tabular">
-                      {file.modifiedTime
-                        ? new Date(file.modifiedTime).toLocaleDateString('th-TH')
-                        : '-'}
-                    </span>
-                    {file.lastModifyingUser?.displayName && (
-                      <span className="ml-2 text-slate-400">
-                        · {file.lastModifyingUser.displayName}
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1">
+                      <span className="font-mono-tabular">
+                        {isFolder ? 'โฟลเดอร์' : formatFileSize(file.size)}
                       </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center justify-end gap-1.5">
-                      {isSafeExternalUrl(file.webViewLink) && (
-                        <a
-                          href={file.webViewLink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          เปิด
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPendingRenameFile(file);
-                          setRenameDraft(file.name);
-                        }}
-                        aria-label="เปลี่ยนชื่อไฟล์"
-                        className="p-2 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPendingDeleteFile(file)}
-                        aria-label="ลบไฟล์"
-                        className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-slate-800"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">
+                        {file.modifiedTime ? formatDateDDMMYYYY(file.modifiedTime) : '-'}
+                      </span>
                     </div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-1.5 pt-1">
+                  {isSafeExternalUrl(file.webViewLink) && (
+                    <a
+                      href={file.webViewLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      เปิด
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingRenameFile(file);
+                      setRenameDraft(file.name);
+                    }}
+                    aria-label="เปลี่ยนชื่อไฟล์"
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingDeleteFile(file)}
+                    aria-label="ลบไฟล์"
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          {!loadingFiles && files.length === 0 && (
+            <p className="px-4 py-12 text-center text-xs text-slate-500">
+              ไม่พบไฟล์ในโฟลเดอร์นี้
+            </p>
+          )}
+        </div>
+
+        {/* Desktop Table View */}
+        <div className="hidden md:block overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+              <tr>
+                <th className="px-4 py-3 font-medium">ชื่อไฟล์ / โฟลเดอร์</th>
+                <th className="px-4 py-3 font-medium">ขนาด</th>
+                <th className="px-4 py-3 font-medium">แก้ไขล่าสุด</th>
+                <th className="px-4 py-3 font-medium text-right">จัดการ</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {files.map((file) => {
+                const isFolder = file.mimeType === 'application/vnd.google-apps.folder';
+                return (
+                  <tr key={file.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="px-4 py-3">
+                      {isFolder ? (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenFolder(file)}
+                          className="inline-flex items-center gap-2.5 font-medium text-slate-900 dark:text-slate-100 hover:text-blue-600 text-left"
+                        >
+                          {renderFileIcon(file.mimeType)}
+                          <span>{file.name}</span>
+                        </button>
+                      ) : (
+                        <div className="inline-flex items-center gap-2.5 font-medium text-slate-900 dark:text-slate-100">
+                          {renderFileIcon(file.mimeType)}
+                          <span>{file.name}</span>
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs font-mono-tabular text-slate-500">
+                      {isFolder ? 'โฟลเดอร์' : formatFileSize(file.size)}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-500">
+                      <span className="font-mono-tabular">
+                        {file.modifiedTime ? formatDateDDMMYYYY(file.modifiedTime) : '-'}
+                      </span>
+                      {file.lastModifyingUser?.displayName && (
+                        <span className="ml-2 text-slate-400">
+                          · {file.lastModifyingUser.displayName}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center justify-end gap-1.5">
+                        {isSafeExternalUrl(file.webViewLink) && (
+                          <a
+                            href={file.webViewLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            เปิด
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingRenameFile(file);
+                            setRenameDraft(file.name);
+                          }}
+                          aria-label="เปลี่ยนชื่อไฟล์"
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteFile(file)}
+                          aria-label="ลบไฟล์"
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {!loadingFiles && files.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="px-4 py-12 text-center text-xs text-slate-500">
+                    ไม่พบไฟล์ในโฟลเดอร์นี้
                   </td>
                 </tr>
-              );
-            })}
-            {!loadingFiles && files.length === 0 && (
-              <tr>
-                <td colSpan={4} className="px-4 py-12 text-center text-xs text-slate-500">
-                  ไม่พบไฟล์ในโฟลเดอร์นี้
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Explicit Confirmation Modal: Rename File */}
       {pendingRenameFile && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-0 sm:p-4">
+          <div className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4">
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 min-w-0">
                 ยืนยันการเปลี่ยนชื่อใน Google Drive
               </h3>
               <button
                 type="button"
                 onClick={() => setPendingRenameFile(null)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="ปิดหน้าต่างเปลี่ยนชื่อ"
+                className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              ไฟล์เดิม: <span className="font-semibold">{pendingRenameFile.name}</span>
+              ไฟล์เดิม: <span className="font-semibold break-all">{pendingRenameFile.name}</span>
             </p>
             <form onSubmit={handleConfirmRename} className="space-y-4">
               <input
@@ -566,20 +645,20 @@ export const DriveWorkspace: React.FC = () => {
                 required
                 value={renameDraft}
                 onChange={(e) => setRenameDraft(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               />
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setPendingRenameFile(null)}
-                  className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium"
+                  className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="submit"
                   disabled={mutationBusy}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-60"
+                  className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 active:scale-[0.98] disabled:opacity-60 transition-all duration-150"
                 >
                   {mutationBusy ? 'กำลังบันทึก...' : 'ยืนยันเปลี่ยนชื่อ'}
                 </button>
@@ -591,17 +670,18 @@ export const DriveWorkspace: React.FC = () => {
 
       {/* Explicit Confirmation Modal: Delete File */}
       {pendingDeleteFile && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-0 sm:p-4">
+          <div className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4">
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
             <div className="flex items-start gap-3">
               <AlertTriangle className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   ยืนยันการลบไฟล์จาก Google Drive
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   คุณแน่ใจหรือไม่ว่าต้องการลบ{' '}
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100 break-all">
                     "{pendingDeleteFile.name}"
                   </span>{' '}
                   ออกจาก Google Drive? การดำเนินการนี้ไม่สามารถย้อนกลับได้
@@ -612,7 +692,7 @@ export const DriveWorkspace: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setPendingDeleteFile(null)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium"
+                className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium"
               >
                 ยกเลิก
               </button>
@@ -620,7 +700,7 @@ export const DriveWorkspace: React.FC = () => {
                 type="button"
                 disabled={mutationBusy}
                 onClick={() => void handleConfirmDelete()}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-medium hover:bg-red-700 disabled:opacity-60"
+                className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-medium hover:bg-red-700 active:scale-[0.98] disabled:opacity-60 transition-all duration-150"
               >
                 {mutationBusy ? 'กำลังลบ...' : 'ยืนยันลบไฟล์'}
               </button>

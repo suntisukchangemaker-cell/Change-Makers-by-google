@@ -125,7 +125,7 @@
     },
     "ProjectTask": {
       "title": "ProjectTask",
-      "description": "Asana-style task item belonging to a project",
+      "description": "Project event/activity item (กิจกรรม/อีเว้นท์) belonging to a project with 0..N org assignees and participant capacity",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -136,7 +136,17 @@
         "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
         "assigneeId": { "type": "string", "maxLength": 128 },
         "assigneeName": { "type": "string", "maxLength": 100 },
+        "assigneeIds": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 128 } },
+        "assigneeNames": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 100 } },
+        "capacityMode": { "type": "string", "enum": ["unlimited", "limited"] },
+        "maxParticipants": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
         "dueDate": { "type": "string", "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 200 },
+        "meetingLink": { "type": "string", "maxLength": 500 },
+        "pricingType": { "type": "string", "enum": ["free", "paid"] },
+        "feeAmount": { "type": "number" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -204,6 +214,7 @@
         "capacityMode": { "type": "string", "enum": ["unlimited", "limited"] },
         "maxParticipants": { "type": "number" },
         "confirmedCount": { "type": "number" },
+        "checkedInCount": { "type": "number" },
         "activeHoldCount": { "type": "number" },
         "status": { "type": "string", "enum": ["draft", "pending_review", "published", "closed", "completed"] },
         "googleCalendarEventId": { "type": "string", "maxLength": 200 },
@@ -374,7 +385,7 @@
     },
     "/projects/{projectId}/tasks/{taskId}": {
       "schema": { "$ref": "#/entities/ProjectTask" },
-      "description": "Asana-style tasks inside a project"
+      "description": "Project events/activities (กิจกรรม/อีเว้นท์) inside a project"
     },
     "/threads/{threadId}": {
       "schema": { "$ref": "#/entities/DiscussionThread" },

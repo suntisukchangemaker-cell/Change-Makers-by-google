@@ -90,7 +90,17 @@ export interface ProjectTask {
   priority: 'low' | 'medium' | 'high' | 'urgent';
   assigneeId?: string;
   assigneeName?: string;
+  assigneeIds?: string[];
+  assigneeNames?: string[];
+  capacityMode?: 'unlimited' | 'limited';
+  maxParticipants?: number;
+  startDate?: string;
+  endDate?: string;
   dueDate?: string;
+  location?: string;
+  meetingLink?: string;
+  pricingType?: 'free' | 'paid';
+  feeAmount?: number;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -143,6 +153,7 @@ export interface Campaign {
   capacityMode: 'unlimited' | 'limited';
   maxParticipants: number;
   confirmedCount: number;
+  checkedInCount?: number;
   activeHoldCount: number;
   status: 'draft' | 'pending_review' | 'published' | 'closed' | 'completed';
   googleCalendarEventId?: string | null;

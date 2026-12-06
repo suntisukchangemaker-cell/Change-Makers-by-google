@@ -45,6 +45,11 @@ export const CALENDAR_SCOPES = [
   'https://www.googleapis.com/auth/calendar.settings.readonly',
 ] as const;
 
+export const PORTAL_CALENDAR_SCOPES = [
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+  'https://www.googleapis.com/auth/calendar.events',
+] as const;
+
 export const WORKSPACE_SCOPES = [...DRIVE_SCOPES, ...CALENDAR_SCOPES] as const;
 
 const firebaseApp = getApps().length ? getApp() : initializeApp(firebaseConfig);
@@ -55,9 +60,15 @@ for (const scope of WORKSPACE_SCOPES) {
   workspaceProvider.addScope(scope);
 }
 
+const portalCalendarProvider = new GoogleAuthProvider();
+for (const scope of PORTAL_CALENDAR_SCOPES) {
+  portalCalendarProvider.addScope(scope);
+}
+
 // Keep OAuth access token strictly in memory (never in localStorage/sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let cachedScopeMode: 'portal_calendar' | 'full_workspace' | null = null;
 const tokenListeners = new Set<(user: User | null, token: string | null) => void>();
 
 function notifyWorkspaceListeners() {
@@ -84,6 +95,7 @@ export const initWorkspaceAuth = (
   const unsubFirebase = onAuthStateChanged(workspaceAuth, (user) => {
     if (!user) {
       cachedAccessToken = null;
+      cachedScopeMode = null;
     }
     handleState(user, cachedAccessToken);
   });
@@ -98,13 +110,17 @@ export const initWorkspaceAuth = (
   };
 };
 
-export const connectGoogleWorkspace = async (): Promise<{
+export const connectGoogleWorkspace = async (options?: {
+  portalCalendarOnly?: boolean;
+}): Promise<{
   user: User;
   accessToken: string;
 }> => {
+  const portalOnly = Boolean(options?.portalCalendarOnly);
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(workspaceAuth, workspaceProvider);
+    const provider = portalOnly ? portalCalendarProvider : workspaceProvider;
+    const result = await signInWithPopup(workspaceAuth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error(
@@ -112,6 +128,7 @@ export const connectGoogleWorkspace = async (): Promise<{
       );
     }
     cachedAccessToken = credential.accessToken;
+    cachedScopeMode = portalOnly ? 'portal_calendar' : 'full_workspace';
     notifyWorkspaceListeners();
     return { user: result.user, accessToken: cachedAccessToken };
   } finally {
@@ -121,15 +138,59 @@ export const connectGoogleWorkspace = async (): Promise<{
 
 export const getWorkspaceAccessToken = (): string | null => cachedAccessToken;
 
+export const hasFullWorkspaceScope = (): boolean =>
+  Boolean(cachedAccessToken && cachedScopeMode === 'full_workspace');
+
 export const getWorkspaceCurrentUser = (): User | null => workspaceAuth.currentUser;
 
 export const clearWorkspaceAccessToken = (): void => {
   cachedAccessToken = null;
+  cachedScopeMode = null;
   notifyWorkspaceListeners();
 };
 
 export const disconnectGoogleWorkspace = async (): Promise<void> => {
   cachedAccessToken = null;
+  cachedScopeMode = null;
   await signOut(workspaceAuth);
   notifyWorkspaceListeners();
 };
+
+export function formatGoogleWorkspaceAuthError(
+  err: unknown,
+  contextLabel = 'Google Workspace'
+): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const rawMessage = err instanceof Error ? err.message : String(err || '');
+  const normalized = `${code} ${rawMessage}`.toLowerCase();
+
+  if (code === 'auth/popup-blocked' || normalized.includes('popup-blocked')) {
+    return 'เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป (Pop-up) กรุณาอนุญาตป๊อปอัปสำหรับเว็บไซต์นี้แล้วลองใหม่อีกครั้ง';
+  }
+
+  if (
+    normalized.includes('access_denied') ||
+    normalized.includes('verification') ||
+    normalized.includes('has not completed') ||
+    normalized.includes('access blocked')
+  ) {
+    return `บัญชีอีเมลนี้ยังไม่สามารถเชื่อมต่อ ${contextLabel} ผ่าน OAuth ได้ (ข้อผิดพลาด 403: access_denied / Google อยู่ระหว่างรอ App Verification ในโหมด Testing) สำหรับผู้ใช้ทั่วไปสามารถกด "เพิ่มลง Google Calendar ทันที" หรือดาวน์โหลดไฟล์ .ics ได้เลยโดยไม่ต้องเชื่อมต่อ OAuth ส่วนผู้ดูแลสามารถเพิ่มอีเมลใน Test users ของโปรเจกต์ able-text-b4cnq บน Google Cloud Console`;
+  }
+
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    normalized.includes('popup-closed-by-user')
+  ) {
+    return `หน้าต่างลงชื่อเข้าใช้ Google ถูกปิดก่อนอนุญาตสิทธิ์ — หากหน้า Google แสดง "ข้อผิดพลาด 403: access_denied" หรือ "Access blocked" ให้ใช้ปุ่ม "เพิ่มลง Google Calendar ทันที" หรือดาวน์โหลดไฟล์ .ics แทนได้ทันที (สำหรับทีมงาน: ต้องเพิ่มอีเมลใน Audience > Test users ของโปรเจกต์ able-text-b4cnq)`;
+  }
+
+  if (code === 'auth/unauthorized-domain' || normalized.includes('unauthorized-domain')) {
+    return 'โดเมนของหน้าเว็บนี้ยังไม่ได้รับอนุญาตใน Firebase Authentication (Authorized domains) กรุณาติดต่อผู้ดูแลระบบ';
+  }
+
+  return rawMessage || `ไม่สามารถเชื่อมต่อ ${contextLabel} ได้`;
+}
