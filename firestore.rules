@@ -95,9 +95,8 @@ service cloud.firestore {
 
     // Vault Eligible Member: strictly rejects guest, web_member, and editor (OD-02)
     function isVaultEligibleMember(orgId) {
-      return isSignedIn() && isValidId(orgId) && (
-        isPlatformAdmin() ||
-        (isOrgMember(orgId) && orgRole(orgId) in ['member', 'lead', 'admin'])
+      return isPlatformAdmin() || (
+        isOrgMember(orgId) && orgRole(orgId) in ['member', 'lead', 'admin']
       );
     }
 

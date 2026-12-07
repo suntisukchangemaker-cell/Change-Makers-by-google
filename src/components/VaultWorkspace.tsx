@@ -308,6 +308,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       query(
         collection(db, 'vault_folders'),
         where('orgId', '==', activeOrg.id),
+        where('type', '==', 'team'),
         where('sharedWithUids', 'array-contains', currentUid)
       ),
       (snap) => {

@@ -19,10 +19,11 @@ vi.mock('../lib/firebase', () => ({
   getFirebaseIdToken: async () => null,
 }));
 
-const { setDocMock, updateDocMock, deleteDocMock, snapshotDocsState } = vi.hoisted(() => ({
+const { setDocMock, updateDocMock, deleteDocMock, queryCallsMock, snapshotDocsState } = vi.hoisted(() => ({
   setDocMock: vi.fn(async (..._args: unknown[]) => {}),
   updateDocMock: vi.fn(async (..._args: unknown[]) => {}),
   deleteDocMock: vi.fn(async (..._args: unknown[]) => {}),
+  queryCallsMock: [] as Array<{ col?: string; clauses: Array<{ field: string; op: string; value: unknown }> }>,
   snapshotDocsState: {
     vault_folders: [] as Array<{ data: () => Record<string, unknown> }>,
     vault_items: [] as Array<{ data: () => Record<string, unknown> }>,
@@ -32,8 +33,14 @@ const { setDocMock, updateDocMock, deleteDocMock, snapshotDocsState } = vi.hoist
 vi.mock('firebase/firestore', () => ({
   collection: (_db: unknown, name: string) => ({ __collection: name }),
   doc: (_db: unknown, col: string, id: string) => ({ __doc: `${col}/${id}` }),
-  query: (target: { __collection?: string }) => target,
-  where: () => ({}),
+  query: (
+    target: { __collection?: string },
+    ...clauses: Array<{ field: string; op: string; value: unknown }>
+  ) => {
+    queryCallsMock.push({ col: target?.__collection, clauses });
+    return target;
+  },
+  where: (field: string, op: string, value: unknown) => ({ field, op, value }),
   onSnapshot: (
     q: { __collection?: string },
     onNext?: (snap: { docs: unknown[]; exists: () => boolean; data: () => Record<string, unknown> }) => void
@@ -724,6 +731,35 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     expect(savedPayload.body.some((b) => b.type === 'heading2')).toBe(true);
     expect(savedPayload.body.some((b) => b.type === 'bullet_list')).toBe(true);
     expect(savedPayload.body.some((b) => b.type === 'link')).toBe(true);
+  });
+
+  it('QA regression: VaultWorkspace shared folders query constrains type == team to satisfy Firestore list rules', () => {
+    queryCallsMock.length = 0;
+
+    render(
+      <VaultWorkspace
+        currentUid="LfHzXz02xAeLgAA5BOb08RtpWK13"
+        currentDisplayName="Suntisuk"
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+
+    const folderQueries = queryCallsMock.filter((q) => q.col === 'vault_folders');
+    expect(folderQueries.length).toBeGreaterThanOrEqual(2);
+    const sharedQuery = folderQueries.find((q) =>
+      q.clauses.some((c) => c.field === 'sharedWithUids' && c.op === 'array-contains')
+    );
+    expect(sharedQuery).toBeTruthy();
+    expect(
+      sharedQuery?.clauses.some(
+        (c) => c.field === 'type' && c.op === '==' && c.value === 'team'
+      )
+    ).toBe(true);
   });
 });
 
