@@ -6,6 +6,8 @@
 - **Repo:** `/home/sun/projects/Change-Makers-by-google`
 - **เอกสารตั้งต้น:** `.aistudio/artifacts/brain/af41d65f-.../spec_requirement.md` (ตามที่ผู้ใช้กำหนด), `.aistudio/chat-log.md`, `security_spec.md`, SRS 4 ระบบใน `public/assets/aistudio/`
 
+> **อัปเดต 08/12/2026 (commit `32f148a`):** โค้ดใน repo ถูกแก้ไขหลายรายการหลังรายงานฉบับแรก (rules, server, App, dependency) โดยเฉพาะ P1-01..04, P1-06..07 และ P2 หลายข้อถูกแก้แล้ว — **ให้อ่าน §14 ประกอบ**: §7–§8 เป็น baseline เดิม ณ ตอนตรวจแรก ส่วน §14 คือสถานะล่าสุด ณ HEAD และ production ยังรันบิลด์เก่าอยู่ (ดู §14.1)
+
 ---
 
 ## 1. สรุปผู้บริหาร (Executive Summary)
@@ -436,3 +438,192 @@ Live checks ใช้ Playwright MCP: navigate 5 routes ที่ 360px, วั�
 3. เปิด DevTools → Console/Network แล้วดูว่ามี error ตอน save หรือรูป `data:image/...` ถูกโหลดหรือไม่.
 4. ถ้าต้องการให้ guest เห็น: เผยแพร่เป็น `public` แล้วเปิด URL ซ้ำ; หากยัง 404 ให้ตรวจว่า slug ใน URL ตรงกับ `slug` ในเอกสาร (`-_rxbau`).
 5. พิจารณาย้ายรูปไป Firebase Storage และเพิ่ม validation “มีรูปที่ยังไม่ถูกวางในข้อความ” ก่อนบันทึก (แก้ P3-14/P3-15).
+
+---
+
+## 14. Re-audit หลัง commit `32f148a` (08/12/2026)
+
+### 14.1 บริบท
+
+- Commit ล่าสุดที่ตรวจ: `32f148a chore: update dependencies and refine security logic` (แก้ rules/server/App/deps จำนวนมาก) และมี commit `d515184` ที่เก็บรายงาน QA ฉบับนี้
+- **Production ยังรันบิลด์เก่า:** HTML production ยังชี้ `assets/index-RD7oqZc5.js` ขณะที่ build ในเครื่อง HEAD คือ `assets/index-BgvHq8Wc.js` → การแก้ไขทั้งหมดใน §14 นี้ **ยังไม่ขึ้น production** จนกว่าจะ deploy ใหม่
+- ไฟล์ spec ใน `.aistudio/artifacts/brain/...` ถูกนำออกจาก repo ใน commit นี้แล้ว; เอกสารสเปกที่เหลือใน repo คือ SRS 4 ระบบ (`public/assets/aistudio/`) + `security_spec.md`
+
+### 14.2 Quality Gates ณ HEAD
+
+| Gate | ผล | หลักฐาน |
+| :-- | :-: | :-- |
+| `npm install` | ✅ | ไม่มี ERESOLVE แล้ว (`esbuild ^0.28`, `@testing-library/dom` ถูกเพิ่ม) |
+| `npm test` | ✅ | **5 ไฟล์ / 45 เคสผ่าน** (เพิ่ม `serverApi.test.ts` และ regression tests) |
+| `npm run lint` (`tsc --noEmit`) | ✅ | ไม่มี error |
+| `npx eslint firestore.rules` | ✅ | ไม่มี error |
+| `npm run build` | ✅ | มี code splitting: main 319 kB, firebase vendor 585 kB, แยก Vault/MICE/CMS/Boards เป็น chunk |
+
+### 14.3 สถานะรายการจากรายงานเดิม
+
+| ID เดิม | สถานะ ณ HEAD | หมายเหตุ |
+| :-- | :-- | :-- |
+| P1-01 invite enumeration / PII list | ✅ **แก้แล้ว** | `org_invites` list = lead/admin ของ org นั้น; `org_roles`/`users_public` list = platform admin |
+| P1-02 event `activeCount` tamper | ✅ **แก้แล้ว (มีข้อสังเกต)** | ผูกกับการสร้าง/ยกเลิก registration ผ่าน `getAfter`; แต่ยังมี branch ให้ org admin ตั้งค่าเองได้ (ดู N-03) |
+| P1-03 Vault reveal API ไม่ตรวจสิทธิ์ | ✅ **แก้แล้ว** | server ตรวจ membership, item, folder ACL, เขียน audit ฝั่ง server แบบ fail-closed, อ่าน ciphertext จาก Firestore เอง |
+| P1-04 master key hardcode | ✅ **แก้แล้ว** | production throw ถ้าไม่มี `VAULT_ENCRYPTION_KEY`; dev ใช้ ephemeral key |
+| P1-05 ลบโฟลเดอร์ Vault แล้วข้อมูลหาย | ⚠️ **บางส่วน** | UI ปิดปุ่มลบเมื่อยังมี item ที่โหลดได้ แต่ Rules ยังอนุญาตให้ลบโฟลเดอร์ที่มี item (ดู N-04) |
+| P1-06 `npm install` ล้ม | ✅ **แก้แล้ว** | |
+| P1-07 test/typecheck ล้ม | ✅ **แก้แล้ว** | |
+| P2-01 board 10-cap bypass | ✅ แก้แล้ว | create บังคับ `getAfter == get + 1` |
+| P2-02 invite expiry / entropy | ✅ แก้แล้ว | Rules ตรวจ `expiresAtMs`; UI ตั้งอายุ 1/7/30 วัน, เปิด-ปิด, ลบได้; code ใช้ UUID 16 hex |
+| P2-03 rate limit in-memory | ⚠️ บางส่วน | ยังเป็น Map ต่อ instance; board limit ยังบังคับฝั่ง client |
+| P2-04 security headers | ✅ แก้ในโค้ด | CSP/HSTS/nosniff/Referrer-Policy/ปิด x-powered-by (ยังไม่ deploy) |
+| P2-05 metadata/PII exposure | ⚠️ บางส่วน | health endpoint เหลือแค่ ok/backend/configured; org get ถูกจำกัด; `org_tags` ยังอ่านสาธารณะ |
+| P2-06 event counts | ⚠️ บางส่วน | seed เป็น `activeCount: 0` แล้ว, tamper ถูกปิด; ยังไม่มี reconcile และ admin ยังตั้ง count เองได้ |
+| P2-07 seed ล้มเงียบ | ⚠️ บางส่วน | seed event ใช้ count 0 และ log warning แล้ว แต่ยังมี `.catch` กลืน error หลายจุด |
+| P2-08 `/hub/projects` ไปผิดแท็บ | ✅ แก้แล้ว | รองรับ path segment ใน `parseLocation` |
+| P2-09 DEFAULT_ORG fallback ปลอม | ✅ แก้แล้ว | fallback เฉพาะ global role `admin`; active org เลือกจาก `primaryOrgId` |
+| P2-10 member แก้ event ที่ publish | ✅ แก้แล้ว | ปุ่มแก้ไขฝั่ง creator แสดงเฉพาะ `flowStage === 'draft'` |
+| P2-11 camera stale closure | ❌ **ยังเหลือ** | effect deps ยังเป็น `[cameraActive, targetManageEvent?.id]` |
+| P2-12 thread ไม่ครบ 50 ข้อความ | ✅ แก้แล้ว | เพิ่ม subscription เธรดแยก (`threadRepliesRemote`) |
+| P2-13 ProjectTask ขาดฟิลด์ | ⚠️ บางส่วน | เพิ่ม assignee 0..N, edit/delete, validation วันสิ้นสุด ≥ วันเริ่ม; ยังไม่มี capacityMode/meetingLink/location/pricingType |
+| P2-14 MICE gaps | ⚠️ บางส่วน | เพิ่ม PDPA consent แล้ว; ยังไม่มี walk-in, undo check-in, ค้น email/LINE, คอลัมน์ CSV เพิ่ม, QR PNG, รหัส CH-XXXXXX |
+| P2-15 Vault gaps | ❌ ยังเหลือ | ไม่มี TOTP, KeePass import/export, password generator, per-item permission |
+| P2-16 Team gaps | ⚠️ บางส่วน | เพิ่ม expiry/ปิด-เปิด/ลบ invite, ลบสมาชิก; ยังไม่มีจัดการ global role |
+| P2-17 PDPA | ✅ แก้แล้ว (MICE) | ถามความยินยอมก่อนลงทะเบียนครั้งแรก, บันทึก `pdpaAccepted/pdpaVersion/pdpaAcceptedAt` ลง `users_private` |
+| P2-18 spec conflicts | ➖ N/A | ไฟล์ spec รุ่นเก่าถูกนำออกแล้ว; ผู้ใช้เปลี่ยนนโยบาย Vault ให้รวม `editor` (ตรงข้าม OD-02 ของ SRS D) ตาม decision ล่าสุด |
+| P2-19 performance | ⚠️ บางส่วน | เพิ่ม compression, immutable asset cache, code splitting, query limits; รูป base64 ใน Firestore และ Vault items ยังไม่มี pagination |
+| P2-20 unknown API 200 HTML | ✅ แก้แล้ว | `app.use('/api', ...)` คืน 404 JSON |
+| P2-21 missing try/catch | ⚠️ บางส่วน | CmsPosts/Vault หลายจุดเพิ่มแล้ว; ยังมีจุดอื่น |
+| P2-22 test claims ไม่จริง | ➖ N/A | เอกสารที่อ้างถูกนำออกแล้ว; ปัจจุบันมี 45 เคสจริง |
+| P2-23 ไม่มี rules/API/E2E tests | ⚠️ บางส่วน | มี API contract tests (`serverApi.test.ts`) และ UI regression เพิ่ม; **ยังไม่มี Firestore Rules unit tests / E2E** |
+| P2-24 `npm start` ไม่ตั้ง NODE_ENV | ❌ ยังเหลือ | `start: node server.ts` เหมือนเดิม (เพิ่ม `engines` แล้ว) |
+| P2-25 artifact ค้าง | ⚠️ บางส่วน | ลบ `supabase/schema.sql`, `.env.example` สะอาดขึ้น; `metadata.json` ยังเป็นข้อมูล 3 แอป + KeePass |
+| P2-26 STARTER content ปลอมบน production | ❌ ยังเหลือ | ยังคืน `STARTER_POSTS`/`STARTER_EVENTS` เมื่อ query ว่าง |
+| P2-27 `members_portal` URL ตอน guest = 404 | ❌ ยังเหลือ | ยังไม่มีทางโหลดโพสต์นั้นก่อนตัดสิน 404 |
+
+### 14.4 Findings ใหม่จากการ re-audit Rules
+
+#### N-01 · P1 · `lead` สามารถสร้างสมาชิกบทบาท `admin` ได้ และ `admin` เปลี่ยนบทบาทเจ้าขององค์กรได้
+- **หลักฐาน 🕵:** `firestore.rules` L541-565: สาขาแรกของ create คือ `isOrgLeadOrAdmin(orgId)` โดย `isValidOrgMember` ยอมรับ `role in ['member','editor','lead','admin']` → lead สร้างเอกสารสมาชิกบทบาท admin ให้ใครก็ได้
+- `firestore.rules` L566-572: update ใช้เพียง `isOrgAdmin(orgId)` ไม่มี owner protection (ต่างจาก delete ที่เช็ก `ownerUid != uid`)
+- **ผลกระทบ:** ยกระดับสิทธิ์ (lead↦mint admin) และ admin คนอื่นอาจลดบทบาทเจ้าขององค์กรจนถูกล็อกเอาต์จากสิทธิ์ admin (ไม่ใช่แค่ PII)
+- **แก้ไข:** create: `incoming().role != 'admin'` เว้นแต่ `isOrgAdmin`; update: ห้ามเปลี่ยน role ของ `ownerUid` เว้นแต่ owner เอง/platform admin
+
+#### N-02 · P2 · ช่วงเวลาสำคัญบังคับใช้เฉพาะเมื่อมีฟิลด์ `*Ms` (ซึ่ง optional)
+- **หลักฐาน 🕵:** `isValidCivicEvent` ไม่ได้บังคับ `startAtMs/endAtMs/registrationOpenAtMs/registrationCloseAtMs`; rules การลงทะเบียน (L841-848), เช็กอิน (L891-905) และ self-cancel (L859-868) ตรวจเวลาก็ต่อเมื่อฟิลด์นั้นมีอยู่
+- **ผลกระทบ:** editor (หรือ client ที่ถูกแก้) สร้างอีเวนต์โดยไม่ใส่ `*Ms` → ลงทะเบียนนอกช่วงเวลา / เช็กอินนอกเวลา / ยกเลิกหลังเริ่มได้
+- **แก้ไข:** บังคับ `hasAll([...Ms])` ใน `isValidCivicEvent` หรือเลิกใช้เงื่อนไขแบบ optional
+
+#### N-03 · P2 · org admin ยังตั้ง `activeCount` ของอีเวนต์ได้เอง
+- **หลักฐาน 🕵:** `firestore.rules` L833-839 (branch `isOrgAdmin(existing().orgId)` + diff `activeCount, updatedAt` + 0..capacity)
+- **ผลกระทบ:** ยอดที่นั่งอาจไม่ตรงกับ registrations จริง (เช่น ตั้ง 0 ขณะมีผู้ลงทะเบียน → รับเกิน)
+- **แก้ไข:** จำกัดเฉพาะ server-side reconciliation ที่นับจาก registrations ไม่ใช่ admin ตั้งเลขดิบ
+
+#### N-04 · P2 · Rules อนุญาตให้ admin ลบโฟลเดอร์ Vault ที่ยังมี item/secret
+- **หลักฐาน 🕵:** `firestore.rules` L982 (`allow delete: if ... isOrgAdmin(existing().orgId)`) ไม่ตรวจ item; UI guard §P1-05 ตรวจเฉพาะ item ที่โหลดได้ และ admin โหลดได้เฉพาะโฟลเดอร์ที่ตนเป็นเจ้าของ/ถูกแชร์
+- **ผลกระทบ:** admin ลบโฟลเดอร์ personal ของผู้อื่นผ่าน SDK → รหัสผ่านทั้งหมดของผู้ใช้สูญหายถาวร
+- **แก้ไข:** ห้าม delete ที่ Rules หรือทำ cascade/soft-delete ผ่าน server
+
+#### N-05 · P3 · `replyCount` ของข้อความหลักถูกแก้ได้โดยสมาชิกทุกคนแบบไม่ผูกกับ reply จริง
+- **หลักฐาน 🕵:** `firestore.rules` L744-747 อนุญาต update ที่ diff มีเพียง `replyCount, lastReplyAt`
+
+#### N-06 · P3 · `authorRole` ในข้อความบอร์ดเป็นค่าที่ client ส่งมา (ปลอม role ได้)
+- **หลักฐาน 🕵:** `isValidBoardMessage` ตรวจแค่ว่า `authorRole in [...]`; ไม่เทียบกับ `orgRole(incoming().orgId)`
+
+### 14.5 Assessment ตามเช็กลิสต์ rules auditor
+
+```json
+{
+  "score": 2,
+  "summary": "Rules ถูกยกระดับมาก (default-deny, org isolation, quota coupling, invite expiry, vault ACL) แต่ยังมีช่อง role escalation ของ lead→admin, owner lockout, admin แก้ activeCount ได้ และ time-window bypass เมื่อไม่มีฟิลด์ *Ms",
+  "findings": [
+    {
+      "check": "Authority Source / Update Bypass",
+      "severity": "critical",
+      "issue": "lead สร้างสมาชิก role admin ได้ (N-01) และ admin อัปเดต role ของ owner ได้โดยไม่มี owner protection",
+      "recommendation": "ห้าม create admin ยกเว้น isOrgAdmin/isPlatformAdmin และล็อก role ของ ownerUid"
+    },
+    {
+      "check": "Business Logic vs Rules",
+      "severity": "major",
+      "issue": "ช่วงเวลาเปิดรับ/เช็กอิน/ยกเลิกถูกบังคับเฉพาะเมื่อมีฟิลด์ *Ms ซึ่ง optional (N-02)",
+      "recommendation": "บังคับฟิลด์ *Ms ทั้งหมดใน isValidCivicEvent"
+    },
+    {
+      "check": "Business Logic vs Rules",
+      "severity": "major",
+      "issue": "admin ตั้ง activeCount อีเวนต์เองได้ ทำให้ยอดที่นั่งไม่ตรง (N-03) และ admin ลบโฟลเดอร์ Vault ที่มี secret ได้ (N-04)",
+      "recommendation": "ย้ายการ reconcile ไป server และห้ามลบโฟลเดอร์ที่มี item"
+    },
+    {
+      "check": "Type Safety / Storage Abuse",
+      "severity": "minor",
+      "issue": "ยังไม่ validate element ของ staffUids/assigneeIds/tags/links/sharedWithUids และความยาวเนื้อหา post block",
+      "recommendation": "เพิ่ม validation ระดับ element และเพดาน byte รวม"
+    }
+  ]
+}
+```
+
+### 14.6 Firebase Console checklist (ต้องมีสิทธิ์ใน Console จึงตรวจจากที่นี่ไม่ได้)
+
+1. **Deploy `firestore.rules` ชุดใหม่** หลัง commit (rules ใน repo ใหม่กว่าที่ deploy อยู่แน่นอน ถ้ายังไม่ได้ deploy)
+2. **Deploy web app ใหม่** — production ยังเป็นบิลด์ `index-RD7oqZc5.js`
+3. ตั้ง `NODE_ENV=production` และ `VAULT_ENCRYPTION_KEY` ใน Cloud Run
+4. ตรวจ **Indexes**: collection group `members` บน `uid`, collection group `tasks` บน `orgId`, และ composite index ของ `vault_items` (`orgId` + `folderId in`) / `posts` (`orgId` + `flowStage` + `authorUid`) หาก Console แจ้ง FAILED_PRECONDITION
+5. ตรวจ Auth providers: Google, Email/Password, และ OIDC provider `oidc.line`; Authorized domains ต้องมี `change-makers.ai.studio`
+6. ตรวจว่า error callback ของ `onSnapshot` ใน `App.tsx` ไม่กลืน error เงียบ ๆ (currently `() => undefined`) เพื่อให้เห็นปัญหา index/rules ทันที
+
+### 14.7 กรณีรูปภาพ: สรุปหลังตรวจ code + Firebase รอบล่าสุด
+
+- โค้ด image pipeline ใน `CmsPostsView`/`postContentParser`/`PostBodyRenderer` **ไม่เปลี่ยน** ใน commit ใหม่: ยังทำงานถูกเมื่อมี marker `[[รูปที่ N]]` และยังทิ้งรูปเงียบ ๆ ถ้า marker หาย
+- Firebase (public REST): `posts` public = 0, `events` public = 0 → URL ที่ผู้ใช้ส่งมา (`...-_rxbau`) ยัง 404 สำหรับ guest; หน้านั้นไม่ใช่ `public`
+- หน้าแรกที่ดูเหมือนมีเนื้อหาเป็น `STARTER_*` fallback (P2-26) ไม่ใช่ข้อมูลจริง
+- ดังนั้นสาเหตุที่รูปไม่แสดงบน URL สาธารณะคือ **โพสต์ยังไม่ถูกเผยแพร่/ไม่ใช่ public** (หรือยังไม่ deploy บิลด์) ไม่ใช่ตัว renderer รูป
+
+### 14.8 การตรวจสอบ Node 22.14.0+ (ตามคำขอ)
+
+`package.json` ประกาศ `"engines": { "node": ">=22.14.0" }` และ `@types/node ^22.14.0` อยู่แล้ว ผมจึงดาวน์โหลด **Node v22.14.0 จริง** มาทดสอบ:
+
+| การทดสอบบน Node v22.14.0 | ผลก่อนแก้ | ผลหลังแก้ |
+| :-- | :-: | :-: |
+| `node server.ts` | ❌ `ERR_UNKNOWN_FILE_EXTENSION: Unknown file extension ".ts"` (type stripping ยังไม่เปิดโดยค่าเริ่มต้นก่อน 22.18) | ✅ หลังเปลี่ยน `start` เป็น `node --experimental-strip-types server.ts` |
+| `npm start` (NODE_ENV=production) | ❌ | ✅ เริ่มเซิร์ฟเวอร์สำเร็จ (ทดสอบทั้ง 22.14.0 และ 22.23.2) |
+| `npm run build` | ✅ | ✅ |
+| `npm test` | ⚠️ 3 ไฟล์ / 13 เคสผ่าน, 2 suites error | ⚠️ เหมือนเดิม — `jsdom@31` ต้องการ `^22.22.2 \|\| ^24.15.0 \|\| >=26` และมีปัญหา `undici` |
+
+**ข้อสรุป:** runtime (server + build) รองรับ 22.14.0+ ได้หลังแก้ start script; แต่ **ชุดเทสต์ต้องใช้ Node ≥ 22.22.2** (หรือ downgrade `jsdom`) หากต้องการให้ทุกอย่างทำงานบน 22.14.0 ตรง ๆ
+
+### 14.9 Firebase Storage bucket ที่ตั้งค่าไว้
+
+- **Bucket:** `gs://able-text-b4cnq.firebasestorage.app` ตรงกับ `storageBucket` ใน `firebase-applet-config.json` ✅
+- **Rules ที่ตั้งไว้:**
+  ```
+  rules_version = '2';
+  service firebase.storage {
+    match /b/{bucket}/o {
+      match /{allPaths=**} { allow read, write: if false; }
+    }
+  }
+  ```
+  เป็น **deny-all** ซึ่งถูกต้องและปลอดภัยในฐานะค่าเริ่มต้น และไม่กระทบแอปปัจจุบันเพราะ **โค้ดยังไม่มีการใช้ Firebase Storage เลย** (`grep` ไม่พบ import `firebase/storage` หรือ `uploadBytes`) รูปทั้งหมดยังถูกเก็บเป็น base64 ใน Firestore
+- **ข้อควรทราบ:**
+  1. ถ้าเก็บ deny-all ไว้ การอัปโหลดจากเบราว์เซอร์จะทำไม่ได้ทั้งหมด ต้องเปลี่ยน Rules ก่อน
+  2. Storage Rules **อ่าน Firestore ไม่ได้** จึงตรวจ role ระดับองค์กร (`member/editor/lead/admin`) ใน Rules โดยตรงไม่ได้ ต้องเลือกสถาปัตยกรรม:
+     - **A. Server-mediated upload (แนะนำ):** อัปโหลดผ่าน Express ที่ตรวจ Firebase ID token + สมาชิกภาพองค์กร (มีโค้ดตรวจแบบเดียวกับ Vault อยู่แล้ว) แล้วเขียนไฟล์ด้วย Admin SDK; Storage Rules คง deny write แต่เปิด `read` เฉพาะ path สื่อสาธารณะ เช่น `match /media/{allPaths=**} { allow read: if true; allow write: if false; }`
+     - **B. Client upload ต่อผู้ใช้:** `match /users/{uid}/uploads/{file} { allow read: if true; allow write: if request.auth.uid == uid && request.resource.size < 5*1024*1024 && request.resource.contentType.matches('image/(jpeg|png|webp)'); }` ง่ายกว่าแต่ผูกกับ uid ไม่ใช่องค์กร และต้องระวัง quota abuse
+  3. ~~ยังไม่มี `storage.rules` หรือ `firebase.json` ใน repo~~ → **เพิ่มแล้ว** (ดู §14.10) พร้อม Rules แบบ read-only สำหรับ `/media/**`
+
+### 14.10 Implemented: Server-mediated image upload (แบบ A)
+
+**สถาปัตยกรรม:** เบราว์เซอร์บีบอัด/ตรวจรูป (16:9 cover หรือ ≤800px inline, ตัด EXIF) → ส่ง data URL ไป `POST /api/media/upload` → Express ตรวจ ID token, orgId, ชนิดรูปจาก magic bytes, ขนาด, rate limit และสมาชิกภาพองค์กร → อัปโหลดด้วย Admin SDK ไป `media/{orgId}/{yyyy}/{uuid}.{ext}` → คืน public download URL
+
+| ไฟล์ | การเปลี่ยนแปลง |
+| :-- | :-- |
+| `serverMedia.ts` (ใหม่) | `parseImageDataUrl` (JPEG/PNG/WebP + magic bytes + เพดาน 1.5 MB), `buildMediaObjectPath`, `buildMediaPublicUrl`, `uploadMediaObject` (bucket-agnostic สำหรับเทสต์) |
+| `server.ts` | เปลี่ยน `checkVaultEligibility` → `checkOrgStaffEligibility`, เพิ่ม rate limiter 20/นาที, endpoint `/api/media/upload`, dependency injection สำหรับเทสต์ (`isOrgStaffOverride`, `mediaUploadOverride`), storage bucket จาก config |
+| `src/lib/mediaClient.ts` (ใหม่) | `uploadMediaImage()` เรียก endpoint ข้างต้นและคืน URL |
+| `src/components/CmsPostsView.tsx` | รูปหน้าปกและรูปแทรกอัปโหลดผ่าน Storage URL แทนการฝัง base64 ลง Firestore |
+| `storage.rules` + `firebase.json` (ใหม่) | `media/**`: read public, write false; ที่เหลือ deny-all |
+| `serverMedia.test.ts` + `serverApi.test.ts` | เทสต์ parsing/magic bytes/path/URL/upload + endpoint 401/400/403/200 |
+
+**ผลการทดสอบ:** `npm test` ผ่าน **6 ไฟล์ / 54 เคส**, `tsc --noEmit` ผ่าน, `npm run build` ผ่าน, `npm start` ผ่านทั้ง Node 22.14.0 และ 22.23.2
+
+**สิ่งที่ต้องทำต่อใน Console:** deploy `storage.rules` (`firebase deploy --only storage`) และ deploy แอปเวอร์ชันใหม่; ตรวจว่า Cloud Run service account มีสิทธิ์เขียน Firebase Storage

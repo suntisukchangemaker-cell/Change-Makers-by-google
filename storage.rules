@@ -1,0 +1,21 @@
+rules_version = '2';
+
+// Change makers media bucket (gs://able-text-b4cnq.firebasestorage.app)
+//
+// Clients can only READ media. Every write goes through the Express server
+// (POST /api/media/upload) which verifies the Firebase ID token and org
+// membership before storing the file with the Admin SDK. Admin SDK writes
+// bypass Security Rules, so `write: if false` is intentional.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /media/{allPaths=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Default deny for everything else.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

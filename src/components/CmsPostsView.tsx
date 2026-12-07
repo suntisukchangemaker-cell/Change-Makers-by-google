@@ -50,8 +50,8 @@ import {
   isSafeHttpUrl,
   sanitizePlainText,
   sanitizePostBlocks,
-  validateAndProcessImageFile,
 } from '../lib/sanitize';
+import { uploadMediaImage } from '../lib/mediaClient';
 import { buildPostShareUrl, shareOrCopyLink } from '../lib/shareUtils';
 import {
   type InlineImageAttachment,
@@ -398,8 +398,8 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     if (!file) return;
     setFieldErrors((prev) => ({ ...prev, coverImage: '' }));
     try {
-      const dataUrl = await validateAndProcessImageFile(file, 'cover');
-      setCoverImage(dataUrl);
+      const url = await uploadMediaImage({ orgId: activeOrg.id, file, mode: 'cover' });
+      setCoverImage(url);
       setDirty(true);
     } catch (err) {
       setFieldErrors((prev) => ({
@@ -559,12 +559,12 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     }
     setFieldErrors((prev) => ({ ...prev, body: '' }));
     try {
-      const dataUrl = await validateAndProcessImageFile(file, 'inline');
+      const url = await uploadMediaImage({ orgId: activeOrg.id, file, mode: 'inline' });
       const nextSlot = inlineImages.reduce((max, img) => Math.max(max, img.slot), 0) + 1;
       const newImage: InlineImageAttachment = {
         slot: nextSlot,
         id: `img_${Date.now()}_${nextSlot}`,
-        imageUrl: dataUrl,
+        imageUrl: url,
         altText: '',
         isDecorative: false,
       };

@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getStorage } from 'firebase-admin/storage';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -12,6 +13,13 @@ import {
   encryptVaultField,
   SlidingWindowRateLimiter,
 } from './serverCrypto.ts';
+import {
+  buildMediaObjectPath,
+  buildMediaPublicUrl,
+  parseImageDataUrl,
+  uploadMediaObject,
+  type ParsedImage,
+} from './serverMedia.ts';
 
 dotenv.config();
 
@@ -22,6 +30,7 @@ const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json'
 const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8')) as {
   projectId: string;
   firestoreDatabaseId?: string;
+  storageBucket?: string;
 };
 
 // Verify Firebase ID tokens using projectId only (requires no IAM role)
@@ -39,9 +48,10 @@ const ADMIN_EMAIL = 'suntisuk.changemaker@gmail.com';
 const REAUTH_MAX_AGE_SECONDS = 300; // 5 minutes per FR-VAULT-06
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
-// Rate limiters per SRS: Vault reveal = 10/min, Board message = 20/min
+// Rate limiters per SRS: Vault reveal = 10/min, Board message = 20/min, Media upload = 20/min
 const vaultRevealLimiter = new SlidingWindowRateLimiter(10, 60_000);
 const boardMessageLimiter = new SlidingWindowRateLimiter(20, 60_000);
+const mediaUploadLimiter = new SlidingWindowRateLimiter(20, 60_000);
 
 interface VerifiedUser {
   uid: string;
@@ -195,7 +205,7 @@ async function firestoreRestCreateDoc(
   return res.ok;
 }
 
-async function checkVaultEligibility(
+async function checkOrgStaffEligibility(
   user: VerifiedUser,
   orgId: string
 ): Promise<{ eligible: boolean; isPlatformAdmin: boolean }> {
@@ -285,9 +295,33 @@ function setNoStoreHeaders(res: express.Response): void {
   res.setHeader('Pragma', 'no-cache');
 }
 
+export interface MediaUploadResult {
+  path: string;
+  url: string;
+}
+
 export interface CreateAppOptions {
   skipFrontend?: boolean;
   verifyUserOverride?: (req: express.Request) => Promise<VerifiedUser | null>;
+  isOrgStaffOverride?: (uid: string, orgId: string) => Promise<boolean>;
+  mediaUploadOverride?: (params: {
+    orgId: string;
+    parsed: ParsedImage;
+  }) => Promise<MediaUploadResult>;
+}
+
+async function uploadMediaToBucket(
+  orgId: string,
+  parsed: ParsedImage
+): Promise<MediaUploadResult> {
+  const bucketName = firebaseConfig.storageBucket;
+  if (!bucketName) {
+    throw new Error('Firebase Storage bucket is not configured');
+  }
+  const objectPath = buildMediaObjectPath(orgId, parsed.ext);
+  const bucket = getStorage(adminApp).bucket(bucketName);
+  await uploadMediaObject(bucket, objectPath, parsed);
+  return { path: objectPath, url: buildMediaPublicUrl(bucketName, objectPath) };
 }
 
 export async function createExpressApp(options: CreateAppOptions = {}): Promise<express.Express> {
@@ -322,6 +356,68 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
   app.use(express.json({ limit: '2mb' }));
 
   const authenticate = options.verifyUserOverride || verifyBearerUser;
+
+  // Media: server-mediated image upload. The browser never writes to Storage;
+  // Storage Rules stay read-only for clients (see storage.rules).
+  app.post('/api/media/upload', async (req, res) => {
+    const user = await authenticate(req);
+    if (!user) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const { orgId, dataUrl } = (req.body || {}) as { orgId?: string; dataUrl?: string };
+    if (!isValidId(orgId)) {
+      res.status(400).json({ error: 'Valid orgId is required' });
+      return;
+    }
+
+    let parsed: ParsedImage;
+    try {
+      parsed = parseImageDataUrl(dataUrl);
+    } catch (err) {
+      res.status(400).json({
+        error: 'INVALID_IMAGE',
+        message: err instanceof Error ? err.message : 'รูปภาพไม่ถูกต้อง',
+      });
+      return;
+    }
+
+    const limitResult = mediaUploadLimiter.consume(user.uid);
+    res.setHeader('X-RateLimit-Remaining', String(limitResult.remaining));
+    if (!limitResult.allowed) {
+      res.setHeader('Retry-After', String(limitResult.retryAfterSec));
+      res.status(429).json({
+        error: 'RATE_LIMITED',
+        retryAfterSec: limitResult.retryAfterSec,
+        message: `อัปโหลดรูปเกิน 20 ครั้งต่อนาที กรุณารอ ${limitResult.retryAfterSec} วินาที`,
+      });
+      return;
+    }
+
+    const isStaff = options.isOrgStaffOverride
+      ? await options.isOrgStaffOverride(user.uid, orgId)
+      : (await checkOrgStaffEligibility(user, orgId)).eligible;
+    if (!isStaff) {
+      res.status(403).json({
+        error: 'FORBIDDEN',
+        message: 'ไม่มีสิทธิ์อัปโหลดสื่อขององค์กรนี้',
+      });
+      return;
+    }
+
+    try {
+      const uploaded = options.mediaUploadOverride
+        ? await options.mediaUploadOverride({ orgId, parsed })
+        : await uploadMediaToBucket(orgId, parsed);
+      res.json({ ok: true, path: uploaded.path, url: uploaded.url });
+    } catch {
+      res.status(503).json({
+        error: 'UPLOAD_FAILED',
+        message: 'ไม่สามารถอัปโหลดรูปได้ กรุณาลองใหม่หรือติดต่อผู้ดูแลระบบ',
+      });
+    }
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -360,7 +456,7 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
       return;
     }
 
-    const eligibility = await checkVaultEligibility(user, orgId);
+    const eligibility = await checkOrgStaffEligibility(user, orgId);
     if (!eligibility.eligible) {
       res.status(403).json({
         error: 'FORBIDDEN',
@@ -443,7 +539,7 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
     }
 
     // 1) Server-side Org Vault Eligibility check (rejects web_member and non-members)
-    const eligibility = await checkVaultEligibility(user, orgId);
+    const eligibility = await checkOrgStaffEligibility(user, orgId);
     if (!eligibility.eligible) {
       await writeServerVaultAuditLog({
         user,

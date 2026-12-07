@@ -6,10 +6,28 @@ import { createExpressApp } from './server';
 let server: http.Server;
 let baseUrl = '';
 
+const mediaUploads: Array<{ orgId: string; contentType: string; bytes: number }> = [];
+
+const TINY_JPEG_DATA_URL = `data:image/jpeg;base64,${Buffer.from([
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46,
+]).toString('base64')}`;
+
 beforeAll(async () => {
   process.env.VAULT_ENCRYPTION_KEY = 'unit-test-vault-master-key-change-makers';
   const app = await createExpressApp({
     skipFrontend: true,
+    isOrgStaffOverride: async (_uid, orgId) => orgId === 'org_allowed',
+    mediaUploadOverride: async ({ orgId, parsed }) => {
+      mediaUploads.push({
+        orgId,
+        contentType: parsed.contentType,
+        bytes: parsed.buffer.length,
+      });
+      return {
+        path: `media/${orgId}/2026/test.jpg`,
+        url: `https://example.test/media/${orgId}/test.jpg`,
+      };
+    },
     verifyUserOverride: async (req) => {
       const token = req.headers.authorization?.replace(/^Bearer\s+/i, '').trim();
       if (!token) return null;
@@ -119,5 +137,54 @@ describe('Express Server Security & API Contracts (P2-03, P2-04, P2-05, P2-20, P
       headers: { Authorization: 'Bearer fresh-board-user-2' },
     });
     expect(otherRes.status).toBe(200);
+  });
+
+  it('media upload: rejects unauthenticated, invalid org, invalid image, and non-staff callers', async () => {
+    const post = (body: unknown, token?: string) =>
+      fetch(`${baseUrl}/api/media/upload`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    expect((await post({ orgId: 'org_allowed', dataUrl: TINY_JPEG_DATA_URL })).status).toBe(401);
+
+    expect(
+      (await post({ orgId: '../bad', dataUrl: TINY_JPEG_DATA_URL }, 'fresh-media-user')).status
+    ).toBe(400);
+
+    expect(
+      (await post({ orgId: 'org_allowed', dataUrl: 'data:text/html;base64,PHNjcmlwdD4=' }, 'fresh-media-user'))
+        .status
+    ).toBe(400);
+
+    expect(
+      (await post({ orgId: 'org_not_mine', dataUrl: TINY_JPEG_DATA_URL }, 'fresh-media-user')).status
+    ).toBe(403);
+  });
+
+  it('media upload: stores a validated image through the server and returns its public URL', async () => {
+    mediaUploads.length = 0;
+    const res = await fetch(`${baseUrl}/api/media/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer fresh-media-uploader',
+      },
+      body: JSON.stringify({ orgId: 'org_allowed', dataUrl: TINY_JPEG_DATA_URL }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok?: boolean; url?: string; path?: string };
+    expect(body.ok).toBe(true);
+    expect(body.url).toBe('https://example.test/media/org_allowed/test.jpg');
+    expect(body.path).toBe('media/org_allowed/2026/test.jpg');
+    expect(mediaUploads).toHaveLength(1);
+    expect(mediaUploads[0].orgId).toBe('org_allowed');
+    expect(mediaUploads[0].contentType).toBe('image/jpeg');
+    expect(mediaUploads[0].bytes).toBeGreaterThan(0);
   });
 });
