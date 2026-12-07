@@ -60,7 +60,9 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
   const [teamMsg, setTeamMsg] = useState<string | null>(null);
 
   const orgProjects = projects.filter((p) => p.orgId === activeOrg.id);
-  const activeProjectId = selectedProjectId || orgProjects[0]?.id || '';
+  const activeProject =
+    orgProjects.find((p) => p.id === selectedProjectId) || orgProjects[0] || null;
+  const activeProjectId = activeProject?.id || '';
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,6 +336,24 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
             ))}
           </div>
 
+          {activeProject && (
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {sanitizePlainText(activeProject.title)}
+                </p>
+                <span className="text-xs text-slate-500">
+                  หมวด: {sanitizePlainText(activeProject.category)}
+                </span>
+              </div>
+              {activeProject.description && (
+                <p className="mt-1.5 whitespace-pre-line break-words text-xs text-slate-600 dark:text-slate-300">
+                  {sanitizePlainText(activeProject.description)}
+                </p>
+              )}
+            </div>
+          )}
+
           <form
             onSubmit={(e) => void handleCreateTask(e)}
             className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-900"
@@ -385,19 +405,24 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
             {visibleTasks.map((task) => (
               <div
                 key={task.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900"
+                className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900"
               >
-                <div className="flex items-start gap-2.5">
-                  <CheckSquare className="mt-0.5 h-4 w-4 text-blue-600" />
-                  <div>
+                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <CheckSquare className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
+                  <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {task.title}
+                      {sanitizePlainText(task.title)}
                     </p>
                     <p className="text-xs text-slate-500">
                       ความสำคัญ: {task.priority}
                       {task.startDate ? ` · เริ่ม ${formatDateDDMMYYYY(task.startDate)}` : ''}
                       {task.endDate ? ` · ถึง ${formatDateDDMMYYYY(task.endDate)}` : ''}
                     </p>
+                    {task.description && (
+                      <div className="mt-2 whitespace-pre-line break-words rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300">
+                        {sanitizePlainText(task.description)}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <select
@@ -405,7 +430,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                   onChange={(e) =>
                     void handleToggleTaskStatus(task, e.target.value as ProjectTask['status'])
                   }
-                  className="min-h-[40px] rounded-lg border border-slate-300 px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
+                  className="min-h-[40px] shrink-0 rounded-lg border border-slate-300 px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
                 >
                   <option value="todo">รอดำเนินการ</option>
                   <option value="in_progress">กำลังดำเนินการ</option>

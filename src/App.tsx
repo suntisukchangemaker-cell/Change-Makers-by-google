@@ -1611,12 +1611,14 @@ export default function App() {
                         orgPosts={orgPosts}
                         orgEvents={orgEvents}
                         orgTasks={orgTasks}
+                        orgProjects={orgProjects}
                         onNavigateLinkedPost={(slug) =>
                           navigateToPath(`/news/${encodeURIComponent(slug)}`)
                         }
                         onNavigateLinkedEvent={(eventId) =>
                           navigateToPath(`/events/${encodeURIComponent(eventId)}`)
                         }
+                        onNavigateToProjects={() => navigateToPath('/hub/projects')}
                       />
                     )}
 

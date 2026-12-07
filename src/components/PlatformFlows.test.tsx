@@ -27,6 +27,8 @@ const {
   snapshotDocsState: {
     vault_folders: [] as Array<{ data: () => Record<string, unknown> }>,
     vault_items: [] as Array<{ data: () => Record<string, unknown> }>,
+    boards: [] as Array<{ data: () => Record<string, unknown> }>,
+    board_messages: [] as Array<{ data: () => Record<string, unknown> }>,
   },
 }));
 
@@ -46,8 +48,8 @@ vi.mock('../lib/firebase', () => ({
 }));
 
 vi.mock('firebase/firestore', () => ({
-  collection: (_db: unknown, name: string) => ({ __collection: name }),
-  doc: (_db: unknown, col: string, id: string) => ({ __doc: `${col}/${id}` }),
+  collection: (_db: unknown, ...segments: string[]) => ({ __collection: segments.join('/') }),
+  doc: (_db: unknown, ...segments: string[]) => ({ __doc: segments.join('/') }),
   query: (
     target: { __collection?: string },
     ...clauses: Array<{ field: string; op: string; value: unknown }>
@@ -56,18 +58,31 @@ vi.mock('firebase/firestore', () => ({
     return target;
   },
   where: (field: string, op: string, value: unknown) => ({ field, op, value }),
+  orderBy: (field: string, dir?: string) => ({ field, op: 'orderBy', value: dir || 'asc' }),
+  limit: (n: number) => ({ field: 'limit', op: 'limit', value: n }),
   onSnapshot: (
     q: { __collection?: string },
-    onNext?: (snap: { docs: unknown[]; exists: () => boolean; data: () => Record<string, unknown> }) => void
+    onNext?: (snap: { docs: unknown[]; exists: () => boolean; data: () => Record<string, unknown>; forEach: (cb: (d: unknown) => void) => void }) => void
   ) => {
-    const col = q?.__collection;
+    const col = q?.__collection || '';
     const docs =
       col === 'vault_folders'
         ? snapshotDocsState.vault_folders
         : col === 'vault_items'
         ? snapshotDocsState.vault_items
+        : col === 'boards'
+        ? snapshotDocsState.boards
+        : col.startsWith('boards/') && col.endsWith('/messages')
+        ? snapshotDocsState.board_messages
         : [];
-    if (onNext) onNext({ docs, exists: () => false, data: () => ({}) });
+    if (onNext) {
+      onNext({
+        docs,
+        exists: () => false,
+        data: () => ({}),
+        forEach: (cb) => docs.forEach(cb),
+      });
+    }
     return () => {};
   },
   getDoc: (...args: unknown[]) => getDocMock(...args),
@@ -90,6 +105,8 @@ import { NewsWeb } from './NewsWeb';
 import { VaultWorkspace } from './VaultWorkspace';
 import { MiceWorkspace } from './MiceWorkspace';
 import { CmsPostsView } from './CmsPostsView';
+import { CmsBoardsView } from './CmsBoardsView';
+import { HubProjectsView } from './HubProjectsView';
 
 afterEach(() => {
   cleanup();
@@ -859,6 +876,168 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     snapshotDocsState.vault_folders = [];
     snapshotDocsState.vault_items = [];
     vi.unstubAllGlobals();
+  });
+
+  it('CmsBoardsView exports a chat message (+ thread replies) into an existing or new Project matching Firestore schemas, and HubProjectsView renders task details', async () => {
+    setDocMock.mockClear();
+    snapshotDocsState.boards = [
+      {
+        data: () => ({
+          id: 'b_general',
+          orgId: 'org_alpha',
+          name: '#ทั่วไป',
+          normalizedName: 'ทั่วไป',
+          isDefault: true,
+          status: 'active',
+          createdByUid: 'usr_admin',
+          createdAt: '2026-12-01T00:00:00Z',
+        }),
+      },
+    ];
+    snapshotDocsState.board_messages = [
+      {
+        data: () => ({
+          id: 'm_root_1',
+          orgId: 'org_alpha',
+          boardId: 'b_general',
+          parentId: null,
+          authorUid: 'usr_02',
+          authorName: 'Lead Alpha',
+          authorRole: 'lead',
+          body: 'ประสานงานทีมลงพื้นที่วันเสาร์นี้\nจัดเตรียมอุปกรณ์ชุดปฐมพยาบาล',
+          replyCount: 1,
+          createdAt: '2026-12-06T03:00:00.000Z',
+        }),
+      },
+      {
+        data: () => ({
+          id: 'm_rep_1',
+          orgId: 'org_alpha',
+          boardId: 'b_general',
+          parentId: 'm_root_1',
+          authorUid: 'usr_admin',
+          authorName: 'Admin Suntisuk',
+          authorRole: 'admin',
+          body: 'จัดเตรียมรถตู้ 2 คันเรียบร้อย',
+          replyCount: 0,
+          createdAt: '2026-12-06T03:10:00.000Z',
+        }),
+      },
+    ];
+
+    const onNavigateToProjects = vi.fn();
+
+    render(
+      <CmsBoardsView
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        orgPosts={[]}
+        orgEvents={[]}
+        orgTasks={[]}
+        orgProjects={[
+          {
+            id: 'proj_existing',
+            orgId: 'org_alpha',
+            title: 'โครงการอาสาชุมชน',
+            category: 'อาสา',
+            status: 'active',
+            ownerId: 'usr_admin',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T00:00:00Z',
+          },
+        ]}
+        onNavigateLinkedPost={() => {}}
+        onNavigateLinkedEvent={() => {}}
+        onNavigateToProjects={onNavigateToProjects}
+      />
+    );
+
+    // Export to newly created project
+    fireEvent.click(screen.getByRole('button', { name: /ส่งเข้า Project/ }));
+    fireEvent.click(screen.getByRole('button', { name: /\+ สร้างโครงการใหม่/ }));
+    fireEvent.change(screen.getByPlaceholderText(/เช่น แผนงานอาสาเดือนธันวาคม/), {
+      target: { value: 'โครงการลงพื้นที่ธันวาคม' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /บันทึกเข้า Project/ }));
+
+    expect(await screen.findByText(/ส่งข้อความเข้าโครงการ "โครงการลงพื้นที่ธันวาคม"/)).toBeTruthy();
+
+    const projectSetCall = setDocMock.mock.calls.find((c) => {
+      const ref = c[0] as { __doc?: string };
+      return ref?.__doc?.startsWith('projects/') && !ref.__doc.includes('/tasks/');
+    });
+    const taskSetCall = setDocMock.mock.calls.find((c) => {
+      const ref = c[0] as { __doc?: string };
+      return ref?.__doc?.includes('/tasks/');
+    });
+
+    expect(projectSetCall?.[1]).toMatchObject({
+      orgId: 'org_alpha',
+      title: 'โครงการลงพื้นที่ธันวาคม',
+      status: 'active',
+      ownerId: 'usr_admin',
+    });
+    expect(taskSetCall?.[1]).toMatchObject({
+      orgId: 'org_alpha',
+      title: 'ประสานงานทีมลงพื้นที่วันเสาร์นี้',
+      status: 'todo',
+      createdBy: 'usr_admin',
+    });
+    expect(String((taskSetCall?.[1] as { description?: string })?.description)).toContain(
+      'จัดเตรียมรถตู้ 2 คันเรียบร้อย'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /เปิดดูในหน้าโครงการ/ }));
+    expect(onNavigateToProjects).toHaveBeenCalledTimes(1);
+
+    // Verify HubProjectsView displays exported task description clearly
+    cleanup();
+    render(
+      <HubProjectsView
+        section="projects"
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        projects={[
+          {
+            id: 'proj_new_1',
+            orgId: 'org_alpha',
+            title: 'โครงการลงพื้นที่ธันวาคม',
+            description: 'แผนงานจากห้องสนทนา',
+            category: 'ทั่วไป',
+            status: 'active',
+            ownerId: 'usr_admin',
+            createdAt: '2026-12-06T03:20:00Z',
+            updatedAt: '2026-12-06T03:20:00Z',
+          },
+        ]}
+        tasks={[
+          {
+            id: 'task_from_chat',
+            projectId: 'proj_new_1',
+            orgId: 'org_alpha',
+            title: 'ประสานงานทีมลงพื้นที่วันเสาร์นี้',
+            description: 'ส่งมาจากกระดาน: #ทั่วไป\nจัดเตรียมรถตู้ 2 คันเรียบร้อย',
+            status: 'todo',
+            priority: 'medium',
+            createdBy: 'usr_admin',
+            createdAt: '2026-12-06T03:20:00Z',
+            updatedAt: '2026-12-06T03:20:00Z',
+          },
+        ]}
+        orgMembers={sampleMembers}
+        orgInvites={[]}
+      />
+    );
+
+    expect(screen.getByText('แผนงานจากห้องสนทนา')).toBeTruthy();
+    expect(screen.getByText(/ส่งมาจากกระดาน: #ทั่วไป/)).toBeTruthy();
+
+    snapshotDocsState.boards = [];
+    snapshotDocsState.board_messages = [];
   });
 });
 

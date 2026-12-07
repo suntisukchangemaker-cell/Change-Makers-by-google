@@ -3,9 +3,13 @@ import {
   Archive,
   ArrowLeft,
   Calendar,
+  Check,
   CheckSquare,
+  Copy,
+  Download,
   Edit3,
   FileText,
+  FolderInput,
   Hash,
   Link2,
   MessageSquare,
@@ -37,6 +41,7 @@ import type {
   OrgRoleType,
   Organization,
   Post,
+  Project,
   ProjectTask,
 } from '../types';
 import { db, getFirebaseIdToken, stripUndefined } from '../lib/firebase';
@@ -52,6 +57,12 @@ import {
   validateBoardMessageBody,
   validateThreadTarget,
 } from '../lib/boardUtils';
+import {
+  MAX_TASK_DESC_LEN,
+  formatBoardTranscriptExport,
+  formatChatMessageForProjectTask,
+  validateChatExportTarget,
+} from '../lib/chatExportUtils';
 import { sanitizePlainText } from '../lib/sanitize';
 
 interface CmsBoardsViewProps {
@@ -63,8 +74,10 @@ interface CmsBoardsViewProps {
   orgPosts: Post[];
   orgEvents: CivicEvent[];
   orgTasks: ProjectTask[];
+  orgProjects?: Project[];
   onNavigateLinkedPost: (slug: string) => void;
   onNavigateLinkedEvent: (eventId: string) => void;
+  onNavigateToProjects?: () => void;
 }
 
 const MESSAGE_PAGE_SIZE = 50;
@@ -78,8 +91,10 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
   orgPosts,
   orgEvents,
   orgTasks,
+  orgProjects = [],
   onNavigateLinkedPost,
   onNavigateLinkedEvent,
+  onNavigateToProjects,
 }) => {
   const isLeadOrAdmin = orgRole === 'lead' || orgRole === 'admin';
   const isOrgAdmin = orgRole === 'admin';
@@ -125,6 +140,27 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
   const [archiveConfirmBoard, setArchiveConfirmBoard] = useState<Board | null>(null);
   const [permDeleteBoard, setPermDeleteBoard] = useState<Board | null>(null);
   const [permDeleteConfirmName, setPermDeleteConfirmName] = useState('');
+
+  // Export chat message -> Project / Task state
+  const [exportTargetMsg, setExportTargetMsg] = useState<BoardMessage | null>(null);
+  const [exportTargetMode, setExportTargetMode] = useState<'existing' | 'new'>('existing');
+  const [exportProjectId, setExportProjectId] = useState('');
+  const [exportNewProjectTitle, setExportNewProjectTitle] = useState('');
+  const [exportNewProjectCategory, setExportNewProjectCategory] = useState('ทั่วไป');
+  const [exportNewProjectDesc, setExportNewProjectDesc] = useState('');
+  const [exportIncludeReplies, setExportIncludeReplies] = useState(true);
+  const [exportTaskTitle, setExportTaskTitle] = useState('');
+  const [exportTaskDesc, setExportTaskDesc] = useState('');
+  const [exportTaskPriority, setExportTaskPriority] = useState<ProjectTask['priority']>('medium');
+  const [exportTaskStart, setExportTaskStart] = useState('');
+  const [exportTaskEnd, setExportTaskEnd] = useState('');
+  const [exportModalError, setExportModalError] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportNotice, setExportNotice] = useState<{
+    message: string;
+    showProjectsLink?: boolean;
+  } | null>(null);
+  const [transcriptCopied, setTranscriptCopied] = useState(false);
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -581,6 +617,183 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
     }
   };
 
+  const activeOrgProjects = useMemo(
+    () => orgProjects.filter((p) => p.orgId === activeOrg.id),
+    [orgProjects, activeOrg.id]
+  );
+
+  const getActiveRepliesForMessage = (msg: BoardMessage): BoardMessage[] => {
+    if (msg.parentId !== null) return [];
+    return messages.filter((m) => m.parentId === msg.id && !m.deletedAt);
+  };
+
+  const openExportToProjectModal = (msg: BoardMessage) => {
+    if (msg.deletedAt) return;
+    const replies = getActiveRepliesForMessage(msg);
+    const includeReplies = replies.length > 0;
+    const formatted = formatChatMessageForProjectTask({
+      boardName: selectedBoard?.name || 'กระดานพูดคุย',
+      rootMessage: msg,
+      replies,
+      includeReplies,
+    });
+    const cleanBoardCategory =
+      sanitizePlainText((selectedBoard?.name || '').replace(/^#/, '')) || 'ทั่วไป';
+
+    setExportTargetMsg(msg);
+    setExportTargetMode(activeOrgProjects.length > 0 ? 'existing' : 'new');
+    setExportProjectId(activeOrgProjects[0]?.id || '');
+    setExportNewProjectTitle('');
+    setExportNewProjectCategory(cleanBoardCategory.slice(0, 60));
+    setExportNewProjectDesc('');
+    setExportIncludeReplies(includeReplies);
+    setExportTaskTitle(formatted.title);
+    setExportTaskDesc(formatted.description);
+    setExportTaskPriority('medium');
+    setExportTaskStart('');
+    setExportTaskEnd('');
+    setExportModalError(null);
+  };
+
+  const handleToggleIncludeReplies = (checked: boolean) => {
+    setExportIncludeReplies(checked);
+    if (!exportTargetMsg) return;
+    const replies = getActiveRepliesForMessage(exportTargetMsg);
+    const formatted = formatChatMessageForProjectTask({
+      boardName: selectedBoard?.name || 'กระดานพูดคุย',
+      rootMessage: exportTargetMsg,
+      replies,
+      includeReplies: checked,
+    });
+    setExportTaskDesc(formatted.description);
+  };
+
+  const handleConfirmExportToProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!exportTargetMsg) return;
+
+    const check = validateChatExportTarget({
+      targetMode: exportTargetMode,
+      existingProjectId: exportProjectId,
+      newProjectTitle: exportNewProjectTitle,
+      newProjectCategory: exportNewProjectCategory,
+      newProjectDescription: exportNewProjectDesc,
+      taskTitle: exportTaskTitle,
+      taskDescription: exportTaskDesc,
+      startDate: exportTaskStart,
+      endDate: exportTaskEnd,
+    });
+
+    if (!check.valid) {
+      setExportModalError(check.error || 'ข้อมูลไม่ถูกต้อง');
+      return;
+    }
+
+    setExportBusy(true);
+    setExportModalError(null);
+
+    try {
+      const now = new Date().toISOString();
+      let targetProjectId = exportProjectId;
+      let targetProjectTitle =
+        activeOrgProjects.find((p) => p.id === exportProjectId)?.title || 'โครงการ';
+
+      if (exportTargetMode === 'new') {
+        targetProjectId = `proj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        targetProjectTitle = check.cleanProjectTitle;
+        const projPayload: Project = {
+          id: targetProjectId,
+          orgId: activeOrg.id,
+          title: check.cleanProjectTitle,
+          description: check.cleanProjectDescription || undefined,
+          category: check.cleanProjectCategory,
+          status: 'active',
+          ownerId: currentUid,
+          createdAt: now,
+          updatedAt: now,
+        };
+        await setDoc(
+          doc(db, 'projects', targetProjectId),
+          stripUndefined(projPayload as unknown as Record<string, unknown>)
+        );
+      }
+
+      const taskId = `task_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const taskPayload: ProjectTask = {
+        id: taskId,
+        projectId: targetProjectId,
+        orgId: activeOrg.id,
+        title: check.cleanTaskTitle,
+        description: check.cleanTaskDescription || undefined,
+        status: 'todo',
+        priority: exportTaskPriority,
+        startDate: exportTaskStart || undefined,
+        endDate: exportTaskEnd || undefined,
+        createdBy: currentUid,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await setDoc(
+        doc(db, 'projects', targetProjectId, 'tasks', taskId),
+        stripUndefined(taskPayload as unknown as Record<string, unknown>)
+      );
+
+      setExportTargetMsg(null);
+      setExportNotice({
+        message: `ส่งข้อความเข้าโครงการ "${targetProjectTitle}" เป็นงาน "${check.cleanTaskTitle}" เรียบร้อยแล้ว`,
+        showProjectsLink: true,
+      });
+    } catch (err) {
+      setExportModalError(
+        err instanceof Error ? err.message : 'ไม่สามารถส่งข้อความเข้าโครงการได้'
+      );
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const handleCopyBoardTranscript = async () => {
+    if (!selectedBoard) return;
+    const content = formatBoardTranscriptExport({
+      orgName: activeOrg.name,
+      board: selectedBoard,
+      messages,
+    });
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(content);
+    }
+    setTranscriptCopied(true);
+    setExportNotice({
+      message: `คัดลอกบันทึกการสนทนาจาก ${selectedBoard.name} แล้ว`,
+      showProjectsLink: false,
+    });
+    window.setTimeout(() => setTranscriptCopied(false), 2000);
+  };
+
+  const handleDownloadBoardTranscript = () => {
+    if (!selectedBoard) return;
+    const content = formatBoardTranscriptExport({
+      orgName: activeOrg.name,
+      board: selectedBoard,
+      messages,
+    });
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const safeBoardSlug =
+      selectedBoard.normalizedName.replace(/[^a-zA-Z0-9ก-๙_-]+/g, '_') || 'board';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `chat-${safeBoardSlug}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setExportNotice({
+      message: `ดาวน์โหลดบันทึกแชทจาก ${selectedBoard.name} เรียบร้อยแล้ว`,
+      showProjectsLink: false,
+    });
+  };
+
   const renderLinks = (links?: BoardMessageLink[]) => {
     if (!links || links.length === 0) return null;
     return (
@@ -776,7 +989,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       >
         {selectedBoard ? (
           <>
-            <header className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
               <div className="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
@@ -800,7 +1013,62 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                   )}
                 </div>
               </div>
+
+              {rootMessages.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyBoardTranscript()}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    title="คัดลอกบทสนทนาทั้งหมดในกระดานนี้"
+                  >
+                    {transcriptCopied ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{transcriptCopied ? 'คัดลอกแล้ว' : 'คัดลอกแชท'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadBoardTranscript}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    title="ส่งออกบทสนทนาเป็นไฟล์ Markdown"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export .md</span>
+                  </button>
+                </div>
+              )}
             </header>
+
+            {exportNotice && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
+                <span>{exportNotice.message}</span>
+                <div className="flex items-center gap-2">
+                  {exportNotice.showProjectsLink && onNavigateToProjects && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportNotice(null);
+                        onNavigateToProjects();
+                      }}
+                      className="rounded border border-emerald-300 bg-white px-2.5 py-1 font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300"
+                    >
+                      เปิดดูในหน้าโครงการ
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setExportNotice(null)}
+                    aria-label="ปิดการแจ้งเตือน"
+                    className="text-emerald-700 hover:text-emerald-900 dark:text-emerald-300"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div ref={chatScrollRef} className="flex-1 space-y-4 overflow-y-auto p-4">
               {messages.length >= msgLimit && (
@@ -913,6 +1181,17 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                                 </span>
                               )}
                             </button>
+
+                            {!msg.deletedAt && (
+                              <button
+                                type="button"
+                                onClick={() => openExportToProjectModal(msg)}
+                                className="inline-flex min-h-[36px] items-center gap-1 font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+                              >
+                                <FolderInput className="h-3.5 w-3.5" />
+                                ส่งเข้า Project
+                              </button>
+                            )}
 
                             {canEditSelf && (
                               <button
@@ -1128,13 +1407,25 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
           <div className="flex-1 space-y-4 overflow-y-auto p-4">
             {/* Root Message inside Thread */}
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-              <div className="flex items-baseline gap-2 text-xs">
-                <span className="font-bold text-slate-900 dark:text-slate-100">
-                  {sanitizePlainText(activeThreadRoot.authorName)}
-                </span>
-                <span className="text-slate-400">
-                  {formatDateTimeDDMMYYYY(activeThreadRoot.createdAt)}
-                </span>
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <div className="flex items-baseline gap-2">
+                  <span className="font-bold text-slate-900 dark:text-slate-100">
+                    {sanitizePlainText(activeThreadRoot.authorName)}
+                  </span>
+                  <span className="text-slate-400">
+                    {formatDateTimeDDMMYYYY(activeThreadRoot.createdAt)}
+                  </span>
+                </div>
+                {!activeThreadRoot.deletedAt && (
+                  <button
+                    type="button"
+                    onClick={() => openExportToProjectModal(activeThreadRoot)}
+                    className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+                  >
+                    <FolderInput className="h-3.5 w-3.5" />
+                    ส่งเข้า Project
+                  </button>
+                )}
               </div>
               <p className="mt-1 whitespace-pre-wrap text-sm text-slate-800 dark:text-slate-200">
                 {activeThreadRoot.deletedAt
@@ -1158,15 +1449,27 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                         {formatDateTimeDDMMYYYY(rep.createdAt)}
                       </span>
                     </div>
-                    {canDelRep && (
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteMessage(rep)}
-                        className="text-rose-600 hover:underline"
-                      >
-                        ลบ
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {!rep.deletedAt && (
+                        <button
+                          type="button"
+                          onClick={() => openExportToProjectModal(rep)}
+                          className="inline-flex items-center gap-1 text-emerald-700 hover:underline dark:text-emerald-400"
+                        >
+                          <FolderInput className="h-3 w-3" />
+                          ส่งเข้า Project
+                        </button>
+                      )}
+                      {canDelRep && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteMessage(rep)}
+                          className="text-rose-600 hover:underline"
+                        >
+                          ลบ
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <p className="whitespace-pre-wrap text-sm text-slate-700 dark:text-slate-300">
                     {sanitizePlainText(rep.body)}
@@ -1320,6 +1623,228 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Export Chat Message -> Project Modal */}
+      {exportTargetMsg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <form
+            onSubmit={(e) => void handleConfirmExportToProject(e)}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-slate-100">
+                <FolderInput className="h-4 w-4 text-emerald-600" />
+                ส่งข้อความแชทเข้า Project
+              </h3>
+              <button
+                type="button"
+                onClick={() => setExportTargetMsg(null)}
+                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="ปิดหน้าต่าง"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              {/* Target Project mode */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  ปลายทางโครงการ
+                </label>
+                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={activeOrgProjects.length === 0}
+                    onClick={() => setExportTargetMode('existing')}
+                    className={`min-h-[40px] rounded-lg border px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
+                      exportTargetMode === 'existing'
+                        ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                        : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    เลือกโครงการที่มีอยู่ ({activeOrgProjects.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportTargetMode('new')}
+                    className={`min-h-[40px] rounded-lg border px-3 text-xs font-semibold ${
+                      exportTargetMode === 'new'
+                        ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                        : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    + สร้างโครงการใหม่
+                  </button>
+                </div>
+              </div>
+
+              {exportTargetMode === 'existing' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    เลือกโครงการ
+                  </label>
+                  <select
+                    value={exportProjectId}
+                    onChange={(e) => setExportProjectId(e.target.value)}
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    {activeOrgProjects.map((proj) => (
+                      <option key={proj.id} value={proj.id}>
+                        {proj.title} ({proj.category})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      ชื่อโครงการใหม่ (2–140 ตัวอักษร)
+                    </label>
+                    <input
+                      type="text"
+                      value={exportNewProjectTitle}
+                      onChange={(e) => setExportNewProjectTitle(e.target.value)}
+                      placeholder="เช่น แผนงานอาสาเดือนธันวาคม"
+                      className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      หมวดหมู่โครงการ
+                    </label>
+                    <input
+                      type="text"
+                      value={exportNewProjectCategory}
+                      onChange={(e) => setExportNewProjectCategory(e.target.value)}
+                      className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      คำอธิบายโครงการ (ถ้ามี)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={exportNewProjectDesc}
+                      onChange={(e) => setExportNewProjectDesc(e.target.value)}
+                      placeholder="สรุปเป้าหมายโครงการ..."
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Task Title & Description */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  ชื่องานในโครงการ (ProjectTask)
+                </label>
+                <input
+                  type="text"
+                  value={exportTaskTitle}
+                  onChange={(e) => setExportTaskTitle(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+
+              {getActiveRepliesForMessage(exportTargetMsg).length > 0 && (
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={exportIncludeReplies}
+                    onChange={(e) => handleToggleIncludeReplies(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                  รวมข้อความตอบกลับในเธรด ({getActiveRepliesForMessage(exportTargetMsg).length} ข้อความ)
+                </label>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between text-xs">
+                  <label className="font-semibold text-slate-700 dark:text-slate-300">
+                    เนื้อหาที่ส่งออกจากแชท (แก้ไขเพิ่มเติมได้)
+                  </label>
+                  <span className="tabular-nums text-slate-400">
+                    {exportTaskDesc.length}/{MAX_TASK_DESC_LEN}
+                  </span>
+                </div>
+                <textarea
+                  rows={5}
+                  value={exportTaskDesc}
+                  onChange={(e) => setExportTaskDesc(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    ความสำคัญ
+                  </label>
+                  <select
+                    value={exportTaskPriority}
+                    onChange={(e) =>
+                      setExportTaskPriority(e.target.value as ProjectTask['priority'])
+                    }
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    <option value="low">ต่ำ</option>
+                    <option value="medium">กลาง</option>
+                    <option value="high">สูง</option>
+                    <option value="urgent">ด่วน</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    วันเริ่ม (ถ้ามี)
+                  </label>
+                  <input
+                    type="date"
+                    value={exportTaskStart}
+                    onChange={(e) => setExportTaskStart(e.target.value)}
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    วันสิ้นสุด (ถ้ามี)
+                  </label>
+                  <input
+                    type="date"
+                    value={exportTaskEnd}
+                    onChange={(e) => setExportTaskEnd(e.target.value)}
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+
+              {exportModalError && (
+                <p className="text-xs font-medium text-rose-600">{exportModalError}</p>
+              )}
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setExportTargetMsg(null)}
+                className="min-h-[44px] rounded-lg border border-slate-300 px-4 text-sm font-medium"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                disabled={exportBusy}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <FolderInput className="h-4 w-4" />
+                {exportBusy ? 'กำลังส่งเข้าโครงการ...' : 'บันทึกเข้า Project'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

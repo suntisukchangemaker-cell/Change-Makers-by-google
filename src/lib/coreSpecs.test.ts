@@ -68,6 +68,14 @@ import {
   postBlocksToEditorState,
   tokenizeInlineRichText,
 } from './postContentParser';
+import {
+  MAX_TASK_DESC_LEN,
+  MAX_TASK_TITLE_LEN,
+  deriveTaskTitleFromMessage,
+  formatBoardTranscriptExport,
+  formatChatMessageForProjectTask,
+  validateChatExportTarget,
+} from './chatExportUtils';
 
 describe('System 1 & 2: Sanitize, Posts & Tags (SRS TD-POST / TD-TAG)', () => {
   it('TC-POST-10: strips XSS payloads and blocks dangerous URL schemes', () => {
@@ -535,6 +543,102 @@ describe('Canonical Share Links (change-makers.ai.studio)', () => {
       tokens.some((t) => t.type === 'link' && t.url === 'https://example.com')
     ).toBe(true);
     expect(JSON.stringify(tokens)).not.toContain('<script>');
+  });
+
+  it('chatExportUtils formats chat message + thread replies within Firestore limits and builds transcripts safely', () => {
+    const rootMsg: BoardMessage = {
+      id: 'msg_1',
+      orgId: 'org_alpha',
+      boardId: 'b_general',
+      parentId: null,
+      authorUid: 'usr_01',
+      authorName: 'Suntisuk <script>x()</script>',
+      authorRole: 'admin',
+      body: 'เตรียมลงพื้นที่เก็บขยะชุมชน\nต้องเตรียมถุงดำ 200 ใบและน้ำดื่ม',
+      links: [{ type: 'event', refId: 'ev_01', title: 'กิจกรรมอาสา' }],
+      replyCount: 1,
+      createdAt: '2026-12-06T03:00:00.000Z',
+    };
+    const replyMsg: BoardMessage = {
+      id: 'msg_2',
+      orgId: 'org_alpha',
+      boardId: 'b_general',
+      parentId: 'msg_1',
+      authorUid: 'usr_02',
+      authorName: 'Lead Alpha',
+      authorRole: 'lead',
+      body: 'รับทราบ เดี๋ยวเบิกถุงดำเพิ่มให้ครับ',
+      replyCount: 0,
+      createdAt: '2026-12-06T03:15:00.000Z',
+    };
+
+    expect(deriveTaskTitleFromMessage(rootMsg.body)).toBe('เตรียมลงพื้นที่เก็บขยะชุมชน');
+    expect(deriveTaskTitleFromMessage('ก'.repeat(300)).length).toBeLessThanOrEqual(
+      MAX_TASK_TITLE_LEN
+    );
+
+    const formattedWithReplies = formatChatMessageForProjectTask({
+      boardName: '#ทั่วไป',
+      rootMessage: rootMsg,
+      replies: [replyMsg],
+      includeReplies: true,
+    });
+    expect(formattedWithReplies.title).toBe('เตรียมลงพื้นที่เก็บขยะชุมชน');
+    expect(formattedWithReplies.description).toContain('ส่งมาจากกระดาน: #ทั่วไป');
+    expect(formattedWithReplies.description).toContain('Suntisuk');
+    expect(formattedWithReplies.description).not.toContain('<script>');
+    expect(formattedWithReplies.description).toContain('การตอบกลับในเธรด (1)');
+    expect(formattedWithReplies.description).toContain('รับทราบ เดี๋ยวเบิกถุงดำเพิ่มให้ครับ');
+
+    const longFormatted = formatChatMessageForProjectTask({
+      boardName: '#ทั่วไป',
+      rootMessage: { ...rootMsg, body: 'ข'.repeat(2500) },
+      replies: [],
+      includeReplies: false,
+    });
+    expect(longFormatted.description.length).toBeLessThanOrEqual(MAX_TASK_DESC_LEN);
+
+    const transcript = formatBoardTranscriptExport({
+      orgName: 'Change makers Alpha',
+      board: {
+        id: 'b_general',
+        orgId: 'org_alpha',
+        name: '#ทั่วไป',
+        normalizedName: 'ทั่วไป',
+        isDefault: true,
+        status: 'active',
+        createdByUid: 'usr_01',
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      messages: [rootMsg, replyMsg],
+      exportedAtIso: '2026-12-06T04:00:00.000Z',
+    });
+    expect(transcript).toContain('# บันทึกการสนทนา: #ทั่วไป');
+    expect(transcript).toContain('↳ **Lead Alpha**');
+
+    expect(
+      validateChatExportTarget({
+        targetMode: 'new',
+        existingProjectId: '',
+        newProjectTitle: 'A',
+        newProjectCategory: 'ทั่วไป',
+        taskTitle: 'งานทดสอบ',
+        taskDescription: 'รายละเอียด',
+      }).valid
+    ).toBe(false);
+
+    expect(
+      validateChatExportTarget({
+        targetMode: 'existing',
+        existingProjectId: 'proj_1',
+        newProjectTitle: '',
+        newProjectCategory: '',
+        taskTitle: 'งานทดสอบ',
+        taskDescription: 'รายละเอียด',
+        startDate: '2026-12-10',
+        endDate: '2026-12-05',
+      }).valid
+    ).toBe(false);
   });
 });
 
