@@ -4,6 +4,32 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { CivicEvent, OrgMember, Organization, Post } from '../types';
 
+const {
+  setDocMock,
+  updateDocMock,
+  deleteDocMock,
+  getDocMock,
+  getFirebaseIdTokenMock,
+  queryCallsMock,
+  snapshotDocsState,
+} = vi.hoisted(() => ({
+  setDocMock: vi.fn(async (..._args: unknown[]) => {}),
+  updateDocMock: vi.fn(async (..._args: unknown[]) => {}),
+  deleteDocMock: vi.fn(async (..._args: unknown[]) => {}),
+  getDocMock: vi.fn(
+    async (..._args: unknown[]): Promise<{ exists: () => boolean; data: () => Record<string, unknown> }> => ({
+      exists: () => false,
+      data: () => ({}),
+    })
+  ),
+  getFirebaseIdTokenMock: vi.fn(async (): Promise<string | null> => null),
+  queryCallsMock: [] as Array<{ col?: string; clauses: Array<{ field: string; op: string; value: unknown }> }>,
+  snapshotDocsState: {
+    vault_folders: [] as Array<{ data: () => Record<string, unknown> }>,
+    vault_items: [] as Array<{ data: () => Record<string, unknown> }>,
+  },
+}));
+
 vi.mock('../lib/firebase', () => ({
   auth: { currentUser: null },
   db: {},
@@ -16,18 +42,7 @@ vi.mock('../lib/firebase', () => ({
     WRITE: 'write',
   },
   stripUndefined: (x: unknown) => x,
-  getFirebaseIdToken: async () => null,
-}));
-
-const { setDocMock, updateDocMock, deleteDocMock, queryCallsMock, snapshotDocsState } = vi.hoisted(() => ({
-  setDocMock: vi.fn(async (..._args: unknown[]) => {}),
-  updateDocMock: vi.fn(async (..._args: unknown[]) => {}),
-  deleteDocMock: vi.fn(async (..._args: unknown[]) => {}),
-  queryCallsMock: [] as Array<{ col?: string; clauses: Array<{ field: string; op: string; value: unknown }> }>,
-  snapshotDocsState: {
-    vault_folders: [] as Array<{ data: () => Record<string, unknown> }>,
-    vault_items: [] as Array<{ data: () => Record<string, unknown> }>,
-  },
+  getFirebaseIdToken: () => getFirebaseIdTokenMock(),
 }));
 
 vi.mock('firebase/firestore', () => ({
@@ -55,7 +70,7 @@ vi.mock('firebase/firestore', () => ({
     if (onNext) onNext({ docs, exists: () => false, data: () => ({}) });
     return () => {};
   },
-  getDoc: async () => ({ exists: () => false, data: () => ({}) }),
+  getDoc: (...args: unknown[]) => getDocMock(...args),
   setDoc: (...args: unknown[]) => setDocMock(...args),
   updateDoc: (...args: unknown[]) => updateDocMock(...args),
   deleteDoc: (...args: unknown[]) => deleteDocMock(...args),
@@ -760,6 +775,90 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
         (c) => c.field === 'type' && c.op === '==' && c.value === 'team'
       )
     ).toBe(true);
+  });
+
+  it('VaultWorkspace Copy password button copies password only without revealing password on screen', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ password: 'TopSecretPassword!99', note: 'HiddenNote' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    getFirebaseIdTokenMock.mockResolvedValueOnce('mock-firebase-token');
+    getDocMock.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({
+        id: 'vi_copy_test',
+        orgId: 'org_alpha',
+        folderId: 'vf_copy_test',
+        encryptedPassword: 'v2:abc:def',
+        iv: 'iv123456789012',
+        keyVersion: 1,
+      }),
+    });
+
+    snapshotDocsState.vault_folders = [
+      {
+        data: () => ({
+          id: 'vf_copy_test',
+          orgId: 'org_alpha',
+          type: 'personal',
+          name: 'โฟลเดอร์คัดลอก',
+          ownerUid: 'usr_admin',
+          sharedWithUids: [],
+          sharePermissions: {},
+          createdAt: '2026-12-01T00:00:00Z',
+        }),
+      },
+    ];
+    snapshotDocsState.vault_items = [
+      {
+        data: () => ({
+          id: 'vi_copy_test',
+          folderId: 'vf_copy_test',
+          orgId: 'org_alpha',
+          title: 'บัญชี Facebook Page',
+          username: 'page@changemakers',
+          keyVersion: 1,
+          createdByUid: 'usr_admin',
+          updatedAt: '2026-12-01T00:00:00Z',
+          updatedByUid: 'usr_admin',
+        }),
+      },
+    ];
+
+    render(
+      <VaultWorkspace
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByText('บัญชี Facebook Page'));
+    fireEvent.click(screen.getByRole('button', { name: /คัดลอกรหัสผ่าน \(Copy\)/ }));
+
+    expect(await screen.findByText(/คัดลอกรหัสผ่านแล้ว/)).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith('TopSecretPassword!99');
+    expect(screen.queryByText('TopSecretPassword!99')).toBeNull();
+    expect(screen.queryByText('HiddenNote')).toBeNull();
+    expect(screen.getByText('••••••••')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /เปิดดูรหัสผ่าน \(Reveal\)/ })).toBeTruthy();
+
+    snapshotDocsState.vault_folders = [];
+    snapshotDocsState.vault_items = [];
+    vi.unstubAllGlobals();
   });
 });
 

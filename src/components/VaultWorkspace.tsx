@@ -766,7 +766,8 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      let secret = revealedItemId === item.id ? revealedSecret : null;
+      const cachedSecret = revealedItemId === item.id ? revealedSecret : null;
+      let secret = cachedSecret;
       if (!secret) {
         const secSnap = await getDoc(doc(db, 'vault_secrets', item.id));
         if (!secSnap.exists()) {
@@ -785,26 +786,34 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
           keyVersion: secData.keyVersion,
           encryptedNote: secData.encryptedNote,
           noteIv: secData.noteIv,
+          auditAction: mode === 'copy' ? 'copy' : 'reveal',
         });
-        setRevealedItemId(item.id);
-        setRevealedSecret(secret);
-        setRevealSecondsLeft(VAULT_REVEAL_HIDE_SECONDS);
+        if (mode === 'reveal') {
+          setRevealedItemId(item.id);
+          setRevealedSecret(secret);
+          setRevealSecondsLeft(VAULT_REVEAL_HIDE_SECONDS);
+        }
       }
 
       if (mode === 'copy') {
-        await navigator.clipboard?.writeText(secret.password);
+        if (!navigator.clipboard?.writeText) {
+          throw new Error('เบราว์เซอร์ไม่รองรับการคัดลอกอัตโนมัติ กรุณากดเปิดดูรหัสผ่านแล้วคัดลอกเอง');
+        }
+        await navigator.clipboard.writeText(secret.password);
         setClipboardCopiedValue(secret.password);
         setClipboardSecondsLeft(VAULT_REVEAL_HIDE_SECONDS);
-        await writeVaultAuditLog({
-          orgId: item.orgId,
-          actorUid: currentUid,
-          actorName: currentDisplayName,
-          action: 'copy',
-          result: 'success',
-          itemId: item.id,
-          folderId: item.folderId,
-          itemTitle: item.title,
-        }).catch(() => undefined);
+        if (cachedSecret) {
+          await writeVaultAuditLog({
+            orgId: item.orgId,
+            actorUid: currentUid,
+            actorName: currentDisplayName,
+            action: 'copy',
+            result: 'success',
+            itemId: item.id,
+            folderId: item.folderId,
+            itemTitle: item.title,
+          }).catch(() => undefined);
+        }
       }
     } catch (err) {
       if (err instanceof VaultReauthError) {
@@ -815,7 +824,13 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         setErrorMsg(err.message);
         return;
       }
-      setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถเปิดดูรหัสผ่านได้');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : mode === 'copy'
+          ? 'ไม่สามารถคัดลอกรหัสผ่านได้'
+          : 'ไม่สามารถเปิดดูรหัสผ่านได้'
+      );
     }
   };
 

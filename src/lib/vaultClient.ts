@@ -233,6 +233,7 @@ export async function revealVaultSecretFailClosed(params: {
   keyVersion: number;
   encryptedNote?: string;
   noteIv?: string;
+  auditAction?: 'reveal' | 'copy';
   auditWriter?: typeof writeVaultAuditLog;
 }): Promise<{ password: string; note?: string }> {
   const token = await getFirebaseIdToken();
@@ -245,7 +246,7 @@ export async function revealVaultSecretFailClosed(params: {
       orgId: params.orgId,
       actorUid: params.actorUid,
       actorName: params.actorName,
-      action: 'reveal',
+      action: params.auditAction || 'reveal',
       result: 'success',
       itemId: params.itemId,
       folderId: params.folderId,
