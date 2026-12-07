@@ -7,9 +7,10 @@ let server: http.Server;
 let baseUrl = '';
 
 const mediaUploads: Array<{ orgId: string; contentType: string; bytes: number }> = [];
+const mediaStore = new Map<string, { buffer: Buffer; contentType: string }>();
 
 const TINY_JPEG_DATA_URL = `data:image/jpeg;base64,${Buffer.from([
-  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46,
+  0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x01, 0x02, 0x03, 0x04,
 ]).toString('base64')}`;
 
 beforeAll(async () => {
@@ -23,9 +24,11 @@ beforeAll(async () => {
         contentType: parsed.contentType,
         bytes: parsed.buffer.length,
       });
+      const path = `media/${orgId}/2026/test.jpg`;
+      mediaStore.set(path, { buffer: parsed.buffer, contentType: parsed.contentType });
       return {
-        path: `media/${orgId}/2026/test.jpg`,
-        url: `https://example.test/media/${orgId}/test.jpg`,
+        path,
+        url: `${baseUrl}/test-media?path=${encodeURIComponent(path)}`,
       };
     },
     verifyUserOverride: async (req) => {
@@ -51,6 +54,18 @@ beforeAll(async () => {
       }
       return null;
     },
+  });
+
+  // In-memory stand-in for Firebase Storage: serves uploaded bytes by URL.
+  app.get('/test-media', (req, res) => {
+    const key = typeof req.query.path === 'string' ? req.query.path : '';
+    const entry = mediaStore.get(key);
+    if (!entry) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', entry.contentType);
+    res.send(entry.buffer);
   });
 
   await new Promise<void>((resolve) => {
@@ -180,11 +195,39 @@ describe('Express Server Security & API Contracts (P2-03, P2-04, P2-05, P2-20, P
     expect(res.status).toBe(200);
     const body = (await res.json()) as { ok?: boolean; url?: string; path?: string };
     expect(body.ok).toBe(true);
-    expect(body.url).toBe('https://example.test/media/org_allowed/test.jpg');
     expect(body.path).toBe('media/org_allowed/2026/test.jpg');
+    expect(body.url).toBe(
+      `${baseUrl}/test-media?path=${encodeURIComponent('media/org_allowed/2026/test.jpg')}`
+    );
     expect(mediaUploads).toHaveLength(1);
     expect(mediaUploads[0].orgId).toBe('org_allowed');
     expect(mediaUploads[0].contentType).toBe('image/jpeg');
     expect(mediaUploads[0].bytes).toBeGreaterThan(0);
+  });
+
+  it('media upload: the uploaded image can be read back byte-for-byte through its URL', async () => {
+    const originalBytes = Buffer.from(TINY_JPEG_DATA_URL.split(',')[1], 'base64');
+
+    const uploadRes = await fetch(`${baseUrl}/api/media/upload`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer fresh-media-reader',
+      },
+      body: JSON.stringify({ orgId: 'org_allowed', dataUrl: TINY_JPEG_DATA_URL }),
+    });
+    expect(uploadRes.status).toBe(200);
+    const { url } = (await uploadRes.json()) as { url?: string };
+    expect(url).toBeTruthy();
+
+    const readRes = await fetch(url!);
+    expect(readRes.status).toBe(200);
+    expect(readRes.headers.get('content-type')).toBe('image/jpeg');
+    const downloaded = Buffer.from(await readRes.arrayBuffer());
+    expect(downloaded.equals(originalBytes)).toBe(true);
+
+    // Unknown media path is not served.
+    const missing = await fetch(`${baseUrl}/test-media?path=media/org_allowed/2026/nope.jpg`);
+    expect(missing.status).toBe(404);
   });
 });

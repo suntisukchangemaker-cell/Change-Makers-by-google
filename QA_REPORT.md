@@ -622,8 +622,8 @@ Live checks ใช้ Playwright MCP: navigate 5 routes ที่ 360px, วั�
 | `src/lib/mediaClient.ts` (ใหม่) | `uploadMediaImage()` เรียก endpoint ข้างต้นและคืน URL |
 | `src/components/CmsPostsView.tsx` | รูปหน้าปกและรูปแทรกอัปโหลดผ่าน Storage URL แทนการฝัง base64 ลง Firestore |
 | `storage.rules` + `firebase.json` (ใหม่) | `media/**`: read public, write false; ที่เหลือ deny-all |
-| `serverMedia.test.ts` + `serverApi.test.ts` | เทสต์ parsing/magic bytes/path/URL/upload + endpoint 401/400/403/200 |
+| `serverMedia.test.ts`, `serverApi.test.ts`, `src/lib/mediaClient.test.ts`, `PlatformFlows.test.tsx` | เทสต์ parsing/magic bytes/path/URL/upload, endpoint 401/400/403/200, **อัปโหลดแล้วอ่านภาพกลับผ่าน URL เทียบ byte ต่อ byte**, client helper (token/error/non-JSON), และ CmsPostsView อัปโหลด cover/inline แล้วแสดง URL ที่ได้ |
 
-**ผลการทดสอบ:** `npm test` ผ่าน **6 ไฟล์ / 54 เคส**, `tsc --noEmit` ผ่าน, `npm run build` ผ่าน, `npm start` ผ่านทั้ง Node 22.14.0 และ 22.23.2
+**ผลการทดสอบ:** `npm test` ผ่าน **7 ไฟล์ / 60 เคส**, `tsc --noEmit` ผ่าน, `npm run build` ผ่าน, `npm start` ผ่านทั้ง Node 22.14.0 และ 22.23.2
 
 **สิ่งที่ต้องทำต่อใน Console:** deploy `storage.rules` (`firebase deploy --only storage`) และ deploy แอปเวอร์ชันใหม่; ตรวจว่า Cloud Run service account มีสิทธิ์เขียน Firebase Storage

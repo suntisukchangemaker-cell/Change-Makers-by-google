@@ -11,6 +11,7 @@ const {
   getDocMock,
   getDocsMock,
   getFirebaseIdTokenMock,
+  uploadMediaImageMock,
   queryCallsMock,
   snapshotDocsState,
 } = vi.hoisted(() => ({
@@ -30,6 +31,9 @@ const {
     })
   ),
   getFirebaseIdTokenMock: vi.fn(async (): Promise<string | null> => null),
+  uploadMediaImageMock: vi.fn(
+    async (..._args: unknown[]): Promise<string> => 'https://example.test/media.jpg'
+  ),
   queryCallsMock: [] as Array<{ col?: string; clauses: Array<{ field: string; op: string; value: unknown }> }>,
   snapshotDocsState: {
     vault_folders: [] as Array<{ data: () => Record<string, unknown> }>,
@@ -121,6 +125,10 @@ vi.mock('qrcode', () => ({
 
 vi.mock('jsqr', () => ({
   default: () => null,
+}));
+
+vi.mock('../lib/mediaClient', () => ({
+  uploadMediaImage: (...args: unknown[]) => uploadMediaImageMock(...args),
 }));
 
 import { NewsWeb } from './NewsWeb';
@@ -837,6 +845,52 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     expect(savedPayload.body.some((b) => b.type === 'heading2')).toBe(true);
     expect(savedPayload.body.some((b) => b.type === 'bullet_list')).toBe(true);
     expect(savedPayload.body.some((b) => b.type === 'link')).toBe(true);
+  });
+
+  it('CmsPostsView uploads cover & inline images through the media API and renders the returned Storage URLs', async () => {
+    uploadMediaImageMock.mockClear();
+    uploadMediaImageMock.mockResolvedValueOnce('https://storage.example/cover.jpg');
+    uploadMediaImageMock.mockResolvedValueOnce('https://storage.example/inline.jpg');
+
+    render(
+      <CmsPostsView
+        activeOrg={sampleOrg}
+        orgRole="lead"
+        currentUid="usr_02"
+        currentDisplayName="Lead Alpha"
+        posts={[]}
+        orgTags={[]}
+        orgEvents={[]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /เขียนโพสต์ใหม่/ }));
+
+    const file = new File(['fake-image-bytes'], 'photo.jpg', { type: 'image/jpeg' });
+
+    // Cover image -> server media endpoint -> URL stored in state/preview
+    fireEvent.change(screen.getByLabelText(/เลือกรูปหน้าปก/), {
+      target: { files: [file] },
+    });
+    const coverPreview = await screen.findByAltText('Cover preview');
+    expect(coverPreview.getAttribute('src')).toBe('https://storage.example/cover.jpg');
+    expect(uploadMediaImageMock).toHaveBeenCalledWith({
+      orgId: 'org_alpha',
+      file,
+      mode: 'cover',
+    });
+
+    // Inline image -> same endpoint with mode "inline"
+    fireEvent.change(screen.getByLabelText(/แทรกรูป/), {
+      target: { files: [file] },
+    });
+    const inlinePreview = await screen.findByAltText('รูปที่ 1');
+    expect(inlinePreview.getAttribute('src')).toBe('https://storage.example/inline.jpg');
+    expect(uploadMediaImageMock).toHaveBeenLastCalledWith({
+      orgId: 'org_alpha',
+      file,
+      mode: 'inline',
+    });
   });
 
   it('QA regression: VaultWorkspace shared folders query constrains type == team to satisfy Firestore list rules', () => {
