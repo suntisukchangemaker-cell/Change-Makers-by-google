@@ -85,7 +85,7 @@ export const STARTER_EVENTS: CivicEvent[] = [
     venueAddress: 'เขตปทุมวัน กรุงเทพมหานคร',
     mapUrl: 'https://maps.google.com/?q=Bangkok',
     capacity: 50,
-    activeCount: 18,
+    activeCount: 0,
     registrationOpenAt: '2026-12-01T00:00:00.000Z',
     registrationCloseAt: '2026-12-19T16:59:00.000Z',
     registrationOpenAtMs: Date.parse('2026-12-01T00:00:00.000Z'),
@@ -111,7 +111,7 @@ export const STARTER_EVENTS: CivicEvent[] = [
     venueName: 'ห้องอบรมศูนย์ Change makers',
     venueAddress: 'อาคารเครือข่ายพลเมือง ชั้น 3',
     capacity: 30,
-    activeCount: 12,
+    activeCount: 0,
     registrationOpenAt: '2026-12-01T00:00:00.000Z',
     registrationCloseAt: '2026-12-20T16:59:00.000Z',
     registrationOpenAtMs: Date.parse('2026-12-01T00:00:00.000Z'),
@@ -137,7 +137,7 @@ export const STARTER_EVENTS: CivicEvent[] = [
     venueName: 'ห้องประชุมออนไลน์ Change makers Live',
     venueAddress: 'ลิงก์เข้าร่วมแสดงในบัตร QR Pass',
     capacity: 100,
-    activeCount: 24,
+    activeCount: 0,
     registrationOpenAt: '2026-12-01T00:00:00.000Z',
     registrationCloseAt: '2026-12-23T11:00:00.000Z',
     registrationOpenAtMs: Date.parse('2026-12-01T00:00:00.000Z'),
@@ -339,7 +339,7 @@ export async function ensureStarterPlatformData(currentUid: string, displayName:
           createdAt: '2026-12-01T00:00:00.000Z',
         };
         tx.set(doc(db, 'boards', DEFAULT_GENERAL_BOARD_ID), stripUndefined(generalBoard as unknown as Record<string, unknown>));
-      }).catch(() => undefined);
+      }).catch((err) => console.warn('[Seed] Failed to create starter org/board:', err));
     }
 
     // Ensure starter events exist (only writes if doc does not exist yet)
@@ -347,7 +347,9 @@ export async function ensureStarterPlatformData(currentUid: string, displayName:
       const evRef = doc(db, 'events', ev.id);
       const snap = await getDoc(evRef);
       if (!snap.exists()) {
-        await setDoc(evRef, stripUndefined({ ...ev, createdByUid: currentUid })).catch(() => undefined);
+        await setDoc(evRef, stripUndefined({ ...ev, activeCount: 0, createdByUid: currentUid })).catch((err) =>
+          console.warn(`[Seed] Failed to seed event ${ev.id}:`, err)
+        );
       }
     }
 
@@ -355,7 +357,9 @@ export async function ensureStarterPlatformData(currentUid: string, displayName:
       const postRef = doc(db, 'posts', post.id);
       const snap = await getDoc(postRef);
       if (!snap.exists()) {
-        await setDoc(postRef, stripUndefined({ ...post, authorUid: currentUid })).catch(() => undefined);
+        await setDoc(postRef, stripUndefined({ ...post, authorUid: currentUid })).catch((err) =>
+          console.warn(`[Seed] Failed to seed post ${post.id}:`, err)
+        );
       }
     }
 
@@ -363,7 +367,9 @@ export async function ensureStarterPlatformData(currentUid: string, displayName:
       const tagRef = doc(db, 'org_tags', tag.id);
       const snap = await getDoc(tagRef);
       if (!snap.exists()) {
-        await setDoc(tagRef, stripUndefined({ ...tag, createdByUid: currentUid })).catch(() => undefined);
+        await setDoc(tagRef, stripUndefined({ ...tag, createdByUid: currentUid })).catch((err) =>
+          console.warn(`[Seed] Failed to seed tag ${tag.id}:`, err)
+        );
       }
     }
 
@@ -381,7 +387,9 @@ export async function ensureStarterPlatformData(currentUid: string, displayName:
         createdAt: '2026-12-01T01:00:00.000Z',
         updatedAt: now,
       };
-      await setDoc(projRef, stripUndefined(proj as unknown as Record<string, unknown>)).catch(() => undefined);
+      await setDoc(projRef, stripUndefined(proj as unknown as Record<string, unknown>)).catch((err) =>
+        console.warn('[Seed] Failed to seed starter project:', err)
+      );
 
       const starterTask: ProjectTask = {
         id: 'task_survey_kit',
@@ -402,7 +410,7 @@ export async function ensureStarterPlatformData(currentUid: string, displayName:
       await setDoc(
         doc(db, 'projects', 'proj_civic_2026', 'tasks', starterTask.id),
         stripUndefined(starterTask as unknown as Record<string, unknown>)
-      ).catch(() => undefined);
+      ).catch((err) => console.warn('[Seed] Failed to seed starter task:', err));
     }
 
     // Ensure welcome board message in #ทั่วไป if empty
@@ -433,12 +441,14 @@ export async function ensureStarterPlatformData(currentUid: string, displayName:
         replyCount: 0,
         createdAt: '2026-12-05T03:15:00.000Z',
       };
-      await setDoc(welcomeMsgRef, stripUndefined(msg as unknown as Record<string, unknown>)).catch(() => undefined);
+      await setDoc(welcomeMsgRef, stripUndefined(msg as unknown as Record<string, unknown>)).catch((err) =>
+        console.warn('[Seed] Failed to seed welcome message:', err)
+      );
     }
 
     // Unused helper type check kept clean
     void (0 as unknown as VaultFolder);
-  } catch {
-    // Non-blocking starter seed check
+  } catch (err) {
+    console.warn('[Seed] Starter platform seed check failed:', err);
   }
 }

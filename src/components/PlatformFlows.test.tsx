@@ -9,6 +9,7 @@ const {
   updateDocMock,
   deleteDocMock,
   getDocMock,
+  getDocsMock,
   getFirebaseIdTokenMock,
   queryCallsMock,
   snapshotDocsState,
@@ -22,6 +23,12 @@ const {
       data: () => ({}),
     })
   ),
+  getDocsMock: vi.fn(
+    async (..._args: unknown[]): Promise<{ empty: boolean; docs: unknown[] }> => ({
+      empty: true,
+      docs: [],
+    })
+  ),
   getFirebaseIdTokenMock: vi.fn(async (): Promise<string | null> => null),
   queryCallsMock: [] as Array<{ col?: string; clauses: Array<{ field: string; op: string; value: unknown }> }>,
   snapshotDocsState: {
@@ -29,6 +36,7 @@ const {
     vault_items: [] as Array<{ data: () => Record<string, unknown> }>,
     boards: [] as Array<{ data: () => Record<string, unknown> }>,
     board_messages: [] as Array<{ data: () => Record<string, unknown> }>,
+    event_registration_doc: null as Record<string, unknown> | null,
   },
 }));
 
@@ -60,32 +68,46 @@ vi.mock('firebase/firestore', () => ({
   where: (field: string, op: string, value: unknown) => ({ field, op, value }),
   orderBy: (field: string, dir?: string) => ({ field, op: 'orderBy', value: dir || 'asc' }),
   limit: (n: number) => ({ field: 'limit', op: 'limit', value: n }),
-  onSnapshot: (
-    q: { __collection?: string },
-    onNext?: (snap: { docs: unknown[]; exists: () => boolean; data: () => Record<string, unknown>; forEach: (cb: (d: unknown) => void) => void }) => void
-  ) => {
-    const col = q?.__collection || '';
-    const docs =
-      col === 'vault_folders'
-        ? snapshotDocsState.vault_folders
-        : col === 'vault_items'
-        ? snapshotDocsState.vault_items
-        : col === 'boards'
-        ? snapshotDocsState.boards
-        : col.startsWith('boards/') && col.endsWith('/messages')
-        ? snapshotDocsState.board_messages
-        : [];
-    if (onNext) {
-      onNext({
-        docs,
-        exists: () => false,
-        data: () => ({}),
-        forEach: (cb) => docs.forEach(cb),
-      });
-    }
-    return () => {};
-  },
+    onSnapshot: (
+      q: { __collection?: string; __doc?: string },
+      onNext?: (snap: { docs: unknown[]; exists: () => boolean; data: () => Record<string, unknown>; forEach: (cb: (d: unknown) => void) => void }) => void
+    ) => {
+      const col = q?.__collection || '';
+      const docPath = q?.__doc || '';
+      if (docPath.includes('/registrations/') && snapshotDocsState.event_registration_doc) {
+        const regData = snapshotDocsState.event_registration_doc;
+        if (onNext) {
+          onNext({
+            docs: [],
+            exists: () => true,
+            data: () => regData,
+            forEach: () => {},
+          });
+        }
+        return () => {};
+      }
+      const docs =
+        col === 'vault_folders'
+          ? snapshotDocsState.vault_folders
+          : col === 'vault_items'
+          ? snapshotDocsState.vault_items
+          : col === 'boards'
+          ? snapshotDocsState.boards
+          : col.startsWith('boards/') && col.endsWith('/messages')
+          ? snapshotDocsState.board_messages
+          : [];
+      if (onNext) {
+        onNext({
+          docs,
+          exists: () => false,
+          data: () => ({}),
+          forEach: (cb) => docs.forEach(cb),
+        });
+      }
+      return () => {};
+    },
   getDoc: (...args: unknown[]) => getDocMock(...args),
+  getDocs: (...args: unknown[]) => getDocsMock(...args),
   setDoc: (...args: unknown[]) => setDocMock(...args),
   updateDoc: (...args: unknown[]) => updateDocMock(...args),
   deleteDoc: (...args: unknown[]) => deleteDocMock(...args),
@@ -234,7 +256,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     expect(screen.getByText(/ไม่พบบทความ/)).toBeTruthy();
   });
 
-  it('TC-VAULT-01: denies editor & web_member cleanly on VaultWorkspace UI', () => {
+  it('TC-VAULT-01: allows editor & member and denies web_member cleanly on VaultWorkspace UI', () => {
     const { rerender } = render(
       <VaultWorkspace
         currentUid="usr_03"
@@ -247,7 +269,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
         onAutoIdleSignOut={() => {}}
       />
     );
-    expect(screen.getByText(/ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่าน/)).toBeTruthy();
+    expect(screen.getByText(/คลังบัญชีและรหัสผ่านทีม/)).toBeTruthy();
 
     rerender(
       <VaultWorkspace
@@ -506,7 +528,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     expect(await screen.findByText('คัดลอกแล้ว')).toBeTruthy();
   });
 
-  it('QA regression: VaultWorkspace transitions guest -> eligible member -> editor without React hook-order errors', () => {
+  it('QA regression: VaultWorkspace transitions guest -> eligible member -> editor -> web_member without React hook-order errors', () => {
     const { rerender } = render(
       <VaultWorkspace
         currentUid={null}
@@ -547,7 +569,21 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
         onAutoIdleSignOut={() => {}}
       />
     );
-    expect(screen.getByText(/บทบาท editor ไม่ได้รับอนุญาตให้เข้าถึงคลังรหัสผ่าน/)).toBeTruthy();
+    expect(screen.getByText(/คลังบัญชีและรหัสผ่านทีม/)).toBeTruthy();
+
+    rerender(
+      <VaultWorkspace
+        currentUid="usr_05"
+        currentDisplayName="Web Member"
+        activeOrg={sampleOrg}
+        orgRole="web_member"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+    expect(screen.getByText(/ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่าน/)).toBeTruthy();
   });
 
   it('QA regression: MiceWorkspace guest visiting QR pass redirects cleanly via effect without render error', () => {
@@ -700,12 +736,50 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     expect(await screen.findByText(/อัปเดตรายการใน Vault แล้ว/)).toBeTruthy();
     expect(setDocMock).toHaveBeenCalled();
 
-    // 3) Folder delete asks confirmation before calling deleteDoc
+    // 3) P1-05: Deleting a non-empty folder is blocked to prevent orphaned secrets; empty folder delete succeeds after confirmation
     fireEvent.click(screen.getByRole('button', { name: /ลบโฟลเดอร์: โฟลเดอร์เดิม/ }));
     expect(deleteDocMock).not.toHaveBeenCalled();
     expect(screen.getByText('ยืนยันการลบโฟลเดอร์')).toBeTruthy();
+    expect(screen.getByText(/ไม่สามารถลบโฟลเดอร์ได้ เนื่องจากยังมี 1 รายการ/)).toBeTruthy();
+    const blockedDeleteBtn = screen.getByRole('button', {
+      name: 'ยืนยันลบโฟลเดอร์',
+    }) as HTMLButtonElement;
+    expect(blockedDeleteBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'ยกเลิก' }));
+    expect(deleteDocMock).not.toHaveBeenCalled();
+
+    // Empty folder can be deleted after confirmation
+    snapshotDocsState.vault_folders = [
+      {
+        data: () => ({
+          id: 'vf_empty',
+          orgId: 'org_alpha',
+          type: 'personal',
+          name: 'โฟลเดอร์ว่าง',
+          ownerUid: 'usr_admin',
+          sharedWithUids: [],
+          sharePermissions: {},
+          createdAt: '2026-12-01T00:00:00Z',
+        }),
+      },
+    ];
+    snapshotDocsState.vault_items = [];
+    cleanup();
+    render(
+      <VaultWorkspace
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /ลบโฟลเดอร์: โฟลเดอร์ว่าง/ }));
     fireEvent.click(screen.getByRole('button', { name: 'ยืนยันลบโฟลเดอร์' }));
-    expect(await screen.findByText(/ลบโฟลเดอร์ "โฟลเดอร์เดิม" แล้ว/)).toBeTruthy();
+    expect(await screen.findByText(/ลบโฟลเดอร์ "โฟลเดอร์ว่าง" แล้ว/)).toBeTruthy();
     expect(deleteDocMock).toHaveBeenCalledTimes(1);
 
     snapshotDocsState.vault_folders = [];
@@ -867,6 +941,13 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     fireEvent.click(screen.getByRole('button', { name: /คัดลอกรหัสผ่าน \(Copy\)/ }));
 
     expect(await screen.findByText(/คัดลอกรหัสผ่านแล้ว/)).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/vault/reveal',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ orgId: 'org_alpha', itemId: 'vi_copy_test', action: 'copy' }),
+      })
+    );
     expect(writeText).toHaveBeenCalledWith('TopSecretPassword!99');
     expect(screen.queryByText('TopSecretPassword!99')).toBeNull();
     expect(screen.queryByText('HiddenNote')).toBeNull();
@@ -1045,6 +1126,314 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
 
     expect(screen.getByText('แผนงานจากห้องสนทนา')).toBeTruthy();
     expect(screen.getByText(/ส่งมาจากกระดาน: #ทั่วไป/)).toBeTruthy();
+
+    snapshotDocsState.boards = [];
+    snapshotDocsState.board_messages = [];
+  });
+
+  it('P2-10 & P2-17 & P2-14: MiceWorkspace restricts member edits to drafts, prompts PDPA consent before registration, and offers QR PNG download', async () => {
+    setDocMock.mockClear();
+    getDocMock.mockResolvedValueOnce({
+      exists: () => false,
+      data: () => ({}),
+    });
+
+    const memberDraft: CivicEvent = {
+      id: 'ev_member_draft',
+      orgId: 'org_alpha',
+      title: 'กิจกรรมร่างของสมาชิก',
+      startAt: '2099-12-20T02:00:00.000Z',
+      endAt: '2099-12-20T05:00:00.000Z',
+      startAtMs: Date.parse('2099-12-20T02:00:00.000Z'),
+      endAtMs: Date.parse('2099-12-20T05:00:00.000Z'),
+      venueName: 'ศูนย์ Change makers',
+      capacity: 30,
+      activeCount: 0,
+      registrationOpenAt: '2026-01-01T00:00:00.000Z',
+      registrationCloseAt: '2099-12-19T00:00:00.000Z',
+      flowStage: 'draft',
+      status: 'scheduled',
+      staffUids: [],
+      createdByUid: 'usr_04',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+
+    const memberPublished: CivicEvent = {
+      ...memberDraft,
+      id: 'ev_member_pub',
+      title: 'กิจกรรมเผยแพร่แล้วของสมาชิก',
+      flowStage: 'public',
+    };
+
+    const { rerender } = render(
+      <MiceWorkspace
+        mode="manage"
+        events={[memberDraft, memberPublished]}
+        posts={[]}
+        currentUid="usr_04"
+        currentDisplayName="Member Alpha"
+        orgRoleMap={{ org_alpha: 'member' }}
+        activeOrg={sampleOrg}
+        activeOrgRole="member"
+        activeOrgMembers={sampleMembers}
+        selectedEventId={null}
+        isPassView={false}
+        onNavigateEventsList={() => {}}
+        onNavigateEventDetail={() => {}}
+        onNavigateEventPass={() => {}}
+        onNavigateArticle={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    // Only 1 edit button should be present (for memberDraft, not memberPublished)
+    const editButtons = screen.getAllByRole('button', { name: 'แก้ไข' });
+    expect(editButtons.length).toBe(1);
+
+    // PDPA prompt on first registration
+    rerender(
+      <MiceWorkspace
+        mode="public"
+        events={[memberPublished]}
+        posts={[]}
+        currentUid="usr_05"
+        currentDisplayName="Web Member"
+        orgRoleMap={{}}
+        activeOrg={null}
+        activeOrgRole={null}
+        activeOrgMembers={[]}
+        selectedEventId="ev_member_pub"
+        isPassView={false}
+        onNavigateEventsList={() => {}}
+        onNavigateEventDetail={() => {}}
+        onNavigateEventPass={() => {}}
+        onNavigateArticle={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'ลงทะเบียนเข้าร่วมฟรี' })[0]);
+    expect(await screen.findByText(/ความยินยอมคุ้มครองข้อมูลส่วนบุคคล \(PDPA\)/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'ยินยอมและลงทะเบียนต่อ' }));
+    expect(setDocMock).toHaveBeenCalledWith(
+      expect.objectContaining({ __doc: 'users_private/usr_05' }),
+      expect.objectContaining({ pdpaAccepted: true, pdpaVersion: '2026-12-v1' }),
+      { merge: true }
+    );
+
+    // QR PNG download button on /pass when registration exists
+    snapshotDocsState.event_registration_doc = {
+      eventId: 'ev_member_pub',
+      orgId: 'org_alpha',
+      uid: 'usr_05',
+      displayName: 'Web Member',
+      status: 'registered',
+      qrToken: 'tok_mock_qr',
+      createdAt: '2026-12-01T00:00:00Z',
+    };
+
+    cleanup();
+    render(
+      <MiceWorkspace
+        mode="public"
+        events={[memberPublished]}
+        posts={[]}
+        currentUid="usr_05"
+        currentDisplayName="Web Member"
+        orgRoleMap={{}}
+        activeOrg={null}
+        activeOrgRole={null}
+        activeOrgMembers={[]}
+        selectedEventId="ev_member_pub"
+        isPassView={true}
+        onNavigateEventsList={() => {}}
+        onNavigateEventDetail={() => {}}
+        onNavigateEventPass={() => {}}
+        onNavigateArticle={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    expect(await screen.findByRole('link', { name: /ดาวน์โหลดบัตร QR \(PNG\)/ })).toBeTruthy();
+    snapshotDocsState.event_registration_doc = null;
+  });
+
+  it('P2-02, P2-13, P2-16: HubProjectsView validates task date range, creates expiring invites, toggles invites, and confirms member removal', async () => {
+    setDocMock.mockClear();
+    updateDocMock.mockClear();
+    deleteDocMock.mockClear();
+
+    const { rerender } = render(
+      <HubProjectsView
+        section="projects"
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        projects={[
+          {
+            id: 'proj_1',
+            orgId: 'org_alpha',
+            title: 'โครงการตรวจวันที่',
+            category: 'อาสา',
+            status: 'active',
+            ownerId: 'usr_admin',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T00:00:00Z',
+          },
+        ]}
+        tasks={[]}
+        orgMembers={sampleMembers}
+        orgInvites={[]}
+      />
+    );
+
+    fireEvent.change(screen.getByPlaceholderText(/ชื่องานย่อย/), {
+      target: { value: 'งานทดสอบช่วงวันที่' },
+    });
+    fireEvent.change(screen.getByLabelText('วันเริ่มงานใหม่'), {
+      target: { value: '2026-12-20' },
+    });
+    fireEvent.change(screen.getByLabelText('วันสิ้นสุดงานใหม่'), {
+      target: { value: '2026-12-10' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'เพิ่มงานย่อย' }));
+
+    expect(await screen.findByText('วันสิ้นสุดต้องไม่มาก่อนวันเริ่ม')).toBeTruthy();
+    expect(setDocMock).not.toHaveBeenCalled();
+
+    // Switch to Team tab
+    rerender(
+      <HubProjectsView
+        section="team"
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        projects={[]}
+        tasks={[]}
+        orgMembers={sampleMembers}
+        orgInvites={[
+          {
+            inviteCode: 'inv_existing_01',
+            orgId: 'org_alpha',
+            orgName: 'Change makers Alpha',
+            defaultRole: 'member',
+            createdBy: 'usr_admin',
+            expiresAt: '2099-12-31T00:00:00.000Z',
+            expiresAtMs: Date.parse('2099-12-31T00:00:00.000Z'),
+            isActive: true,
+            createdAt: '2026-12-01T00:00:00Z',
+          },
+        ]}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('อายุลิงก์เชิญ'), { target: { value: '30' } });
+    fireEvent.click(screen.getByRole('button', { name: /สร้างลิงก์เชิญ/ }));
+
+    expect(await screen.findByText(/อายุ 30 วัน/)).toBeTruthy();
+    expect(setDocMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        orgId: 'org_alpha',
+        isActive: true,
+        expiresAtMs: expect.any(Number),
+      })
+    );
+
+    // Deactivate invite
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดใช้งาน' }));
+    expect(updateDocMock).toHaveBeenCalledWith(
+      expect.objectContaining({ __doc: 'org_invites/inv_existing_01' }),
+      { isActive: false }
+    );
+
+    // Confirm remove member
+    const removeButtons = screen.getAllByRole('button', { name: 'ลบสมาชิก' });
+    fireEvent.click(removeButtons[0]);
+    expect(screen.getByText('ยืนยันการลบสมาชิก')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันลบสมาชิก' }));
+    expect(await screen.findByText(/ออกจากองค์กรแล้ว/)).toBeTruthy();
+    expect(deleteDocMock).toHaveBeenCalledWith(
+      expect.objectContaining({ __doc: 'organizations/org_alpha/members/usr_02' })
+    );
+  });
+
+  it('P2-12: CmsBoardsView subscribes thread replies directly by parentId so deep threads stay intact', () => {
+    queryCallsMock.length = 0;
+    snapshotDocsState.boards = [
+      {
+        data: () => ({
+          id: 'b_general',
+          orgId: 'org_alpha',
+          name: '#ทั่วไป',
+          normalizedName: 'ทั่วไป',
+          isDefault: true,
+          status: 'active',
+          createdByUid: 'usr_admin',
+          createdAt: '2026-12-01T00:00:00Z',
+        }),
+      },
+    ];
+    snapshotDocsState.board_messages = [
+      {
+        data: () => ({
+          id: 'm_root_deep',
+          orgId: 'org_alpha',
+          boardId: 'b_general',
+          parentId: null,
+          authorUid: 'usr_02',
+          authorName: 'Lead Alpha',
+          authorRole: 'lead',
+          body: 'หัวข้อสนทนาหลัก',
+          replyCount: 1,
+          createdAt: '2026-12-06T03:00:00.000Z',
+        }),
+      },
+      {
+        data: () => ({
+          id: 'm_reply_deep',
+          orgId: 'org_alpha',
+          boardId: 'b_general',
+          parentId: 'm_root_deep',
+          authorUid: 'usr_04',
+          authorName: 'Member Alpha',
+          authorRole: 'member',
+          body: 'คำตอบในเธรดที่โหลดแยก',
+          replyCount: 0,
+          createdAt: '2026-12-06T03:15:00.000Z',
+        }),
+      },
+    ];
+
+    render(
+      <CmsBoardsView
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        orgPosts={[]}
+        orgEvents={[]}
+        orgTasks={[]}
+        orgProjects={[]}
+        onNavigateLinkedPost={() => {}}
+        onNavigateLinkedEvent={() => {}}
+        onNavigateToProjects={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /1 การตอบกลับ/ }));
+    expect(screen.getByText('คำตอบในเธรดที่โหลดแยก')).toBeTruthy();
+
+    const threadQuery = queryCallsMock.find(
+      (q) =>
+        q.col === 'boards/b_general/messages' &&
+        q.clauses.some((c) => c.field === 'parentId' && c.value === 'm_root_deep')
+    );
+    expect(threadQuery).toBeTruthy();
 
     snapshotDocsState.boards = [];
     snapshotDocsState.board_messages = [];

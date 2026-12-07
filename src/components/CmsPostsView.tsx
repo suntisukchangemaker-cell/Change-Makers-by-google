@@ -350,7 +350,9 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
             createdAt: now,
             updatedAt: now,
           };
-          await setDoc(doc(db, 'org_tags', tagId), stripUndefined(newTag as unknown as Record<string, unknown>)).catch(() => undefined);
+          await setDoc(doc(db, 'org_tags', tagId), stripUndefined(newTag as unknown as Record<string, unknown>)).catch((err) => {
+            console.warn('[Posts] Failed to upsert org_tag:', err);
+          });
         }
       }
 
@@ -617,17 +619,22 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
   };
 
   const handleRestorePost = async (post: Post) => {
-    const now = new Date().toISOString();
-    const { deletedAt: _omit, ...rest } = post;
-    await setDoc(
-      doc(db, 'posts', post.id),
-      stripUndefined({
-        ...rest,
-        updatedByUid: currentUid,
-        updatedByName: currentDisplayName,
-        updatedAt: now,
-      })
-    );
+    try {
+      const now = new Date().toISOString();
+      const { deletedAt: _omit, ...rest } = post;
+      await setDoc(
+        doc(db, 'posts', post.id),
+        stripUndefined({
+          ...rest,
+          updatedByUid: currentUid,
+          updatedByName: currentDisplayName,
+          updatedAt: now,
+        })
+      );
+      setStatusMessage(`กู้คืนโพสต์ "${post.title}" แล้ว`);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'ไม่สามารถกู้คืนโพสต์ได้');
+    }
   };
 
   const handleRenameOrgTag = async () => {
@@ -637,68 +644,72 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
       setTagActionMsg(norm.error || 'ชื่อแท็กไม่ถูกต้อง');
       return;
     }
-    const batch = writeBatch(db);
-    const now = new Date().toISOString();
-    const oldNorm = tagRenameTarget.normalized;
+    try {
+      const batch = writeBatch(db);
+      const now = new Date().toISOString();
+      const oldNorm = tagRenameTarget.normalized;
 
-    // Check if merging into an existing tag in the same org
-    const mergeTarget = orgTags.find(
-      (t) =>
-        t.orgId === activeOrg.id &&
-        t.id !== tagRenameTarget.id &&
-        t.normalized === norm.normalized
-    );
-
-    if (mergeTarget) {
-      batch.delete(doc(db, 'org_tags', tagRenameTarget.id));
-    } else {
-      batch.set(
-        doc(db, 'org_tags', tagRenameTarget.id),
-        stripUndefined({
-          ...tagRenameTarget,
-          name: norm.value,
-          normalized: norm.normalized,
-          updatedAt: now,
-        })
+      // Check if merging into an existing tag in the same org
+      const mergeTarget = orgTags.find(
+        (t) =>
+          t.orgId === activeOrg.id &&
+          t.id !== tagRenameTarget.id &&
+          t.normalized === norm.normalized
       );
-    }
 
-    // Cascade update all posts in activeOrg using this tag (FR-POST-06)
-    const affectedPosts = posts.filter(
-      (p) => p.orgId === activeOrg.id && p.normalizedTags?.includes(oldNorm)
-    );
-    for (const p of affectedPosts) {
-      const replaced = p.tags.map((t) =>
-        normalizeTagInput(t).normalized === oldNorm ? norm.value : t
-      );
-      const deduped: string[] = [];
-      const seen = new Set<string>();
-      for (const t of replaced) {
-        const tn = normalizeTagInput(t).normalized;
-        if (!seen.has(tn)) {
-          seen.add(tn);
-          deduped.push(t);
-        }
+      if (mergeTarget) {
+        batch.delete(doc(db, 'org_tags', tagRenameTarget.id));
+      } else {
+        batch.set(
+          doc(db, 'org_tags', tagRenameTarget.id),
+          stripUndefined({
+            ...tagRenameTarget,
+            name: norm.value,
+            normalized: norm.normalized,
+            updatedAt: now,
+          })
+        );
       }
-      batch.set(
-        doc(db, 'posts', p.id),
-        stripUndefined({
-          ...p,
-          tags: deduped,
-          normalizedTags: deduped.map((t) => normalizeTagInput(t).normalized),
-          updatedAt: now,
-        })
-      );
-    }
 
-    await batch.commit();
-    setTagActionMsg(
-      mergeTarget
-        ? `รวมแท็ก "${tagRenameTarget.name}" เข้ากับ "${mergeTarget.name}" แล้ว`
-        : `เปลี่ยนชื่อแท็กเป็น "${norm.value}" และอัปเดต ${affectedPosts.length} โพสต์แล้ว`
-    );
-    setTagRenameTarget(null);
-    setTagRenameValue('');
+      // Cascade update all posts in activeOrg using this tag (FR-POST-06)
+      const affectedPosts = posts.filter(
+        (p) => p.orgId === activeOrg.id && p.normalizedTags?.includes(oldNorm)
+      );
+      for (const p of affectedPosts) {
+        const replaced = p.tags.map((t) =>
+          normalizeTagInput(t).normalized === oldNorm ? norm.value : t
+        );
+        const deduped: string[] = [];
+        const seen = new Set<string>();
+        for (const t of replaced) {
+          const tn = normalizeTagInput(t).normalized;
+          if (!seen.has(tn)) {
+            seen.add(tn);
+            deduped.push(t);
+          }
+        }
+        batch.set(
+          doc(db, 'posts', p.id),
+          stripUndefined({
+            ...p,
+            tags: deduped,
+            normalizedTags: deduped.map((t) => normalizeTagInput(t).normalized),
+            updatedAt: now,
+          })
+        );
+      }
+
+      await batch.commit();
+      setTagActionMsg(
+        mergeTarget
+          ? `รวมแท็ก "${tagRenameTarget.name}" เข้ากับ "${mergeTarget.name}" แล้ว`
+          : `เปลี่ยนชื่อแท็กเป็น "${norm.value}" และอัปเดต ${affectedPosts.length} โพสต์แล้ว`
+      );
+      setTagRenameTarget(null);
+      setTagRenameValue('');
+    } catch (err) {
+      setTagActionMsg(err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนชื่อแท็กได้');
+    }
   };
 
   const handleDeleteUnusedTag = async (tag: OrgTag) => {
@@ -709,10 +720,14 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
       setTagActionMsg(`ไม่สามารถลบแท็ก "${tag.name}" ได้ เนื่องจากยังมีโพสต์ใช้งานอยู่`);
       return;
     }
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'org_tags', tag.id));
-    await batch.commit();
-    setTagActionMsg(`ลบแท็ก "${tag.name}" แล้ว`);
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'org_tags', tag.id));
+      await batch.commit();
+      setTagActionMsg(`ลบแท็ก "${tag.name}" แล้ว`);
+    } catch (err) {
+      setTagActionMsg(err instanceof Error ? err.message : 'ไม่สามารถลบแท็กได้');
+    }
   };
 
   // Post Form + Live Preview View

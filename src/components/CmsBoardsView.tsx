@@ -24,6 +24,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -217,6 +218,9 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
     [boards, selectedBoardId]
   );
 
+  const [threadRepliesRemote, setThreadRepliesRemote] = useState<BoardMessage[] | null>(null);
+  const [threadRootRemote, setThreadRootRemote] = useState<BoardMessage | null>(null);
+
   // Subscribe to messages for selected board (real-time latest N, sorted oldest -> newest)
   useEffect(() => {
     if (!selectedBoardId) {
@@ -235,6 +239,48 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       setMessages(list);
     });
   }, [selectedBoardId, msgLimit]);
+
+  // Dedicated subscription for active thread replies so older threads beyond 50 messages still load completely
+  useEffect(() => {
+    if (!selectedBoardId || !activeThreadRootId) {
+      setThreadRepliesRemote(null);
+      setThreadRootRemote(null);
+      return;
+    }
+
+    let cancelled = false;
+    void getDoc(doc(db, 'boards', selectedBoardId, 'messages', activeThreadRootId))
+      .then((snap) => {
+        if (!cancelled) {
+          setThreadRootRemote(snap.exists() ? (snap.data() as BoardMessage) : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setThreadRootRemote(null);
+      });
+
+    const q = query(
+      collection(db, 'boards', selectedBoardId, 'messages'),
+      where('parentId', '==', activeThreadRootId),
+      orderBy('createdAt', 'asc')
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as BoardMessage)
+          .filter((m) => m.parentId === activeThreadRootId)
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        setThreadRepliesRemote(list);
+      },
+      () => setThreadRepliesRemote(null)
+    );
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [selectedBoardId, activeThreadRootId]);
 
   // Mark board as read when opened or when new messages arrive while viewing
   useEffect(() => {
@@ -320,12 +366,13 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
 
   const threadReplies = useMemo(() => {
     if (!activeThreadRootId) return [];
-    return messages.filter((m) => m.parentId === activeThreadRootId && !m.deletedAt);
-  }, [messages, activeThreadRootId]);
+    const source = threadRepliesRemote !== null ? threadRepliesRemote : messages;
+    return source.filter((m) => m.parentId === activeThreadRootId && !m.deletedAt);
+  }, [messages, threadRepliesRemote, activeThreadRootId]);
 
   const activeThreadRoot = useMemo(
-    () => messages.find((m) => m.id === activeThreadRootId) || null,
-    [messages, activeThreadRootId]
+    () => messages.find((m) => m.id === activeThreadRootId) || threadRootRemote || null,
+    [messages, threadRootRemote, activeThreadRootId]
   );
 
   const createCheck = canCreateNewBoard(activeBoards.length, orgRole);
@@ -573,13 +620,17 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       setComposerError(check.error || 'ข้อความไม่ถูกต้อง');
       return;
     }
-    const now = new Date().toISOString();
-    await setDoc(
-      doc(db, 'boards', selectedBoard.id, 'messages', msg.id),
-      stripUndefined({ ...msg, body: check.body, editedAt: now })
-    );
-    setEditingMsgId(null);
-    setEditingMsgText('');
+    try {
+      const now = new Date().toISOString();
+      await setDoc(
+        doc(db, 'boards', selectedBoard.id, 'messages', msg.id),
+        stripUndefined({ ...msg, body: check.body, editedAt: now })
+      );
+      setEditingMsgId(null);
+      setEditingMsgText('');
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'แก้ไขข้อความไม่สำเร็จ');
+    }
   };
 
   const handleDeleteMessage = async (msg: BoardMessage) => {
@@ -588,33 +639,37 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
     if (!canDelete) return;
     const now = new Date().toISOString();
 
-    if (msg.parentId) {
-      // Reply in thread: delete & decrement root replyCount (FR-BOARD-13)
-      await runTransaction(db, async (tx) => {
-        const parentRef = doc(db, 'boards', selectedBoard.id, 'messages', msg.parentId!);
-        const parentSnap = await tx.get(parentRef);
-        tx.delete(doc(db, 'boards', selectedBoard.id, 'messages', msg.id));
-        if (parentSnap.exists()) {
-          const pData = parentSnap.data() as BoardMessage;
-          tx.update(parentRef, { replyCount: Math.max(0, (pData.replyCount || 1) - 1) });
-        }
-      });
-      return;
-    }
+    try {
+      if (msg.parentId) {
+        // Reply in thread: delete & decrement root replyCount (FR-BOARD-13)
+        await runTransaction(db, async (tx) => {
+          const parentRef = doc(db, 'boards', selectedBoard.id, 'messages', msg.parentId!);
+          const parentSnap = await tx.get(parentRef);
+          tx.delete(doc(db, 'boards', selectedBoard.id, 'messages', msg.id));
+          if (parentSnap.exists()) {
+            const pData = parentSnap.data() as BoardMessage;
+            tx.update(parentRef, { replyCount: Math.max(0, (pData.replyCount || 1) - 1) });
+          }
+        });
+        return;
+      }
 
-    if (msg.replyCount > 0) {
-      // Root with replies: soft delete keeping thread intact (FR-BOARD-10)
-      await setDoc(
-        doc(db, 'boards', selectedBoard.id, 'messages', msg.id),
-        stripUndefined({
-          ...msg,
-          body: 'ข้อความนี้ถูกลบ',
-          links: undefined,
-          deletedAt: now,
-        })
-      );
-    } else {
-      await deleteDoc(doc(db, 'boards', selectedBoard.id, 'messages', msg.id));
+      if (msg.replyCount > 0) {
+        // Root with replies: soft delete keeping thread intact (FR-BOARD-10)
+        await setDoc(
+          doc(db, 'boards', selectedBoard.id, 'messages', msg.id),
+          stripUndefined({
+            ...msg,
+            body: 'ข้อความนี้ถูกลบ',
+            links: undefined,
+            deletedAt: now,
+          })
+        );
+      } else {
+        await deleteDoc(doc(db, 'boards', selectedBoard.id, 'messages', msg.id));
+      }
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'ลบข้อความไม่สำเร็จ');
     }
   };
 

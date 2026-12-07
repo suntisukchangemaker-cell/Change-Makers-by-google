@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   collection,
   collectionGroup,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   query,
   runTransaction,
@@ -37,13 +38,24 @@ import {
   X,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
-import { CmsBoardsView } from './components/CmsBoardsView';
-import { CmsPostsView } from './components/CmsPostsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HubProjectsView } from './components/HubProjectsView';
-import { MiceWorkspace } from './components/MiceWorkspace';
 import { NewsWeb } from './components/NewsWeb';
-import { VaultWorkspace } from './components/VaultWorkspace';
+
+const CmsBoardsView = lazy(() =>
+  import('./components/CmsBoardsView').then((m) => ({ default: m.CmsBoardsView }))
+);
+const CmsPostsView = lazy(() =>
+  import('./components/CmsPostsView').then((m) => ({ default: m.CmsPostsView }))
+);
+const HubProjectsView = lazy(() =>
+  import('./components/HubProjectsView').then((m) => ({ default: m.HubProjectsView }))
+);
+const MiceWorkspace = lazy(() =>
+  import('./components/MiceWorkspace').then((m) => ({ default: m.MiceWorkspace }))
+);
+const VaultWorkspace = lazy(() =>
+  import('./components/VaultWorkspace').then((m) => ({ default: m.VaultWorkspace }))
+);
 import {
   auth,
   db,
@@ -201,13 +213,23 @@ function parseLocation(): ParsedLocation {
 
   if (lowerPath === '/hub' || lowerPath.startsWith('/hub/')) {
     const rawTab = params.get('tab');
+    const segment = lowerPath.replace(/^\/hub\/?/, '').split('/')[0];
+    const pathTab: HubTabKey | null =
+      segment === 'posts' ||
+      segment === 'events' ||
+      segment === 'projects' ||
+      segment === 'team' ||
+      segment === 'boards'
+        ? (segment as HubTabKey)
+        : null;
     const hubTab: HubTabKey =
       rawTab === 'posts' ||
       rawTab === 'events' ||
       rawTab === 'projects' ||
-      rawTab === 'team'
+      rawTab === 'team' ||
+      rawTab === 'boards'
         ? rawTab
-        : 'boards';
+        : pathTab || 'boards';
     return {
       section: 'hub',
       newsSlug: null,
@@ -311,7 +333,7 @@ export default function App() {
 
   // Multi-Org State
   const [joinedOrgs, setJoinedOrgs] = useState<JoinedOrgEntry[]>([]);
-  const [activeOrgId, setActiveOrgId] = useState<string>(DEFAULT_ORG_ID);
+  const [activeOrgId, setActiveOrgId] = useState<string>('');
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
   const orgDropdownRef = useRef<HTMLDivElement | null>(null);
 
@@ -568,6 +590,7 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) {
       setJoinedOrgs([]);
+      setActiveOrgId('');
       return;
     }
 
@@ -607,7 +630,7 @@ export default function App() {
           }
         }
 
-        if (globalRole !== 'web_member' && !entries.some((e) => e.org.id === DEFAULT_ORG_ID)) {
+        if (globalRole === 'admin' && !entries.some((e) => e.org.id === DEFAULT_ORG_ID)) {
           try {
             const mainSnap = await getDoc(doc(db, 'organizations', DEFAULT_ORG_ID));
             const fallbackOrg = mainSnap.exists()
@@ -619,7 +642,7 @@ export default function App() {
                 uid: currentUser.uid,
                 orgId: DEFAULT_ORG_ID,
                 orgName: fallbackOrg.name,
-                role: globalRole,
+                role: 'admin',
                 displayName: currentUser.displayName,
                 joinedVia: 'direct_add',
                 joinedAt: currentUser.updatedAt,
@@ -632,7 +655,7 @@ export default function App() {
                 uid: currentUser.uid,
                 orgId: DEFAULT_ORG_ID,
                 orgName: STARTER_ORG.name,
-                role: globalRole,
+                role: 'admin',
                 displayName: currentUser.displayName,
                 joinedVia: 'direct_add',
                 joinedAt: currentUser.updatedAt,
@@ -651,9 +674,13 @@ export default function App() {
 
         setJoinedOrgs(entries);
         if (entries.length > 0) {
+          const preferredDefault =
+            entries.find((e) => e.org.id === primaryOrgId)?.org.id || entries[0].org.id;
           setActiveOrgId((prev) =>
-            entries.some((e) => e.org.id === prev) ? prev : entries[0].org.id
+            prev && entries.some((e) => e.org.id === prev) ? prev : preferredDefault
           );
+        } else {
+          setActiveOrgId('');
         }
       },
       () => undefined
@@ -730,11 +757,11 @@ export default function App() {
     };
 
     if (!currentUser) {
-      registerQuery('public', query(collection(db, 'posts'), where('flowStage', '==', 'public')));
+      registerQuery('public', query(collection(db, 'posts'), where('flowStage', '==', 'public'), limit(100)));
     } else {
       registerQuery(
         'portal',
-        query(collection(db, 'posts'), where('flowStage', 'in', ['public', 'members_portal']))
+        query(collection(db, 'posts'), where('flowStage', 'in', ['public', 'members_portal']), limit(100))
       );
 
       for (const entry of joinedOrgs) {
@@ -745,7 +772,8 @@ export default function App() {
           query(
             collection(db, 'posts'),
             where('orgId', '==', oId),
-            where('flowStage', '==', 'org_members')
+            where('flowStage', '==', 'org_members'),
+            limit(100)
           )
         );
         if (role === 'editor' || role === 'lead' || role === 'admin') {
@@ -754,7 +782,8 @@ export default function App() {
             query(
               collection(db, 'posts'),
               where('orgId', '==', oId),
-              where('flowStage', '==', 'draft')
+              where('flowStage', '==', 'draft'),
+              limit(100)
             )
           );
         } else {
@@ -764,7 +793,8 @@ export default function App() {
               collection(db, 'posts'),
               where('orgId', '==', oId),
               where('flowStage', '==', 'draft'),
-              where('authorUid', '==', currentUser.uid)
+              where('authorUid', '==', currentUser.uid),
+              limit(100)
             )
           );
         }
@@ -812,11 +842,11 @@ export default function App() {
     };
 
     if (!currentUser) {
-      registerQuery('public', query(collection(db, 'events'), where('flowStage', '==', 'public')));
+      registerQuery('public', query(collection(db, 'events'), where('flowStage', '==', 'public'), limit(100)));
     } else {
       registerQuery(
         'portal',
-        query(collection(db, 'events'), where('flowStage', 'in', ['public', 'members_portal']))
+        query(collection(db, 'events'), where('flowStage', 'in', ['public', 'members_portal']), limit(100))
       );
 
       for (const entry of joinedOrgs) {
@@ -827,7 +857,8 @@ export default function App() {
           query(
             collection(db, 'events'),
             where('orgId', '==', oId),
-            where('flowStage', '==', 'org_members')
+            where('flowStage', '==', 'org_members'),
+            limit(100)
           )
         );
         if (role === 'editor' || role === 'lead' || role === 'admin') {
@@ -836,7 +867,8 @@ export default function App() {
             query(
               collection(db, 'events'),
               where('orgId', '==', oId),
-              where('flowStage', '==', 'draft')
+              where('flowStage', '==', 'draft'),
+              limit(100)
             )
           );
         } else {
@@ -846,7 +878,8 @@ export default function App() {
               collection(db, 'events'),
               where('orgId', '==', oId),
               where('flowStage', '==', 'draft'),
-              where('createdByUid', '==', currentUser.uid)
+              where('createdByUid', '==', currentUser.uid),
+              limit(100)
             )
           );
         }
@@ -862,7 +895,7 @@ export default function App() {
   useEffect(() => {
     const targetOrgId = activeOrg?.id || DEFAULT_ORG_ID;
     const unsubTags = onSnapshot(
-      query(collection(db, 'org_tags'), where('orgId', '==', targetOrgId)),
+      query(collection(db, 'org_tags'), where('orgId', '==', targetOrgId), limit(100)),
       (snap) => {
         setOrgTags(snap.docs.map((d) => ({ ...(d.data() as OrgTag), id: d.id })));
       },
@@ -878,7 +911,7 @@ export default function App() {
     }
 
     const unsubProjects = onSnapshot(
-      query(collection(db, 'projects'), where('orgId', '==', activeOrg.id)),
+      query(collection(db, 'projects'), where('orgId', '==', activeOrg.id), limit(100)),
       (snap) => {
         setOrgProjects(snap.docs.map((d) => ({ ...(d.data() as Project), id: d.id })));
       },
@@ -886,7 +919,7 @@ export default function App() {
     );
 
     const unsubTasks = onSnapshot(
-      query(collectionGroup(db, 'tasks'), where('orgId', '==', activeOrg.id)),
+      query(collectionGroup(db, 'tasks'), where('orgId', '==', activeOrg.id), limit(200)),
       (snap) => {
         setOrgTasks(snap.docs.map((d) => ({ ...(d.data() as ProjectTask), id: d.id })));
       },
@@ -901,13 +934,19 @@ export default function App() {
       () => setOrgMembers([])
     );
 
-    const unsubInvites = onSnapshot(
-      query(collection(db, 'org_invites'), where('orgId', '==', activeOrg.id)),
-      (snap) => {
-        setOrgInvites(snap.docs.map((d) => d.data() as OrgInvite));
-      },
-      () => setOrgInvites([])
-    );
+    const isLeadOrAdmin = activeOrgRole === 'lead' || activeOrgRole === 'admin';
+    const unsubInvites = isLeadOrAdmin
+      ? onSnapshot(
+          query(collection(db, 'org_invites'), where('orgId', '==', activeOrg.id)),
+          (snap) => {
+            setOrgInvites(snap.docs.map((d) => d.data() as OrgInvite));
+          },
+          () => setOrgInvites([])
+        )
+      : (() => {
+          setOrgInvites([]);
+          return () => {};
+        })();
 
     return () => {
       unsubTags();
@@ -916,7 +955,7 @@ export default function App() {
       unsubMembers();
       unsubInvites();
     };
-  }, [activeOrg, isActiveOrgStaff]);
+  }, [activeOrg, isActiveOrgStaff, activeOrgRole]);
 
   // Load invite metadata when visiting /join/{inviteCode}
   useEffect(() => {
@@ -945,7 +984,10 @@ export default function App() {
           setInviteDoc(null);
           return;
         }
-        if (data.expiresAt && Date.parse(data.expiresAt) < Date.now()) {
+        if (
+          (typeof data.expiresAtMs === 'number' && data.expiresAtMs <= Date.now()) ||
+          (data.expiresAt && Date.parse(data.expiresAt) <= Date.now())
+        ) {
           setInviteError('ลิงก์เชิญนี้หมดอายุแล้ว กรุณาขอลิงก์ใหม่จากหัวหน้าองค์กร');
           setInviteDoc(null);
           return;
@@ -1475,28 +1517,30 @@ export default function App() {
 
             {/* System 3 (Public): MICE Events (/events | /events/:id | /events/:id/pass) */}
             {route.section === 'events' && (
-              <MiceWorkspace
-                mode="public"
-                events={allEvents}
-                posts={allPosts}
-                currentUid={currentUser?.uid || null}
-                currentDisplayName={currentUser?.displayName || ''}
-                orgRoleMap={orgRoleMap}
-                activeOrg={activeOrg}
-                activeOrgRole={activeOrgRole}
-                activeOrgMembers={orgMembers}
-                selectedEventId={route.eventId}
-                isPassView={route.eventPass}
-                onNavigateEventsList={() => navigateToPath('/events')}
-                onNavigateEventDetail={(eventId) =>
-                  navigateToPath(`/events/${encodeURIComponent(eventId)}`)
-                }
-                onNavigateEventPass={(eventId) =>
-                  navigateToPath(`/events/${encodeURIComponent(eventId)}/pass`)
-                }
-                onNavigateArticle={(slug) => navigateToPath(`/news/${encodeURIComponent(slug)}`)}
-                onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
-              />
+              <Suspense fallback={<div className="mx-auto max-w-7xl px-4 py-10 text-sm text-slate-500">กำลังโหลดหน้ากิจกรรม...</div>}>
+                <MiceWorkspace
+                  mode="public"
+                  events={allEvents}
+                  posts={allPosts}
+                  currentUid={currentUser?.uid || null}
+                  currentDisplayName={currentUser?.displayName || ''}
+                  orgRoleMap={orgRoleMap}
+                  activeOrg={activeOrg}
+                  activeOrgRole={activeOrgRole}
+                  activeOrgMembers={orgMembers}
+                  selectedEventId={route.eventId}
+                  isPassView={route.eventPass}
+                  onNavigateEventsList={() => navigateToPath('/events')}
+                  onNavigateEventDetail={(eventId) =>
+                    navigateToPath(`/events/${encodeURIComponent(eventId)}`)
+                  }
+                  onNavigateEventPass={(eventId) =>
+                    navigateToPath(`/events/${encodeURIComponent(eventId)}/pass`)
+                  }
+                  onNavigateArticle={(slug) => navigateToPath(`/news/${encodeURIComponent(slug)}`)}
+                  onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
+                />
+              </Suspense>
             )}
 
             {/* System 2 & 3 (Org Manage): CMS Multi-ORG Workspace (/hub | /hub/events) */}
@@ -1601,79 +1645,81 @@ export default function App() {
                       </div>
                     </div>
 
-                    {route.hubTab === 'boards' && (
-                      <CmsBoardsView
-                        activeOrg={activeOrg}
-                        orgRole={activeOrgRole}
-                        currentUid={currentUser.uid}
-                        currentDisplayName={currentUser.displayName}
-                        currentPhotoURL={currentUser.photoURL}
-                        orgPosts={orgPosts}
-                        orgEvents={orgEvents}
-                        orgTasks={orgTasks}
-                        orgProjects={orgProjects}
-                        onNavigateLinkedPost={(slug) =>
-                          navigateToPath(`/news/${encodeURIComponent(slug)}`)
-                        }
-                        onNavigateLinkedEvent={(eventId) =>
-                          navigateToPath(`/events/${encodeURIComponent(eventId)}`)
-                        }
-                        onNavigateToProjects={() => navigateToPath('/hub/projects')}
-                      />
-                    )}
+                    <Suspense fallback={<div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">กำลังโหลดพื้นที่ทำงาน...</div>}>
+                      {route.hubTab === 'boards' && (
+                        <CmsBoardsView
+                          activeOrg={activeOrg}
+                          orgRole={activeOrgRole}
+                          currentUid={currentUser.uid}
+                          currentDisplayName={currentUser.displayName}
+                          currentPhotoURL={currentUser.photoURL}
+                          orgPosts={orgPosts}
+                          orgEvents={orgEvents}
+                          orgTasks={orgTasks}
+                          orgProjects={orgProjects}
+                          onNavigateLinkedPost={(slug) =>
+                            navigateToPath(`/news/${encodeURIComponent(slug)}`)
+                          }
+                          onNavigateLinkedEvent={(eventId) =>
+                            navigateToPath(`/events/${encodeURIComponent(eventId)}`)
+                          }
+                          onNavigateToProjects={() => navigateToPath('/hub/projects')}
+                        />
+                      )}
 
-                    {route.hubTab === 'posts' && (
-                      <CmsPostsView
-                        activeOrg={activeOrg}
-                        orgRole={activeOrgRole}
-                        currentUid={currentUser.uid}
-                        currentDisplayName={currentUser.displayName}
-                        posts={allPosts}
-                        orgTags={effectiveTags}
-                        orgEvents={orgEvents}
-                      />
-                    )}
+                      {route.hubTab === 'posts' && (
+                        <CmsPostsView
+                          activeOrg={activeOrg}
+                          orgRole={activeOrgRole}
+                          currentUid={currentUser.uid}
+                          currentDisplayName={currentUser.displayName}
+                          posts={allPosts}
+                          orgTags={effectiveTags}
+                          orgEvents={orgEvents}
+                        />
+                      )}
 
-                    {route.hubTab === 'events' && (
-                      <MiceWorkspace
-                        mode="manage"
-                        events={allEvents}
-                        posts={allPosts}
-                        currentUid={currentUser.uid}
-                        currentDisplayName={currentUser.displayName}
-                        orgRoleMap={orgRoleMap}
-                        activeOrg={activeOrg}
-                        activeOrgRole={activeOrgRole}
-                        activeOrgMembers={orgMembers}
-                        selectedEventId={null}
-                        isPassView={false}
-                        onNavigateEventsList={() => navigateToPath('/events')}
-                        onNavigateEventDetail={(eventId) =>
-                          navigateToPath(`/events/${encodeURIComponent(eventId)}`)
-                        }
-                        onNavigateEventPass={(eventId) =>
-                          navigateToPath(`/events/${encodeURIComponent(eventId)}/pass`)
-                        }
-                        onNavigateArticle={(slug) =>
-                          navigateToPath(`/news/${encodeURIComponent(slug)}`)
-                        }
-                        onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
-                      />
-                    )}
+                      {route.hubTab === 'events' && (
+                        <MiceWorkspace
+                          mode="manage"
+                          events={allEvents}
+                          posts={allPosts}
+                          currentUid={currentUser.uid}
+                          currentDisplayName={currentUser.displayName}
+                          orgRoleMap={orgRoleMap}
+                          activeOrg={activeOrg}
+                          activeOrgRole={activeOrgRole}
+                          activeOrgMembers={orgMembers}
+                          selectedEventId={null}
+                          isPassView={false}
+                          onNavigateEventsList={() => navigateToPath('/events')}
+                          onNavigateEventDetail={(eventId) =>
+                            navigateToPath(`/events/${encodeURIComponent(eventId)}`)
+                          }
+                          onNavigateEventPass={(eventId) =>
+                            navigateToPath(`/events/${encodeURIComponent(eventId)}/pass`)
+                          }
+                          onNavigateArticle={(slug) =>
+                            navigateToPath(`/news/${encodeURIComponent(slug)}`)
+                          }
+                          onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
+                        />
+                      )}
 
-                    {(route.hubTab === 'projects' || route.hubTab === 'team') && (
-                      <HubProjectsView
-                        section={route.hubTab}
-                        activeOrg={activeOrg}
-                        orgRole={activeOrgRole}
-                        currentUid={currentUser.uid}
-                        currentDisplayName={currentUser.displayName}
-                        projects={orgProjects}
-                        tasks={orgTasks}
-                        orgMembers={orgMembers}
-                        orgInvites={orgInvites}
-                      />
-                    )}
+                      {(route.hubTab === 'projects' || route.hubTab === 'team') && (
+                        <HubProjectsView
+                          section={route.hubTab}
+                          activeOrg={activeOrg}
+                          orgRole={activeOrgRole}
+                          currentUid={currentUser.uid}
+                          currentDisplayName={currentUser.displayName}
+                          projects={orgProjects}
+                          tasks={orgTasks}
+                          orgMembers={orgMembers}
+                          orgInvites={orgInvites}
+                        />
+                      )}
+                    </Suspense>
                   </div>
                 )}
               </section>
@@ -1681,16 +1727,18 @@ export default function App() {
 
             {/* System 4: Vault (/vault) */}
             {route.section === 'vault' && (
-              <VaultWorkspace
-                currentUid={currentUser?.uid || null}
-                currentDisplayName={currentUser?.displayName || ''}
-                activeOrg={activeOrg}
-                orgRole={activeOrgRole}
-                activeOrgMembers={orgMembers}
-                onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
-                onRequireReauth={handleRequireReauth}
-                onAutoIdleSignOut={() => void handleSignOut()}
-              />
+              <Suspense fallback={<div className="mx-auto max-w-7xl px-4 py-10 text-sm text-slate-500">กำลังโหลด Vault...</div>}>
+                <VaultWorkspace
+                  currentUid={currentUser?.uid || null}
+                  currentDisplayName={currentUser?.displayName || ''}
+                  activeOrg={activeOrg}
+                  orgRole={activeOrgRole}
+                  activeOrgMembers={orgMembers}
+                  onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
+                  onRequireReauth={handleRequireReauth}
+                  onAutoIdleSignOut={() => void handleSignOut()}
+                />
+              </Suspense>
             )}
           </main>
         )}

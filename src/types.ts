@@ -64,6 +64,7 @@ export interface OrgInvite {
   defaultRole: 'member';
   createdBy: string;
   expiresAt?: string;
+  expiresAtMs?: number;
   isActive: boolean;
   createdAt: string;
 }

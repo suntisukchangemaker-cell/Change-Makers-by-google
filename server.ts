@@ -1,3 +1,5 @@
+import compression from 'compression';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
@@ -28,19 +30,32 @@ const adminApp = getApps().length
   : initializeApp({ projectId: firebaseConfig.projectId });
 const adminAuth = getAuth(adminApp);
 
+const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
+const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+  firebaseConfig.projectId
+)}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents`;
+
 const ADMIN_EMAIL = 'suntisuk.changemaker@gmail.com';
 const REAUTH_MAX_AGE_SECONDS = 300; // 5 minutes per FR-VAULT-06
+const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 // Rate limiters per SRS: Vault reveal = 10/min, Board message = 20/min
 const vaultRevealLimiter = new SlidingWindowRateLimiter(10, 60_000);
 const boardMessageLimiter = new SlidingWindowRateLimiter(20, 60_000);
 
-async function verifyBearerUser(req: express.Request): Promise<{
+interface VerifiedUser {
   uid: string;
+  token: string;
   email?: string;
   emailVerified?: boolean;
   authTime?: number;
-} | null> {
+}
+
+function isValidId(val: unknown): val is string {
+  return typeof val === 'string' && VALID_ID_RE.test(val);
+}
+
+async function verifyBearerUser(req: express.Request): Promise<VerifiedUser | null> {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return null;
   const token = header.slice('Bearer '.length).trim();
@@ -50,6 +65,7 @@ async function verifyBearerUser(req: express.Request): Promise<{
     const decoded = await adminAuth.verifyIdToken(token);
     return {
       uid: decoded.uid,
+      token,
       email: decoded.email,
       emailVerified: Boolean(decoded.email_verified),
       authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
@@ -59,31 +75,266 @@ async function verifyBearerUser(req: express.Request): Promise<{
   }
 }
 
+type FirestoreJsonValue =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { booleanValue: boolean }
+  | { nullValue: null }
+  | { arrayValue: { values?: FirestoreJsonValue[] } }
+  | { mapValue: { fields?: Record<string, FirestoreJsonValue> } };
+
+function decodeFirestoreValue(val: FirestoreJsonValue | undefined): unknown {
+  if (!val) return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return val.doubleValue;
+  if ('booleanValue' in val) return val.booleanValue;
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    return (val.arrayValue.values || []).map((v) => decodeFirestoreValue(v));
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val.mapValue.fields || {})) {
+      out[k] = decodeFirestoreValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function decodeFirestoreFields(
+  fields?: Record<string, FirestoreJsonValue>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields) return out;
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = decodeFirestoreValue(v);
+  }
+  return out;
+}
+
+function encodeFirestoreValue(val: unknown): FirestoreJsonValue {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'string') return { stringValue: val };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val)
+      ? { integerValue: String(val) }
+      : { doubleValue: val };
+  }
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => encodeFirestoreValue(item)) } };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, FirestoreJsonValue> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        fields[k] = encodeFirestoreValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function encodeFirestoreFields(
+  data: Record<string, unknown>
+): Record<string, FirestoreJsonValue> {
+  const fields: Record<string, FirestoreJsonValue> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (v !== undefined) {
+      fields[k] = encodeFirestoreValue(v);
+    }
+  }
+  return fields;
+}
+
+async function firestoreRestGetDoc(
+  docPath: string,
+  idToken: string
+): Promise<{ exists: boolean; data?: Record<string, unknown>; status: number }> {
+  const res = await fetch(`${FIRESTORE_REST_BASE}/${docPath}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  if (res.status === 404) {
+    return { exists: false, status: 404 };
+  }
+  if (!res.ok) {
+    return { exists: false, status: res.status };
+  }
+  const json = (await res.json()) as { fields?: Record<string, FirestoreJsonValue> };
+  return {
+    exists: true,
+    data: decodeFirestoreFields(json.fields),
+    status: res.status,
+  };
+}
+
+async function firestoreRestCreateDoc(
+  collectionPath: string,
+  docId: string,
+  data: Record<string, unknown>,
+  idToken: string
+): Promise<boolean> {
+  const res = await fetch(
+    `${FIRESTORE_REST_BASE}/${collectionPath}?documentId=${encodeURIComponent(docId)}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ fields: encodeFirestoreFields(data) }),
+    }
+  );
+  return res.ok;
+}
+
+async function checkVaultEligibility(
+  user: VerifiedUser,
+  orgId: string
+): Promise<{ eligible: boolean; isPlatformAdmin: boolean }> {
+  if (user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified === true) {
+    return { eligible: true, isPlatformAdmin: true };
+  }
+
+  const emptyDoc: { exists: boolean; data?: Record<string, unknown>; status: number } = {
+    exists: false,
+    status: 500,
+  };
+
+  const [adminDoc, globalRoleDoc, memberDoc] = await Promise.all([
+    firestoreRestGetDoc(`admins/${encodeURIComponent(user.uid)}`, user.token).catch(() => emptyDoc),
+    firestoreRestGetDoc(`org_roles/${encodeURIComponent(user.uid)}`, user.token).catch(() => emptyDoc),
+    firestoreRestGetDoc(
+      `organizations/${encodeURIComponent(orgId)}/members/${encodeURIComponent(user.uid)}`,
+      user.token
+    ).catch(() => emptyDoc),
+  ]);
+
+  if (adminDoc.exists || globalRoleDoc.data?.role === 'admin') {
+    return { eligible: true, isPlatformAdmin: true };
+  }
+
+  const memberRole = memberDoc.data?.role;
+  const eligible =
+    memberDoc.exists &&
+    (memberRole === 'member' ||
+      memberRole === 'editor' ||
+      memberRole === 'lead' ||
+      memberRole === 'admin');
+
+  return { eligible, isPlatformAdmin: false };
+}
+
+async function resolveActorName(user: VerifiedUser): Promise<string> {
+  const pub = await firestoreRestGetDoc(
+    `users_public/${encodeURIComponent(user.uid)}`,
+    user.token
+  ).catch(() => ({ exists: false, data: undefined }));
+  const raw =
+    (typeof pub.data?.displayName === 'string' && pub.data.displayName.trim()) ||
+    user.email ||
+    user.uid;
+  return raw.slice(0, 100);
+}
+
+async function writeServerVaultAuditLog(params: {
+  user: VerifiedUser;
+  orgId: string;
+  action: 'reveal' | 'copy' | 'access_denied';
+  result: 'success' | 'denied';
+  itemId?: string;
+  folderId?: string;
+  itemTitle?: string;
+  detail?: string;
+}): Promise<string | null> {
+  const logId = `vlog_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const actorName = await resolveActorName(params.user);
+  const payload: Record<string, unknown> = {
+    id: logId,
+    orgId: params.orgId,
+    actorUid: params.user.uid,
+    actorName,
+    action: params.action,
+    result: params.result,
+    createdAt: new Date().toISOString(),
+  };
+  if (params.itemId) payload.itemId = params.itemId;
+  if (params.folderId) payload.folderId = params.folderId;
+  if (params.itemTitle) payload.itemTitle = params.itemTitle.slice(0, 120);
+  if (params.detail) payload.detail = params.detail.slice(0, 300);
+
+  const ok = await firestoreRestCreateDoc(
+    'vault_audit_logs',
+    logId,
+    payload,
+    params.user.token
+  ).catch(() => false);
+
+  return ok ? logId : null;
+}
+
 function setNoStoreHeaders(res: express.Response): void {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
 }
 
-async function createServer() {
+export interface CreateAppOptions {
+  skipFrontend?: boolean;
+  verifyUserOverride?: (req: express.Request) => Promise<VerifiedUser | null>;
+}
+
+export async function createExpressApp(options: CreateAppOptions = {}): Promise<express.Express> {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use(compression());
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    if (process.env.NODE_ENV === 'production' || req.secure) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com https://accounts.google.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https:",
+        "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com",
+        "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+        "frame-ancestors 'self' https://aistudio.google.com https://makersuite.google.com",
+        "object-src 'none'",
+        "base-uri 'self'",
+      ].join('; ')
+    );
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
+
+  const authenticate = options.verifyUserOverride || verifyBearerUser;
 
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       backend: 'firebase',
       configured: Boolean(firebaseConfig.projectId),
-      projectId: firebaseConfig.projectId,
-      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-      adminEmail: ADMIN_EMAIL,
     });
   });
 
-  // Vault: Per-org AES-256-GCM encryption (unique 12-byte IV per field)
+  // Vault: Per-org AES-256-GCM encryption (requires Vault-eligible org membership)
   app.post('/api/vault/encrypt', async (req, res) => {
     setNoStoreHeaders(res);
-    const user = await verifyBearerUser(req);
+    const user = await authenticate(req);
     if (!user) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
@@ -96,7 +347,7 @@ async function createServer() {
       keyVersion?: number;
     };
 
-    if (!orgId || typeof orgId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(orgId)) {
+    if (!isValidId(orgId)) {
       res.status(400).json({ error: 'Valid orgId is required' });
       return;
     }
@@ -106,6 +357,15 @@ async function createServer() {
     }
     if (note !== undefined && (typeof note !== 'string' || note.length > 1000)) {
       res.status(400).json({ error: 'Note must not exceed 1000 characters' });
+      return;
+    }
+
+    const eligibility = await checkVaultEligibility(user, orgId);
+    if (!eligibility.eligible) {
+      res.status(403).json({
+        error: 'FORBIDDEN',
+        message: 'ไม่มีสิทธิ์ใช้งานคลังรหัสผ่านขององค์กรนี้',
+      });
       return;
     }
 
@@ -130,39 +390,27 @@ async function createServer() {
     }
   });
 
-  // Vault: Reveal secret (Re-auth <= 5 min, 10/min rate limit, Cache-Control: no-store)
+  // Vault: Reveal/Copy secret (Server-verified membership/folder ACL, Re-auth <= 5 min, 10/min rate limit, server-side fail-closed audit)
   app.post('/api/vault/reveal', async (req, res) => {
     setNoStoreHeaders(res);
-    const user = await verifyBearerUser(req);
+    const user = await authenticate(req);
     if (!user) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
 
-    const {
-      orgId,
-      itemId,
-      auditLogId,
-      encryptedPassword,
-      iv,
-      keyVersion,
-      encryptedNote,
-      noteIv,
-    } = req.body as {
+    const { orgId, itemId, action } = req.body as {
       orgId?: string;
       itemId?: string;
-      auditLogId?: string;
-      encryptedPassword?: string;
-      iv?: string;
-      keyVersion?: number;
-      encryptedNote?: string;
-      noteIv?: string;
+      action?: string;
     };
 
-    if (!auditLogId || typeof auditLogId !== 'string') {
-      res.status(400).json({ error: 'AUDIT_LOG_REQUIRED' });
+    if (!isValidId(orgId) || !isValidId(itemId)) {
+      res.status(400).json({ error: 'Valid orgId and itemId are required' });
       return;
     }
+
+    const auditAction: 'reveal' | 'copy' = action === 'copy' ? 'copy' : 'reveal';
 
     const nowSec = Math.floor(Date.now() / 1000);
     if (typeof user.authTime !== 'number' || nowSec - user.authTime > REAUTH_MAX_AGE_SECONDS) {
@@ -174,7 +422,18 @@ async function createServer() {
     }
 
     const limitResult = vaultRevealLimiter.consume(user.uid);
+    res.setHeader('X-RateLimit-Remaining', String(limitResult.remaining));
     if (!limitResult.allowed) {
+      res.setHeader('Retry-After', String(limitResult.retryAfterSec));
+      await writeServerVaultAuditLog({
+        user,
+        orgId,
+        itemId,
+        action: 'access_denied',
+        result: 'denied',
+        detail: 'Rate limit exceeded (10 reveals/min)',
+      }).catch(() => undefined);
+
       res.status(429).json({
         error: 'RATE_LIMITED',
         retryAfterSec: limitResult.retryAfterSec,
@@ -183,29 +442,170 @@ async function createServer() {
       return;
     }
 
+    // 1) Server-side Org Vault Eligibility check (rejects web_member and non-members)
+    const eligibility = await checkVaultEligibility(user, orgId);
+    if (!eligibility.eligible) {
+      await writeServerVaultAuditLog({
+        user,
+        orgId,
+        itemId,
+        action: 'access_denied',
+        result: 'denied',
+        detail: 'Caller is not a Vault-eligible member of this organization',
+      }).catch(() => undefined);
+
+      res.status(403).json({
+        error: 'FORBIDDEN',
+        message: 'ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่านขององค์กรนี้',
+      });
+      return;
+    }
+
+    // 2) Load vault_items/{itemId} from Firestore as verified caller
+    const itemRes = await firestoreRestGetDoc(
+      `vault_items/${encodeURIComponent(itemId)}`,
+      user.token
+    );
+    if (!itemRes.exists || !itemRes.data) {
+      if (itemRes.status === 403) {
+        await writeServerVaultAuditLog({
+          user,
+          orgId,
+          itemId,
+          action: 'access_denied',
+          result: 'denied',
+          detail: 'Folder/item read denied by security policy',
+        }).catch(() => undefined);
+        res.status(403).json({ error: 'FORBIDDEN', message: 'ไม่มีสิทธิ์เข้าถึงรายการนี้' });
+        return;
+      }
+      res.status(404).json({ error: 'NOT_FOUND', message: 'ไม่พบรายการใน Vault' });
+      return;
+    }
+
+    const itemData = itemRes.data;
+    if (itemData.orgId !== orgId || !isValidId(itemData.folderId) || itemData.deletedAt) {
+      res.status(403).json({ error: 'FORBIDDEN', message: 'รายการนี้ไม่สามารถเข้าถึงได้' });
+      return;
+    }
+
+    const folderId = itemData.folderId;
+    const itemTitle = typeof itemData.title === 'string' ? itemData.title : '';
+
+    // 3) Load vault_folders/{folderId} and enforce folder ACL on server
+    const folderRes = await firestoreRestGetDoc(
+      `vault_folders/${encodeURIComponent(folderId)}`,
+      user.token
+    );
+    if (!folderRes.exists || !folderRes.data || folderRes.data.orgId !== orgId) {
+      await writeServerVaultAuditLog({
+        user,
+        orgId,
+        itemId,
+        folderId,
+        itemTitle,
+        action: 'access_denied',
+        result: 'denied',
+        detail: 'Vault folder missing or denied',
+      }).catch(() => undefined);
+      res.status(403).json({ error: 'FORBIDDEN', message: 'ไม่มีสิทธิ์เข้าถึงโฟลเดอร์นี้' });
+      return;
+    }
+
+    const folderData = folderRes.data;
+    const isFolderOwner = folderData.ownerUid === user.uid;
+    const sharedWithUids = Array.isArray(folderData.sharedWithUids)
+      ? folderData.sharedWithUids
+      : [];
+    const isSharedTeamMember =
+      folderData.type === 'team' && sharedWithUids.includes(user.uid);
+
+    if (!isFolderOwner && !isSharedTeamMember) {
+      await writeServerVaultAuditLog({
+        user,
+        orgId,
+        itemId,
+        folderId,
+        itemTitle,
+        action: 'access_denied',
+        result: 'denied',
+        detail: 'Caller is not owner or shared member of Vault folder',
+      }).catch(() => undefined);
+      res.status(403).json({ error: 'FORBIDDEN', message: 'คุณไม่มีสิทธิ์เข้าถึงโฟลเดอร์นี้' });
+      return;
+    }
+
+    // 4) Load ciphertext directly from vault_secrets/{itemId} on server (never trust client ciphertext)
+    const secretRes = await firestoreRestGetDoc(
+      `vault_secrets/${encodeURIComponent(itemId)}`,
+      user.token
+    );
+    if (!secretRes.exists || !secretRes.data) {
+      res.status(secretRes.status === 403 ? 403 : 404).json({
+        error: secretRes.status === 403 ? 'FORBIDDEN' : 'SECRET_NOT_FOUND',
+        message: 'ไม่พบข้อมูลรหัสผ่านที่เข้ารหัสของรายการนี้',
+      });
+      return;
+    }
+
+    const secretData = secretRes.data;
     if (
-      !orgId ||
-      !itemId ||
-      typeof encryptedPassword !== 'string' ||
-      typeof iv !== 'string'
+      secretData.orgId !== orgId ||
+      secretData.folderId !== folderId ||
+      typeof secretData.encryptedPassword !== 'string' ||
+      typeof secretData.iv !== 'string'
     ) {
-      res.status(400).json({ error: 'Missing required Vault reveal parameters' });
+      res.status(400).json({ error: 'INVALID_SECRET_PAYLOAD' });
+      return;
+    }
+
+    // 5) Server-side Fail-Closed Audit Log BEFORE decrypting
+    const auditLogId = await writeServerVaultAuditLog({
+      user,
+      orgId,
+      itemId,
+      folderId,
+      itemTitle,
+      action: auditAction,
+      result: 'success',
+    });
+
+    if (!auditLogId) {
+      res.status(500).json({
+        error: 'AUDIT_LOG_FAILED',
+        message: 'ไม่สามารถบันทึก Audit Log ได้ จึงระงับการเปิดดูรหัสผ่าน (Fail-Closed)',
+      });
       return;
     }
 
     const version =
-      typeof keyVersion === 'number' && Number.isInteger(keyVersion) && keyVersion >= 1
-        ? keyVersion
+      typeof secretData.keyVersion === 'number' &&
+      Number.isInteger(secretData.keyVersion) &&
+      secretData.keyVersion >= 1
+        ? secretData.keyVersion
         : 1;
 
     try {
-      const password = decryptVaultField(encryptedPassword, iv, orgId, version);
+      const password = decryptVaultField(
+        secretData.encryptedPassword,
+        secretData.iv,
+        orgId,
+        version
+      );
       const note =
-        encryptedNote && noteIv
-          ? decryptVaultField(encryptedNote, noteIv, orgId, version)
+        typeof secretData.encryptedNote === 'string' &&
+        typeof secretData.noteIv === 'string'
+          ? decryptVaultField(
+              secretData.encryptedNote,
+              secretData.noteIv,
+              orgId,
+              version
+            )
           : undefined;
+
       res.json({
         itemId,
+        auditLogId,
         password,
         ...(note !== undefined ? { note } : {}),
         remainingInWindow: limitResult.remaining,
@@ -217,13 +617,15 @@ async function createServer() {
 
   // CMS Board: Message rate limiter (20 messages / min / user per FR-BOARD-15)
   app.post('/api/rate-limit/board-message', async (req, res) => {
-    const user = await verifyBearerUser(req);
+    const user = await authenticate(req);
     if (!user) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
     const result = boardMessageLimiter.consume(user.uid);
+    res.setHeader('X-RateLimit-Remaining', String(result.remaining));
     if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSec));
       res.status(429).json({
         error: 'RATE_LIMITED',
         retryAfterSec: result.retryAfterSec,
@@ -234,9 +636,15 @@ async function createServer() {
     res.json({ ok: true, remaining: result.remaining });
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    app.get('/@vite/client', (_req, res) => {
-      res.type('application/javascript').send(`
+  // Unknown /api routes must return 404 JSON rather than falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Not found' });
+  });
+
+  if (!options.skipFrontend) {
+    if (process.env.NODE_ENV !== 'production') {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(`
 const sheetsMap = new Map();
 export function updateStyle(id, content) {
   let style = sheetsMap.get(id);
@@ -279,33 +687,57 @@ export function injectQuery(url, queryToInject) {
 }
 export class ErrorOverlay extends HTMLElement {}
 `);
-    });
+      });
 
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        ws: false,
-      },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          ws: false,
+        },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distPath = path.resolve(__dirname, 'dist');
+      app.use(
+        '/assets',
+        express.static(path.join(distPath, 'assets'), {
+          maxAge: '1y',
+          immutable: true,
+        })
+      );
+      app.use(
+        express.static(distPath, {
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('index.html')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+          },
+        })
+      );
+      app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
   }
 
+  return app;
+}
+
+async function createServer() {
+  const app = await createExpressApp();
   const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Change makers server running on http://localhost:${PORT}`);
   });
 }
 
-createServer().catch((err) => {
-  console.error('Server failed to start:', err);
-  process.exit(1);
-});
+if (!process.env.VITEST) {
+  createServer().catch((err) => {
+    console.error('Server failed to start:', err);
+    process.exit(1);
+  });
+}

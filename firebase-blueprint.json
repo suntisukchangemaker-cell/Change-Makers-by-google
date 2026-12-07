@@ -76,6 +76,7 @@
         "defaultRole": { "type": "string", "enum": ["member"] },
         "createdBy": { "type": "string", "maxLength": 128 },
         "expiresAt": { "type": "string", "format": "date-time" },
+        "expiresAtMs": { "type": "number" },
         "isActive": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -301,7 +302,7 @@
     },
     "VaultFolder": {
       "title": "VaultFolder",
-      "description": "Personal or Team credential folder in Vault (team folders shared only with same-org non-editor members)",
+      "description": "Personal or Team credential folder in Vault (team folders shared only with same-org member and above)",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },

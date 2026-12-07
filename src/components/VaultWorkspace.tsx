@@ -24,7 +24,8 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   query,
   setDoc,
@@ -165,7 +166,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
 
   const deniedLoggedRef = useRef<string | null>(null);
 
-  // FR-VAULT-01: Log access_denied if signed-in user is ineligible (web_member or editor)
+  // FR-VAULT-01: Log access_denied if signed-in user is ineligible (web_member or non-member)
   useEffect(() => {
     if (!currentUid) return;
     if (isEligible) {
@@ -401,7 +402,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     };
   }, [isEligible, activeOrg?.id, currentUid, readableFolderKey]);
 
-  // Revocation detection (FR-VAULT-09): for admin viewing audit logs, highlight items revealed by users removed or demoted to editor
+  // Revocation detection (FR-VAULT-09): for admin viewing audit logs, highlight items revealed by users removed from the organization
   const revokedUserReveals = useMemo(() => {
     if (!isAdmin || auditLogs.length === 0) return [];
     const memberMap = new Map(activeOrgMembers.map((m) => [m.uid, m]));
@@ -409,7 +410,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     for (const log of auditLogs) {
       if (log.action !== 'reveal' || log.result !== 'success') continue;
       const member = memberMap.get(log.actorUid);
-      const lostAccess = !member || member.role === 'editor';
+      const lostAccess = !member;
       if (lostAccess && log.itemTitle) {
         const prev = alerted.get(log.actorUid) || {
           actorName: log.actorName,
@@ -456,7 +457,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     });
   }, [auditLogs, auditActorFilter, auditActionFilter, auditDateFrom, auditDateTo]);
 
-  // Access Denied view for guest / web_member / editor (FR-VAULT-01, OD-02)
+  // Access Denied view for guest / web_member / non-member (FR-VAULT-01)
   if (!currentUid) {
     return (
       <div className="mx-auto max-w-lg px-4 py-16 text-center">
@@ -486,9 +487,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
           ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่าน (Vault)
         </h1>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-          {orgRole === 'editor'
-            ? 'บทบาท editor ไม่ได้รับอนุญาตให้เข้าถึงคลังรหัสผ่าน (OD-02)'
-            : 'เฉพาะสมาชิกองค์กรบทบาท member, lead หรือ admin เท่านั้นที่ใช้งาน Vault ได้'}
+          เฉพาะสมาชิกองค์กรบทบาท member ขึ้นไป (member, editor, lead หรือ admin) เท่านั้นที่ใช้งาน Vault ได้
         </p>
       </div>
     );
@@ -649,6 +648,27 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         });
         setStatusMsg(`เก็บถาวรโฟลเดอร์ "${folder.name}" แล้ว`);
       } else {
+        const localItemsCount = items.filter((i) => i.folderId === folder.id).length;
+        if (localItemsCount > 0) {
+          setFolderActionError(
+            `ไม่สามารถลบโฟลเดอร์ได้ เนื่องจากยังมี ${localItemsCount} รายการอยู่ภายใน กรุณาย้ายหรือลบรายการทั้งหมดออกก่อน (หรือใช้ "เก็บถาวร" แทน)`
+          );
+          return;
+        }
+        const liveItemsSnap = await getDocs(
+          query(
+            collection(db, 'vault_items'),
+            where('folderId', '==', folder.id),
+            where('orgId', '==', folder.orgId),
+            limit(1)
+          )
+        );
+        if (!liveItemsSnap.empty) {
+          setFolderActionError(
+            'ไม่สามารถลบโฟลเดอร์ได้ เนื่องจากยังมีรายการอยู่ในฐานข้อมูล กรุณาย้ายหรือลบรายการทั้งหมดออกก่อน (หรือใช้ "เก็บถาวร" แทน)'
+          );
+          return;
+        }
         await deleteDoc(doc(db, 'vault_folders', folder.id));
         setStatusMsg(`ลบโฟลเดอร์ "${folder.name}" แล้ว`);
       }
@@ -766,54 +786,27 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const cachedSecret = revealedItemId === item.id ? revealedSecret : null;
-      let secret = cachedSecret;
-      if (!secret) {
-        const secSnap = await getDoc(doc(db, 'vault_secrets', item.id));
-        if (!secSnap.exists()) {
-          throw new Error('ไม่พบข้อมูลรหัสผ่านที่เข้ารหัสของรายการนี้');
-        }
-        const secData = secSnap.data() as VaultSecretPayload;
-        secret = await revealVaultSecretFailClosed({
-          orgId: item.orgId,
-          itemId: item.id,
-          folderId: item.folderId,
-          itemTitle: item.title,
-          actorUid: currentUid,
-          actorName: currentDisplayName,
-          encryptedPassword: secData.encryptedPassword,
-          iv: secData.iv,
-          keyVersion: secData.keyVersion,
-          encryptedNote: secData.encryptedNote,
-          noteIv: secData.noteIv,
-          auditAction: mode === 'copy' ? 'copy' : 'reveal',
-        });
-        if (mode === 'reveal') {
-          setRevealedItemId(item.id);
-          setRevealedSecret(secret);
-          setRevealSecondsLeft(VAULT_REVEAL_HIDE_SECONDS);
-        }
-      }
+      const secret = await revealVaultSecretFailClosed({
+        orgId: item.orgId,
+        itemId: item.id,
+        folderId: item.folderId,
+        itemTitle: item.title,
+        actorUid: currentUid,
+        actorName: currentDisplayName,
+        auditAction: mode === 'copy' ? 'copy' : 'reveal',
+      });
 
-      if (mode === 'copy') {
+      if (mode === 'reveal') {
+        setRevealedItemId(item.id);
+        setRevealedSecret(secret);
+        setRevealSecondsLeft(VAULT_REVEAL_HIDE_SECONDS);
+      } else {
         if (!navigator.clipboard?.writeText) {
           throw new Error('เบราว์เซอร์ไม่รองรับการคัดลอกอัตโนมัติ กรุณากดเปิดดูรหัสผ่านแล้วคัดลอกเอง');
         }
         await navigator.clipboard.writeText(secret.password);
         setClipboardCopiedValue(secret.password);
         setClipboardSecondsLeft(VAULT_REVEAL_HIDE_SECONDS);
-        if (cachedSecret) {
-          await writeVaultAuditLog({
-            orgId: item.orgId,
-            actorUid: currentUid,
-            actorName: currentDisplayName,
-            action: 'copy',
-            result: 'success',
-            itemId: item.id,
-            folderId: item.folderId,
-            itemTitle: item.title,
-          }).catch(() => undefined);
-        }
       }
     } catch (err) {
       if (err instanceof VaultReauthError) {
@@ -836,43 +829,49 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
 
   const handleShareMember = async () => {
     if (!showShareModal || !shareTargetUid) return;
-    const targetMember = activeOrgMembers.find((m) => m.uid === shareTargetUid);
-    const check = validateVaultShareTarget(showShareModal, targetMember, orgRole);
-    if (!check.valid) {
-      setErrorMsg(check.error || 'ไม่สามารถแชร์ให้ผู้ใช้ที่เลือกได้');
+    setErrorMsg(null);
+    try {
+      const targetMember = activeOrgMembers.find((m) => m.uid === shareTargetUid);
+      const check = validateVaultShareTarget(showShareModal, targetMember, orgRole);
+      if (!check.valid) {
+        setErrorMsg(check.error || 'ไม่สามารถแชร์ให้ผู้ใช้ที่เลือกได้');
+        await writeVaultAuditLog({
+          orgId: activeOrg.id,
+          actorUid: currentUid,
+          actorName: currentDisplayName,
+          action: 'access_denied',
+          result: 'denied',
+          folderId: showShareModal.id,
+          targetUid: shareTargetUid,
+          detail: check.error,
+        }).catch(() => undefined);
+        return;
+      }
+
+      const nextShared = Array.from(new Set([...showShareModal.sharedWithUids, shareTargetUid]));
+      const nextPerms = { ...showShareModal.sharePermissions, [shareTargetUid]: sharePerm };
+      const updated: VaultFolder = {
+        ...showShareModal,
+        sharedWithUids: nextShared,
+        sharePermissions: nextPerms,
+      };
+      await setDoc(doc(db, 'vault_folders', updated.id), stripUndefined(updated as unknown as Record<string, unknown>));
       await writeVaultAuditLog({
         orgId: activeOrg.id,
         actorUid: currentUid,
         actorName: currentDisplayName,
-        action: 'access_denied',
-        result: 'denied',
-        folderId: showShareModal.id,
+        action: 'share',
+        result: 'success',
+        folderId: updated.id,
         targetUid: shareTargetUid,
-        detail: check.error,
-      }).catch(() => undefined);
-      return;
+        detail: `Shared ${updated.name} (${sharePerm})`,
+      });
+      setShowShareModal(updated);
+      setShareTargetUid('');
+      setStatusMsg(`แชร์โฟลเดอร์ "${updated.name}" สำเร็จ`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถแชร์โฟลเดอร์ได้');
     }
-
-    const nextShared = Array.from(new Set([...showShareModal.sharedWithUids, shareTargetUid]));
-    const nextPerms = { ...showShareModal.sharePermissions, [shareTargetUid]: sharePerm };
-    const updated: VaultFolder = {
-      ...showShareModal,
-      sharedWithUids: nextShared,
-      sharePermissions: nextPerms,
-    };
-    await setDoc(doc(db, 'vault_folders', updated.id), stripUndefined(updated as unknown as Record<string, unknown>));
-    await writeVaultAuditLog({
-      orgId: activeOrg.id,
-      actorUid: currentUid,
-      actorName: currentDisplayName,
-      action: 'share',
-      result: 'success',
-      folderId: updated.id,
-      targetUid: shareTargetUid,
-      detail: `Shared ${updated.name} (${sharePerm})`,
-    });
-    setShowShareModal(updated);
-    setShareTargetUid('');
   };
 
   const handleUnshareMember = async (folder: VaultFolder, targetUid: string) => {
@@ -932,53 +931,64 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
   };
 
   const handleRestoreItem = async (item: VaultItemMeta) => {
-    const now = new Date().toISOString();
-    const { deletedAt: _omit, ...rest } = item;
-    await setDoc(
-      doc(db, 'vault_items', item.id),
-      stripUndefined({ ...rest, updatedAt: now, updatedByUid: currentUid })
-    );
-    await writeVaultAuditLog({
-      orgId: activeOrg.id,
-      actorUid: currentUid,
-      actorName: currentDisplayName,
-      action: 'restore',
-      result: 'success',
-      itemId: item.id,
-      folderId: item.folderId,
-      itemTitle: item.title,
-    });
+    setErrorMsg(null);
+    try {
+      const now = new Date().toISOString();
+      const { deletedAt: _omit, ...rest } = item;
+      await setDoc(
+        doc(db, 'vault_items', item.id),
+        stripUndefined({ ...rest, updatedAt: now, updatedByUid: currentUid })
+      );
+      await writeVaultAuditLog({
+        orgId: activeOrg.id,
+        actorUid: currentUid,
+        actorName: currentDisplayName,
+        action: 'restore',
+        result: 'success',
+        itemId: item.id,
+        folderId: item.folderId,
+        itemTitle: item.title,
+      });
+      setStatusMsg(`กู้คืนรายการ "${item.title}" แล้ว`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถกู้คืนรายการได้');
+    }
   };
 
   const handleMoveItem = async (item: VaultItemMeta, destFolderId: string) => {
+    setErrorMsg(null);
     const dest = folders.find((f) => f.id === destFolderId && f.orgId === activeOrg.id);
     if (!dest || !canEditVaultFolder(dest, currentUid, orgRole)) {
       setErrorMsg('ไม่สามารถย้ายรายการข้ามองค์กรหรือไปยังโฟลเดอร์ที่ไม่มีสิทธิ์แก้ไขได้');
       return;
     }
-    const now = new Date().toISOString();
-    await updateDoc(doc(db, 'vault_items', item.id), {
-      folderId: dest.id,
-      updatedAt: now,
-      updatedByUid: currentUid,
-    });
-    await updateDoc(doc(db, 'vault_secrets', item.id), {
-      folderId: dest.id,
-      updatedAt: now,
-    });
-    await writeVaultAuditLog({
-      orgId: activeOrg.id,
-      actorUid: currentUid,
-      actorName: currentDisplayName,
-      action: 'move',
-      result: 'success',
-      itemId: item.id,
-      folderId: dest.id,
-      itemTitle: item.title,
-    });
-    setMoveTargetFolderId('');
-    setSelectedFolderId(dest.id);
-    setStatusMsg(`ย้ายรายการไปที่โฟลเดอร์ ${dest.name} แล้ว`);
+    try {
+      const now = new Date().toISOString();
+      await updateDoc(doc(db, 'vault_items', item.id), {
+        folderId: dest.id,
+        updatedAt: now,
+        updatedByUid: currentUid,
+      });
+      await updateDoc(doc(db, 'vault_secrets', item.id), {
+        folderId: dest.id,
+        updatedAt: now,
+      });
+      await writeVaultAuditLog({
+        orgId: activeOrg.id,
+        actorUid: currentUid,
+        actorName: currentDisplayName,
+        action: 'move',
+        result: 'success',
+        itemId: item.id,
+        folderId: dest.id,
+        itemTitle: item.title,
+      });
+      setMoveTargetFolderId('');
+      setSelectedFolderId(dest.id);
+      setStatusMsg(`ย้ายรายการไปที่โฟลเดอร์ ${dest.name} แล้ว`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถย้ายรายการได้');
+    }
   };
 
   return (
@@ -1016,7 +1026,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
           <p className="flex items-center gap-1.5 font-bold">
             <AlertTriangle className="h-4 w-4 shrink-0" />
-            แจ้งเตือนการเพิกถอนสิทธิ์: พบผู้ใช้ที่ถูกถอดหรือเปลี่ยนเป็น editor เคยเปิดดูรหัสผ่านดังต่อไปนี้ (แนะนำให้เปลี่ยนรหัสผ่าน)
+            แจ้งเตือนการเพิกถอนสิทธิ์: พบผู้ใช้ที่ถูกถอดออกจากองค์กรเคยเปิดดูรหัสผ่านดังต่อไปนี้ (แนะนำให้เปลี่ยนรหัสผ่าน)
           </p>
           <ul className="mt-1.5 list-disc pl-5">
             {revokedUserReveals.map((r) => (
@@ -1835,7 +1845,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Team Folder Share Modal (excludes editor per OD-02 & FR-VAULT-08) */}
+      {/* Team Folder Share Modal (member and above: member, editor, lead, admin) */}
       {showShareModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
           <div className="w-full max-w-md space-y-4 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
@@ -1858,9 +1868,9 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 onChange={(e) => setShareTargetUid(e.target.value)}
                 className="min-h-[44px] flex-1 rounded-lg border border-slate-300 px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
               >
-                <option value="">เลือกสมาชิกในองค์กร (ยกเว้น editor)...</option>
+                <option value="">เลือกสมาชิกในองค์กร...</option>
                 {activeOrgMembers
-                  .filter((m) => m.uid !== showShareModal.ownerUid && m.role !== 'editor')
+                  .filter((m) => m.uid !== showShareModal.ownerUid)
                   .map((m) => (
                     <option key={m.uid} value={m.uid}>
                       {m.displayName || m.uid} ({m.role})
@@ -1962,10 +1972,10 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             </p>
             {folderActionConfirm.type === 'delete' &&
               items.some((i) => i.folderId === folderActionConfirm.folder.id) && (
-                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-                  หมายเหตุ: โฟลเดอร์นี้ยังมี{' '}
+                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+                  ไม่สามารถลบโฟลเดอร์ได้ เนื่องจากยังมี{' '}
                   {items.filter((i) => i.folderId === folderActionConfirm.folder.id).length}{' '}
-                  รายการอยู่ภายใน กรุณาย้ายหรือลบรายการก่อนหากยังต้องการใช้งานต่อ
+                  รายการ (รวมถึงในถังขยะ) อยู่ในโฟลเดอร์นี้ กรุณาย้ายหรือลบรายการทั้งหมดออกก่อน หรือใช้ "เก็บถาวร" แทน
                 </p>
               )}
             {folderActionError && (
@@ -1987,7 +1997,11 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
               </button>
               <button
                 type="button"
-                disabled={folderActionBusy}
+                disabled={
+                  folderActionBusy ||
+                  (folderActionConfirm.type === 'delete' &&
+                    items.some((i) => i.folderId === folderActionConfirm.folder.id))
+                }
                 onClick={() => void handleConfirmFolderAction()}
                 className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold text-white disabled:opacity-50 ${
                   folderActionConfirm.type === 'delete' ? 'bg-rose-600' : 'bg-amber-600'

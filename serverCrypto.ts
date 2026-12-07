@@ -1,11 +1,32 @@
 import crypto from 'crypto';
 
+let ephemeralDevSecret: Buffer | null = null;
+let warnedDevKey = false;
+
 function getMasterSecret(overrideSecret?: string): Buffer {
-  const raw =
-    overrideSecret ||
-    process.env.VAULT_ENCRYPTION_KEY ||
-    'civichub-dev-vault-master-key-change-in-prod';
-  return crypto.createHash('sha256').update(raw, 'utf8').digest();
+  if (overrideSecret && overrideSecret.trim().length > 0) {
+    return crypto.createHash('sha256').update(overrideSecret, 'utf8').digest();
+  }
+
+  const envSecret = process.env.VAULT_ENCRYPTION_KEY?.trim();
+  if (envSecret && envSecret.length > 0) {
+    return crypto.createHash('sha256').update(envSecret, 'utf8').digest();
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('VAULT_ENCRYPTION_KEY environment variable is required in production');
+  }
+
+  if (!ephemeralDevSecret) {
+    ephemeralDevSecret = crypto.randomBytes(32);
+    if (!warnedDevKey && process.env.NODE_ENV !== 'test') {
+      warnedDevKey = true;
+      console.warn(
+        '[Vault] VAULT_ENCRYPTION_KEY is not set; using an ephemeral dev key for this process only.'
+      );
+    }
+  }
+  return ephemeralDevSecret;
 }
 
 export function deriveOrgVaultKey(
@@ -83,10 +104,24 @@ export class SlidingWindowRateLimiter {
   private readonly hits = new Map<string, number[]>();
   private readonly maxCount: number;
   private readonly windowMs: number;
+  private readonly maxKeys: number;
 
-  constructor(maxCount: number, windowMs: number) {
+  constructor(maxCount: number, windowMs: number, maxKeys = 10_000) {
     this.maxCount = maxCount;
     this.windowMs = windowMs;
+    this.maxKeys = maxKeys;
+  }
+
+  private pruneExpired(nowMs: number): void {
+    const cutoff = nowMs - this.windowMs;
+    for (const [k, timestamps] of this.hits.entries()) {
+      const fresh = timestamps.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) {
+        this.hits.delete(k);
+      } else if (fresh.length !== timestamps.length) {
+        this.hits.set(k, fresh);
+      }
+    }
   }
 
   consume(key: string, nowMs = Date.now()): {
@@ -94,6 +129,14 @@ export class SlidingWindowRateLimiter {
     remaining: number;
     retryAfterSec: number;
   } {
+    if (this.hits.size >= this.maxKeys && !this.hits.has(key)) {
+      this.pruneExpired(nowMs);
+      if (this.hits.size >= this.maxKeys) {
+        const oldestKey = this.hits.keys().next().value;
+        if (oldestKey !== undefined) this.hits.delete(oldestKey);
+      }
+    }
+
     const cutoff = nowMs - this.windowMs;
     const prev = (this.hits.get(key) || []).filter((ts) => ts > cutoff);
     if (prev.length >= this.maxCount) {

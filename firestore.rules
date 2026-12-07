@@ -93,10 +93,10 @@ service cloud.firestore {
       );
     }
 
-    // Vault Eligible Member: strictly rejects guest, web_member, and editor (OD-02)
+    // Vault Eligible Member: member and above (member, editor, lead, admin); rejects guest and web_member
     function isVaultEligibleMember(orgId) {
       return isPlatformAdmin() || (
-        isOrgMember(orgId) && orgRole(orgId) in ['member', 'lead', 'admin']
+        isOrgMember(orgId) && orgRole(orgId) in ['member', 'editor', 'lead', 'admin']
       );
     }
 
@@ -191,13 +191,14 @@ service cloud.firestore {
 
     function isValidOrgInvite(data, inviteCode) {
       return data.keys().hasAll(['inviteCode', 'orgId', 'orgName', 'defaultRole', 'createdBy', 'isActive', 'createdAt'])
-        && data.keys().hasOnly(['inviteCode', 'orgId', 'orgName', 'defaultRole', 'createdBy', 'expiresAt', 'isActive', 'createdAt'])
+        && data.keys().hasOnly(['inviteCode', 'orgId', 'orgName', 'defaultRole', 'createdBy', 'expiresAt', 'expiresAtMs', 'isActive', 'createdAt'])
         && data.inviteCode == inviteCode && isValidId(data.inviteCode)
         && isValidId(data.orgId)
         && data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120
         && data.defaultRole == 'member'
         && isValidId(data.createdBy)
         && (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 60))
+        && (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs > 0))
         && data.isActive is bool
         && data.createdAt is string && data.createdAt.size() <= 60;
     }
@@ -401,6 +402,7 @@ service cloud.firestore {
         && (!('assigneeNames' in data) || (data.assigneeNames is list && data.assigneeNames.size() <= 50))
         && (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 40))
         && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 40))
+        && (!('startDate' in data) || !('endDate' in data) || data.startDate == '' || data.endDate == '' || data.endDate >= data.startDate)
         && isValidId(data.createdBy)
         && data.createdAt is string && data.createdAt.size() <= 60
         && data.updatedAt is string && data.updatedAt.size() <= 60;
@@ -470,8 +472,8 @@ service cloud.firestore {
     }
 
     match /org_roles/{uid} {
-      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isTeamStaffGlobal());
-      allow list: if isTeamStaffGlobal();
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
       allow create: if isValidId(uid) && isSignedIn() && isValidOrgRole(incoming(), uid) && (
         isPlatformAdmin() ||
         (request.auth.uid == uid && incoming().role in ['web_member', 'public'])
@@ -484,8 +486,13 @@ service cloud.firestore {
           incoming().role == 'member' && (
             (
               'inviteCode' in incoming() &&
+              isValidId(incoming().inviteCode) &&
               exists(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)) &&
-              get(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)).data.isActive == true
+              get(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)).data.isActive == true &&
+              (
+                !('expiresAtMs' in get(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)).data) ||
+                get(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)).data.expiresAtMs > request.time.toMillis()
+              )
             ) ||
             (
               (!('primaryOrgId' in get(/databases/$(database)/documents/users_public/$(uid)).data) || get(/databases/$(database)/documents/users_public/$(uid)).data.primaryOrgId == null) &&
@@ -498,7 +505,12 @@ service cloud.firestore {
     }
 
     match /organizations/{orgId} {
-      allow get: if isValidId(orgId) && isSignedIn();
+      allow get: if isValidId(orgId) && isSignedIn() && (
+        orgId == 'org_changemakers_main' ||
+        existing().ownerUid == request.auth.uid ||
+        isOrgMember(orgId) ||
+        isPlatformAdmin()
+      );
       allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || isOrgMember(existing().id) || isPlatformAdmin());
       allow create: if isValidId(orgId) && isSignedIn()
         && isValidOrganization(incoming(), orgId)
@@ -540,9 +552,14 @@ service cloud.firestore {
               request.auth.uid == uid &&
               incoming().joinedVia == 'invite_link' &&
               'inviteCode' in incoming() &&
+              isValidId(incoming().inviteCode) &&
               exists(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)) &&
               get(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)).data.orgId == orgId &&
               get(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)).data.isActive == true &&
+              (
+                !('expiresAtMs' in get(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)).data) ||
+                get(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)).data.expiresAtMs > request.time.toMillis()
+              ) &&
               incoming().role == get(/databases/$(database)/documents/org_invites/$(incoming().inviteCode)).data.defaultRole
             )
           );
@@ -550,7 +567,9 @@ service cloud.firestore {
           && isValidOrgMember(incoming(), uid, orgId)
           && incoming().uid == existing().uid && incoming().orgId == existing().orgId
           && isOrgAdmin(orgId);
-        allow delete: if isValidId(orgId) && isValidId(uid) && isSignedIn() && (isOrgAdmin(orgId) || request.auth.uid == uid);
+        allow delete: if isValidId(orgId) && isValidId(uid) && isSignedIn()
+          && get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerUid != uid
+          && (isOrgAdmin(orgId) || request.auth.uid == uid);
       }
     }
 
@@ -560,7 +579,7 @@ service cloud.firestore {
 
     match /org_invites/{inviteCode} {
       allow get: if isValidId(inviteCode) && isSignedIn();
-      allow list: if isSignedIn() && isTeamStaffGlobal();
+      allow list: if isSignedIn() && isOrgLeadOrAdmin(existing().orgId);
       allow create: if isValidId(inviteCode) && isSignedIn()
         && isValidOrgInvite(incoming(), inviteCode)
         && incoming().createdBy == request.auth.uid
@@ -576,7 +595,7 @@ service cloud.firestore {
     // 4. Unified Users
     match /users_public/{uid} {
       allow get: if isValidId(uid) && isSignedIn();
-      allow list: if isTeamStaffGlobal();
+      allow list: if isPlatformAdmin();
       allow create: if isValidId(uid) && isSignedIn() && request.auth.uid == uid && isValidUserPublic(incoming(), uid);
       allow update: if isValidId(uid) && isSignedIn()
         && (request.auth.uid == uid || isPlatformAdmin())
@@ -674,7 +693,17 @@ service cloud.firestore {
         )
         && (
           incoming().status == 'archived' ||
-          getAfter(/databases/$(database)/documents/organizations/$(incoming().orgId)).data.activeBoardCount <= 10
+          (
+            !exists(/databases/$(database)/documents/organizations/$(incoming().orgId)) &&
+            incoming().isDefault == true &&
+            getAfter(/databases/$(database)/documents/organizations/$(incoming().orgId)).data.activeBoardCount == 1
+          ) ||
+          (
+            exists(/databases/$(database)/documents/organizations/$(incoming().orgId)) &&
+            getAfter(/databases/$(database)/documents/organizations/$(incoming().orgId)).data.activeBoardCount <= 10 &&
+            getAfter(/databases/$(database)/documents/organizations/$(incoming().orgId)).data.activeBoardCount ==
+              get(/databases/$(database)/documents/organizations/$(incoming().orgId)).data.activeBoardCount + 1
+          )
         );
       allow update: if isValidId(boardId)
         && isValidBoard(incoming(), boardId)
@@ -805,13 +834,37 @@ service cloud.firestore {
             incoming().activeCount == existing().activeCount
           ) ||
           (
+            isOrgAdmin(existing().orgId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['activeCount', 'updatedAt']) &&
+            incoming().activeCount >= 0 &&
+            incoming().activeCount <= existing().capacity
+          ) ||
+          (
             isSignedIn() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['activeCount', 'updatedAt']) &&
+            incoming().activeCount >= 0 &&
             incoming().activeCount <= existing().capacity &&
-            (incoming().activeCount == existing().activeCount + 1 || incoming().activeCount == existing().activeCount - 1) &&
             (
               existing().flowStage in ['public', 'members_portal'] ||
               (existing().flowStage == 'org_members' && isOrgTeamStaff(existing().orgId))
+            ) &&
+            (
+              (
+                incoming().activeCount == existing().activeCount + 1 &&
+                (
+                  !exists(/databases/$(database)/documents/events/$(eventId)/registrations/$(request.auth.uid)) ||
+                  get(/databases/$(database)/documents/events/$(eventId)/registrations/$(request.auth.uid)).data.status == 'cancelled'
+                ) &&
+                existsAfter(/databases/$(database)/documents/events/$(eventId)/registrations/$(request.auth.uid)) &&
+                getAfter(/databases/$(database)/documents/events/$(eventId)/registrations/$(request.auth.uid)).data.status == 'registered'
+              ) ||
+              (
+                incoming().activeCount == existing().activeCount - 1 &&
+                exists(/databases/$(database)/documents/events/$(eventId)/registrations/$(request.auth.uid)) &&
+                get(/databases/$(database)/documents/events/$(eventId)/registrations/$(request.auth.uid)).data.status == 'registered' &&
+                existsAfter(/databases/$(database)/documents/events/$(eventId)/registrations/$(request.auth.uid)) &&
+                getAfter(/databases/$(database)/documents/events/$(eventId)/registrations/$(request.auth.uid)).data.status == 'cancelled'
+              )
             )
           )
         );
@@ -905,7 +958,11 @@ service cloud.firestore {
               )
             )
           );
-        allow delete: if isValidId(eventId) && isValidId(uid) && isOrgAdmin(existing().orgId);
+        allow delete: if isValidId(eventId) && isValidId(uid) && isOrgAdmin(existing().orgId) && (
+          existing().status == 'cancelled' ||
+          getAfter(/databases/$(database)/documents/events/$(eventId)).data.activeCount ==
+            get(/databases/$(database)/documents/events/$(eventId)).data.activeCount - 1
+        );
       }
     }
 

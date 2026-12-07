@@ -1,5 +1,0 @@
-{
-  "summary": "Updated Spec Requirement renaming Web 1/2/3 to เว็บข่าว (Portal), เว็บบริหารกลุ่ม (Org), and เว็บจัดเก็บแอคเคาท์ (Vault), and scoped Portal Google Calendar integration strictly to read/edit/write (no delete).",
-  "updatedAt": "2026-12-02T17:33:27.847798318Z",
-  "userFacing": true
-}

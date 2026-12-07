@@ -341,10 +341,10 @@ describe('System 3: MICE Events, Check-in Window, QR & Calendar (SRS TC-MICE)', 
 });
 
 describe('System 4: Vault RBAC, Fail-Closed Reveal & Search (SRS TC-VAULT)', () => {
-  it('TC-VAULT-01 & 11: excludes editor and web_member from Vault and blocks sharing to editor', () => {
+  it('TC-VAULT-01 & 11: allows member and above (including editor) in Vault and blocks web_member / cross-org sharing', () => {
     expect(isRoleEligibleForVault('web_member')).toBe(false);
-    expect(isRoleEligibleForVault('editor')).toBe(false);
     expect(isRoleEligibleForVault('member')).toBe(true);
+    expect(isRoleEligibleForVault('editor')).toBe(true);
     expect(isRoleEligibleForVault('lead')).toBe(true);
     expect(isRoleEligibleForVault('admin')).toBe(true);
 
@@ -373,7 +373,7 @@ describe('System 4: Vault RBAC, Fail-Closed Reveal & Search (SRS TC-VAULT)', () 
       joinedAt: '2026-12-01T00:00:00Z',
     };
 
-    expect(validateVaultShareTarget(teamFolder, editorTarget, 'lead').valid).toBe(false);
+    expect(validateVaultShareTarget(teamFolder, editorTarget, 'lead').valid).toBe(true);
     expect(validateVaultShareTarget(teamFolder, crossOrgMember, 'lead').valid).toBe(false);
   });
 

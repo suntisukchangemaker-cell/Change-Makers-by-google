@@ -22,9 +22,11 @@ import QRCode from 'qrcode';
 import {
   collection,
   doc,
+  getDoc,
   onSnapshot,
   runTransaction,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import type {
   CivicEvent,
@@ -139,6 +141,12 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   const [cancelReasonInput, setCancelReasonInput] = useState('');
   const [manageRosterEventId, setManageRosterEventId] = useState<string | null>(null);
   const [sharedEventId, setSharedEventId] = useState<string | null>(null);
+  const [pdpaPromptEvent, setPdpaPromptEvent] = useState<CivicEvent | null>(null);
+  const [pdpaBusy, setPdpaBusy] = useState(false);
+  const [pdpaError, setPdpaError] = useState<string | null>(null);
+  const processQrCheckInRef = useRef<
+    (event: CivicEvent, rawQrOrUid: string, byUid?: boolean) => Promise<void>
+  >(async () => {});
 
   const handleShareEvent = async (event: CivicEvent) => {
     const url = buildEventShareUrl(event.id);
@@ -257,7 +265,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               const code = jsQR(imgData.data, imgData.width, imgData.height);
               if (code?.data) {
                 setCameraActive(false);
-                void handleProcessQrCheckIn(targetManageEvent, code.data);
+                void processQrCheckInRef.current(targetManageEvent, code.data);
                 return;
               }
             }
@@ -280,16 +288,8 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   }, [cameraActive, targetManageEvent?.id]);
 
   // Atomic Register Transaction (FR-MICE-04, FR-MICE-05, TC-MICE-06)
-  const handleRegister = async (event: CivicEvent) => {
-    if (!currentUid) {
-      onRequireLogin(`/events/${event.id}`);
-      return;
-    }
-    if (event.flowStage === 'org_members' && (!orgRoleMap[event.orgId] || orgRoleMap[event.orgId] === 'web_member')) {
-      setActionError('กิจกรรมนี้จำกัดเฉพาะสมาชิกขององค์กรเท่านั้น');
-      return;
-    }
-
+  const performRegistration = async (event: CivicEvent) => {
+    if (!currentUid) return;
     setActionBusy(true);
     setActionError(null);
     setActionMsg(null);
@@ -340,6 +340,61 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       setActionError(err instanceof Error ? err.message : 'ลงทะเบียนไม่สำเร็จ');
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  const handleRegister = async (event: CivicEvent) => {
+    if (!currentUid) {
+      onRequireLogin(`/events/${event.id}`);
+      return;
+    }
+    if (event.flowStage === 'org_members' && (!orgRoleMap[event.orgId] || orgRoleMap[event.orgId] === 'web_member')) {
+      setActionError('กิจกรรมนี้จำกัดเฉพาะสมาชิกขององค์กรเท่านั้น');
+      return;
+    }
+
+    setActionError(null);
+    try {
+      const privSnap = await getDoc(doc(db, 'users_private', currentUid));
+      if (!privSnap.exists() || privSnap.data()?.pdpaAccepted !== true) {
+        setPdpaError(null);
+        setPdpaPromptEvent(event);
+        return;
+      }
+    } catch {
+      // Proceed to PDPA prompt if unable to read prior consent
+      setPdpaError(null);
+      setPdpaPromptEvent(event);
+      return;
+    }
+
+    await performRegistration(event);
+  };
+
+  const handleAcceptPdpaAndRegister = async () => {
+    if (!currentUid || !pdpaPromptEvent) return;
+    setPdpaBusy(true);
+    setPdpaError(null);
+    try {
+      const now = new Date().toISOString();
+      await setDoc(
+        doc(db, 'users_private', currentUid),
+        stripUndefined({
+          uid: currentUid,
+          pdpaAccepted: true,
+          pdpaVersion: '2026-12-v1',
+          pdpaAcceptedAt: now,
+          updatedAt: now,
+        }),
+        { merge: true }
+      );
+      const targetEvent = pdpaPromptEvent;
+      setPdpaPromptEvent(null);
+      await performRegistration(targetEvent);
+    } catch (err) {
+      setPdpaError(err instanceof Error ? err.message : 'บันทึกความยินยอมไม่สำเร็จ');
+    } finally {
+      setPdpaBusy(false);
     }
   };
 
@@ -425,18 +480,42 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     }
 
     const now = new Date().toISOString();
-    await setDoc(
-      doc(db, 'events', event.id, 'registrations', matchedReg.uid),
-      stripUndefined({
-        ...matchedReg,
-        status: 'checked_in',
-        checkedInAt: now,
-        checkedInByUid: currentUid,
-      })
-    );
-    setManualQrInput('');
+    try {
+      await setDoc(
+        doc(db, 'events', event.id, 'registrations', matchedReg.uid),
+        stripUndefined({
+          ...matchedReg,
+          status: 'checked_in',
+          checkedInAt: now,
+          checkedInByUid: currentUid,
+        })
+      );
+      setManualQrInput('');
+      setActionError(null);
+      setActionMsg(`เช็กอินสำเร็จ: ${matchedReg.displayName} (${formatDateTimeDDMMYYYY(now)})`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'บันทึกการเช็กอินไม่สำเร็จ');
+    }
+  };
+
+  processQrCheckInRef.current = handleProcessQrCheckIn;
+
+  const handleReconcileActiveCount = async (event: CivicEvent, actualCount: number) => {
+    if (activeOrgRole !== 'admin') return;
+    setActionBusy(true);
     setActionError(null);
-    setActionMsg(`เช็กอินสำเร็จ: ${matchedReg.displayName} (${formatDateTimeDDMMYYYY(now)})`);
+    setActionMsg(null);
+    try {
+      await updateDoc(doc(db, 'events', event.id), {
+        activeCount: Math.max(0, Math.min(event.capacity, actualCount)),
+        updatedAt: new Date().toISOString(),
+      });
+      setActionMsg(`ปรับปรุงยอดผู้ลงทะเบียนให้ตรงกับรายชื่อจริง (${actualCount} คน) แล้ว`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'ปรับปรุงยอดผู้ลงทะเบียนไม่สำเร็จ');
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   const handleDownloadIcs = (event: CivicEvent) => {
@@ -591,18 +670,26 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
 
   const handleCancelWholeEvent = async () => {
     if (!cancelEventTarget || !cancelReasonInput.trim()) return;
-    const now = new Date().toISOString();
-    await setDoc(
-      doc(db, 'events', cancelEventTarget.id),
-      stripUndefined({
-        ...cancelEventTarget,
-        status: 'cancelled',
-        cancelReason: sanitizePlainText(cancelReasonInput).slice(0, 300),
-        updatedAt: now,
-      })
-    );
-    setCancelEventTarget(null);
-    setCancelReasonInput('');
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const now = new Date().toISOString();
+      await setDoc(
+        doc(db, 'events', cancelEventTarget.id),
+        stripUndefined({
+          ...cancelEventTarget,
+          status: 'cancelled',
+          cancelReason: sanitizePlainText(cancelReasonInput).slice(0, 300),
+          updatedAt: now,
+        })
+      );
+      setCancelEventTarget(null);
+      setCancelReasonInput('');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'ยกเลิกกิจกรรมไม่สำเร็จ');
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   // =========================================================================
@@ -719,6 +806,16 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               <div className="mt-6 flex w-full flex-col gap-2">
                 {selectedEvent.status === 'scheduled' && myRegistration.status !== 'cancelled' && (
                   <>
+                    {qrDataUrl && (
+                      <a
+                        href={qrDataUrl}
+                        download={`qr-pass-${selectedEvent.id}.png`}
+                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700"
+                      >
+                        <Download className="h-4 w-4" />
+                        ดาวน์โหลดบัตร QR (PNG)
+                      </a>
+                    )}
                     <a
                       href={buildGoogleCalendarUrl(selectedEvent)}
                       target="_blank"
@@ -1029,6 +1126,44 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               )}
             </div>
           </div>
+
+          {/* PDPA Consent Bottom Sheet / Modal before first registration */}
+          {pdpaPromptEvent && (
+            <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+              <div className="w-full space-y-4 rounded-t-3xl border border-slate-200 bg-white p-6 shadow-xl sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900">
+                <div className="mx-auto h-1 w-10 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" />
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  ความยินยอมคุ้มครองข้อมูลส่วนบุคคล (PDPA)
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  Change makers จะบันทึกชื่อแสดงผลและข้อมูลการเข้าร่วมกิจกรรมของคุณเพื่อออกบัตร QR Pass และตรวจสอบสิทธิ์หน้างานตามนโยบาย PDPA เวอร์ชัน 2026-12-v1 (สามารถยกเลิกการลงทะเบียนได้ก่อนเวลาเริ่มงาน)
+                </p>
+                {pdpaError && (
+                  <p className="rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
+                    {pdpaError}
+                  </p>
+                )}
+                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                  <button
+                    type="button"
+                    disabled={pdpaBusy}
+                    onClick={() => setPdpaPromptEvent(null)}
+                    className="min-h-[44px] rounded-xl border border-slate-300 px-4 text-sm font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    ไม่ยินยอม / ปิด
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pdpaBusy}
+                    onClick={() => void handleAcceptPdpaAndRegister()}
+                    className="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {pdpaBusy ? 'กำลังบันทึก...' : 'ยินยอมและลงทะเบียนต่อ'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       );
     }
@@ -1350,7 +1485,12 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       )}
 
       {/* Roster & Check-In Desk Panel */}
-      {targetManageEvent && (
+      {targetManageEvent && (() => {
+        const actualActiveCount = roster.filter(
+          (r) => r.status === 'registered' || r.status === 'checked_in'
+        ).length;
+        const countMismatch = actualActiveCount !== targetManageEvent.activeCount;
+        return (
         <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
             <div>
@@ -1358,10 +1498,20 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                 รายชื่อผู้ลงทะเบียน & เช็กอิน: {targetManageEvent.title}
               </h3>
               <p className="text-xs text-slate-500">
-                ลงทะเบียน {targetManageEvent.activeCount}/{targetManageEvent.capacity} คน
+                ลงทะเบียน {targetManageEvent.activeCount}/{targetManageEvent.capacity} คน · รายชื่อใช้งานจริง {actualActiveCount} คน
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {activeOrgRole === 'admin' && countMismatch && (
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => void handleReconcileActiveCount(targetManageEvent, actualActiveCount)}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
+                >
+                  ปรับยอดที่นั่งให้ตรงจริง ({actualActiveCount})
+                </button>
+              )}
               {canExportCsv && (
                 <button
                   type="button"
@@ -1474,7 +1624,8 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             <p className="text-xs text-slate-500">เฉพาะ editor ขึ้นไปหรือ staffUids เท่านั้นที่ดูรายชื่อผู้ลงทะเบียนได้</p>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Org Events List */}
       <div className="space-y-3">
@@ -1522,7 +1673,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   )}
                 </button>
               )}
-              {(canPublishEvent || ev.createdByUid === currentUid) && (
+              {(canPublishEvent || (ev.createdByUid === currentUid && ev.flowStage === 'draft')) && (
                 <button
                   type="button"
                   onClick={() => openEditEventForm(ev)}

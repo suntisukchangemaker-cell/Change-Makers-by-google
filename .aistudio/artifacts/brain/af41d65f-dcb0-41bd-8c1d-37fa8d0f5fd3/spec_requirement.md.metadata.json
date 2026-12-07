@@ -1,5 +1,0 @@
-{
-  "summary": "เอกสาร Software Requirements Specification (Spec Requirement) ฉบับปัจจุบันของแพลตฟอร์ม Change makers (CivicHub Unified Platform) ครอบคลุมสถาปัตยกรรมระบบ, ระบบบัญชี/Multi-Org/RBAC, ข้อกำหนดของทั้ง 3 เว็บ (เว็บข่าว Portal, เว็บบริหารกลุ่ม Org/Hub, เว็บจัดเก็บแอคเคาท์ Vault), มาตรฐานรูปแบบวันที่ dd/mm/yyyy, Google Calendar/Drive Integration, โครงสร้าง Firestore Schema & Security Rules, Backend Express APIs และรายการ Test Coverage ปัจจุบัน",
-  "updatedAt": "2026-12-06T12:18:09.897015488Z",
-  "userFacing": true
-}

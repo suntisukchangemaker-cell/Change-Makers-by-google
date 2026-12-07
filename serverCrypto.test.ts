@@ -48,4 +48,25 @@ describe('Vault Server Crypto & Rate Limiting (SRS SEC-VAULT & NFR-10)', () => {
     const twentyFirst = limiter.consume('usr_04', baseMs + 2_000);
     expect(twentyFirst.allowed).toBe(false);
   });
+
+  it('P1-04: fails closed in production when VAULT_ENCRYPTION_KEY is unset and succeeds when configured', () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevKey = process.env.VAULT_ENCRYPTION_KEY;
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.VAULT_ENCRYPTION_KEY;
+      expect(() => encryptVaultField('Secret123', 'org_alpha', 1)).toThrow(
+        /VAULT_ENCRYPTION_KEY/
+      );
+
+      process.env.VAULT_ENCRYPTION_KEY = 'prod-test-strong-secret-key';
+      const enc = encryptVaultField('Secret123', 'org_alpha', 1);
+      expect(decryptVaultField(enc.ciphertext, enc.iv, 'org_alpha', 1)).toBe('Secret123');
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevKey === undefined) delete process.env.VAULT_ENCRYPTION_KEY;
+      else process.env.VAULT_ENCRYPTION_KEY = prevKey;
+    }
+  });
 });

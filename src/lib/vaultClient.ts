@@ -14,7 +14,12 @@ export const VAULT_REVEAL_HIDE_SECONDS = 30;
 export const VAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 
 export function isRoleEligibleForVault(orgRole: OrgRoleType | null | undefined): boolean {
-  return orgRole === 'member' || orgRole === 'lead' || orgRole === 'admin';
+  return (
+    orgRole === 'member' ||
+    orgRole === 'editor' ||
+    orgRole === 'lead' ||
+    orgRole === 'admin'
+  );
 }
 
 export function canReadVaultFolder(
@@ -63,8 +68,8 @@ export function validateVaultShareTarget(
   if (!targetMember || targetMember.orgId !== folder.orgId) {
     return { valid: false, error: 'แชร์ได้เฉพาะสมาชิกในองค์กรเดียวกันเท่านั้น' };
   }
-  if (targetMember.role === 'editor') {
-    return { valid: false, error: 'ไม่สามารถแชร์ Vault ให้บทบาท editor ได้ (OD-02)' };
+  if (!isRoleEligibleForVault(targetMember.role)) {
+    return { valid: false, error: 'สมาชิกต้องมีสิทธิ์ตั้งแต่ระดับ member ขึ้นไปจึงจะแชร์ Vault ได้' };
   }
   return { valid: true };
 }
@@ -219,7 +224,8 @@ export class VaultRateLimitError extends Error {
 }
 
 /**
- * Fail-closed reveal: ALWAYS records reveal audit log FIRST; if logging fails, aborts immediately (TC-VAULT-07).
+ * Fail-closed reveal: server verifies org membership + folder ACL, writes audit log fail-closed,
+ * and decrypts ciphertext fetched directly from Firestore.
  */
 export async function revealVaultSecretFailClosed(params: {
   orgId: string;
@@ -228,9 +234,9 @@ export async function revealVaultSecretFailClosed(params: {
   itemTitle: string;
   actorUid: string;
   actorName: string;
-  encryptedPassword: string;
-  iv: string;
-  keyVersion: number;
+  encryptedPassword?: string;
+  iv?: string;
+  keyVersion?: number;
   encryptedNote?: string;
   noteIv?: string;
   auditAction?: 'reveal' | 'copy';
@@ -239,21 +245,23 @@ export async function revealVaultSecretFailClosed(params: {
   const token = await getFirebaseIdToken();
   if (!token) throw new Error('กรุณาเข้าสู่ระบบก่อนเปิดดูรหัสผ่าน');
 
-  const logger = params.auditWriter || writeVaultAuditLog;
-  let auditLogId: string;
-  try {
-    auditLogId = await logger({
-      orgId: params.orgId,
-      actorUid: params.actorUid,
-      actorName: params.actorName,
-      action: params.auditAction || 'reveal',
-      result: 'success',
-      itemId: params.itemId,
-      folderId: params.folderId,
-      itemTitle: params.itemTitle,
-    });
-  } catch {
-    throw new Error('ไม่สามารถบันทึก Audit Log ได้ จึงระงับการเปิดดูรหัสผ่าน (Fail-Closed)');
+  const action = params.auditAction || 'reveal';
+
+  if (params.auditWriter) {
+    try {
+      await params.auditWriter({
+        orgId: params.orgId,
+        actorUid: params.actorUid,
+        actorName: params.actorName,
+        action,
+        result: 'success',
+        itemId: params.itemId,
+        folderId: params.folderId,
+        itemTitle: params.itemTitle,
+      });
+    } catch {
+      throw new Error('ไม่สามารถบันทึก Audit Log ได้ จึงระงับการเปิดดูรหัสผ่าน (Fail-Closed)');
+    }
   }
 
   const res = await fetch('/api/vault/reveal', {
@@ -265,12 +273,7 @@ export async function revealVaultSecretFailClosed(params: {
     body: JSON.stringify({
       orgId: params.orgId,
       itemId: params.itemId,
-      auditLogId,
-      encryptedPassword: params.encryptedPassword,
-      iv: params.iv,
-      keyVersion: params.keyVersion,
-      encryptedNote: params.encryptedNote,
-      noteIv: params.noteIv,
+      action,
     }),
   });
 
@@ -287,17 +290,6 @@ export async function revealVaultSecretFailClosed(params: {
   }
 
   if (res.status === 429 && data.error === 'RATE_LIMITED') {
-    await logger({
-      orgId: params.orgId,
-      actorUid: params.actorUid,
-      actorName: params.actorName,
-      action: 'access_denied',
-      result: 'denied',
-      itemId: params.itemId,
-      folderId: params.folderId,
-      itemTitle: params.itemTitle,
-      detail: 'Rate limit exceeded (10 reveals/min)',
-    }).catch(() => undefined);
     throw new VaultRateLimitError(
       data.retryAfterSec || 60,
       data.message || 'เปิดดูรหัสผ่านเกินกำหนด 10 ครั้งต่อนาที กรุณารอสักครู่'
