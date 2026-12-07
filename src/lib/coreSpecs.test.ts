@@ -1,0 +1,540 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('./firebase', () => ({
+  auth: { currentUser: { uid: 'usr_04', getIdToken: async () => 'mock-token' } },
+  db: {},
+  stripUndefined: (x: unknown) => x,
+  getFirebaseIdToken: async () => 'mock-token',
+}));
+
+import type {
+  Board,
+  BoardMessage,
+  CivicEvent,
+  OrgMember,
+  Post,
+  VaultFolder,
+  VaultItemMeta,
+} from '../types';
+import {
+  MAX_IMAGE_BYTES,
+  isSafeHttpUrl,
+  sanitizePlainText,
+  sanitizePostBlocks,
+  validateImageFileMetadata,
+} from './sanitize';
+import {
+  addTagToList,
+  canEditPost,
+  canSoftDeletePost,
+  canViewPostByUrl,
+  canViewPostOnNewsWeb,
+  normalizeTagInput,
+  validatePostInput,
+} from './postUtils';
+import {
+  canCreateNewBoard,
+  computeBoardUnreadCount,
+  validateBoardInput,
+  validateBoardMessageBody,
+  validateThreadTarget,
+} from './boardUtils';
+import {
+  buildGoogleCalendarUrl,
+  buildIcsContent,
+  canSelfCancelRegistration,
+  getEventPhase,
+  isWithinCheckInWindow,
+  parseScannedQrToken,
+  validateEventInput,
+} from './eventUtils';
+import {
+  VaultReauthError,
+  filterVaultItems,
+  isItemRestorable,
+  isRoleEligibleForVault,
+  revealVaultSecretFailClosed,
+  validateVaultShareTarget,
+} from './vaultClient';
+import {
+  CANONICAL_APP_ORIGIN,
+  buildEventShareUrl,
+  buildPostShareUrl,
+  shareOrCopyLink,
+} from './shareUtils';
+import {
+  parseArticleTextToBlocks,
+  postBlocksToEditorState,
+  tokenizeInlineRichText,
+} from './postContentParser';
+
+describe('System 1 & 2: Sanitize, Posts & Tags (SRS TD-POST / TD-TAG)', () => {
+  it('TC-POST-10: strips XSS payloads and blocks dangerous URL schemes', () => {
+    expect(sanitizePlainText('<script>alert(1)</script>หัวข้อข่าว')).toBe('หัวข้อข่าว');
+    expect(sanitizePlainText('<img src=x onerror=alert(1)>ข้อความ')).toBe('ข้อความ');
+    expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeHttpUrl('https://changemakers.local/report')).toBe(true);
+
+    const blocks = sanitizePostBlocks([
+      { id: '1', type: 'link', url: 'javascript:alert(1)', linkLabel: 'คลิก' },
+      { id: '2', type: 'paragraph', text: '<script>evil()</script>เนื้อหาจริง' },
+    ]);
+    expect(blocks[0].url).toBe('');
+    expect(blocks[1].text).toBe('เนื้อหาจริง');
+  });
+
+  it('TC-POST-09 & B5: enforces 5 MiB (5,242,880 B) limit and blocks .exe / .svg', () => {
+    expect(
+      validateImageFileMetadata({ name: 'cover.jpg', size: MAX_IMAGE_BYTES, type: 'image/jpeg' }).valid
+    ).toBe(true);
+    expect(
+      validateImageFileMetadata({ name: 'cover.jpg', size: MAX_IMAGE_BYTES + 1, type: 'image/jpeg' }).valid
+    ).toBe(false);
+    expect(
+      validateImageFileMetadata({ name: 'malware.exe', size: 1024, type: 'application/octet-stream' }).valid
+    ).toBe(false);
+    expect(
+      validateImageFileMetadata({ name: 'vector.svg', size: 1024, type: 'image/svg+xml' }).valid
+    ).toBe(false);
+  });
+
+  it('TD-TAG: strips #, deduplicates case-insensitively, blocks invalid chars and 6th tag', () => {
+    expect(normalizeTagInput('  #สิ่งแวดล้อม  ')).toMatchObject({
+      valid: true,
+      value: 'สิ่งแวดล้อม',
+      normalized: 'สิ่งแวดล้อม',
+    });
+    expect(normalizeTagInput('#Clean@2026').valid).toBe(false);
+
+    let tags: string[] = [];
+    for (const raw of ['#สิ่งแวดล้อม', 'Urban-Green', 'อาสา', 'Policy', 'Civic Tech']) {
+      const res = addTagToList(tags, raw);
+      expect(res.ok).toBe(true);
+      tags = res.tags;
+    }
+    expect(addTagToList(tags, 'urban-green').ok).toBe(false);
+    expect(addTagToList(tags, 'Sixth Tag').ok).toBe(false);
+  });
+
+  it('TD-POST-B: enforces title/subtitle/publisher/caption boundaries', () => {
+    expect(
+      validatePostInput({
+        title: '1234',
+        publisherName: 'ทีมข่าว',
+        category: 'ข่าวสาร',
+        body: [{ id: 'b1', type: 'paragraph', text: 'ok' }],
+        tags: [],
+      }).errors.title
+    ).toBeTruthy();
+
+    expect(
+      validatePostInput({
+        title: 'หัวข้อข่าวถูกต้องครบ 5 ตัว',
+        subtitle: 'ก'.repeat(221),
+        publisherName: 'A',
+        coverCaption: 'ค'.repeat(151),
+        category: 'ข่าวสาร',
+        body: [{ id: 'b1', type: 'paragraph', text: 'ok' }],
+        tags: [],
+      }).errors
+    ).toMatchObject({
+      subtitle: expect.any(String),
+      publisherName: expect.any(String),
+      coverCaption: expect.any(String),
+    });
+  });
+
+  it('TC-NEWS-02 / TC-POST-05: enforces FlowStage visibility & member reviewRequested lock', () => {
+    const basePost: Post = {
+      id: 'p1',
+      orgId: 'org_alpha',
+      authorUid: 'usr_04',
+      authorName: 'Member',
+      publisherName: 'Org Alpha',
+      title: 'บทความทดสอบ',
+      category: 'ข่าวสาร',
+      body: [{ id: '1', type: 'paragraph', text: 'hello' }],
+      tags: [],
+      normalizedTags: [],
+      flowStage: 'draft',
+      slug: 'test-post-1',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+
+    expect(canViewPostOnNewsWeb({ ...basePost, flowStage: 'public' }, false)).toBe(true);
+    expect(canViewPostOnNewsWeb({ ...basePost, flowStage: 'members_portal' }, false)).toBe(false);
+    expect(canViewPostOnNewsWeb({ ...basePost, flowStage: 'members_portal' }, true)).toBe(true);
+    expect(canViewPostOnNewsWeb({ ...basePost, flowStage: 'org_members' }, true)).toBe(false);
+
+    expect(canViewPostByUrl({ ...basePost, flowStage: 'org_members' }, 'usr_05', 'web_member')).toBe('not_found');
+    expect(canViewPostByUrl({ ...basePost, flowStage: 'org_members' }, 'usr_04', 'member')).toBe('allowed');
+
+    expect(canEditPost(basePost, 'usr_04', 'member')).toBe(true);
+    expect(canEditPost({ ...basePost, reviewRequested: true }, 'usr_04', 'member')).toBe(false);
+    expect(canEditPost({ ...basePost, reviewRequested: true }, 'usr_03', 'editor')).toBe(true);
+    expect(canSoftDeletePost(basePost, 'usr_04', 'member')).toBe(true);
+    expect(canSoftDeletePost({ ...basePost, flowStage: 'public' }, 'usr_04', 'member')).toBe(false);
+  });
+});
+
+describe('System 2: Slack-like Boards & 1-Level Threads (SRS TC-BOARD)', () => {
+  const existingBoards: Board[] = [
+    {
+      id: 'b_general',
+      orgId: 'org_alpha',
+      name: '#ทั่วไป',
+      normalizedName: 'ทั่วไป',
+      isDefault: true,
+      status: 'active',
+      createdByUid: 'usr_01',
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ];
+
+  it('TC-BOARD-01..06: protects #ทั่วไป rename, checks duplicate, enforces 10-board cap & role', () => {
+    expect(
+      validateBoardInput({
+        name: 'ทั่วไปใหม่',
+        existingBoards,
+        excludeBoardId: 'b_general',
+        isDefault: true,
+      }).valid
+    ).toBe(false);
+
+    expect(canCreateNewBoard(9, 'editor').allowed).toBe(false);
+    expect(canCreateNewBoard(9, 'lead').allowed).toBe(true);
+    expect(canCreateNewBoard(10, 'admin').allowed).toBe(false);
+  });
+
+  it('TC-BOARD-07..09: enforces 2000-char limit, whitespace check, 1-level thread & unread counts', () => {
+    expect(validateBoardMessageBody('   \n  ').valid).toBe(false);
+    expect(validateBoardMessageBody('ก'.repeat(2000)).valid).toBe(true);
+    expect(validateBoardMessageBody('ก'.repeat(2001)).valid).toBe(false);
+
+    const rootMsg: BoardMessage = {
+      id: 'm1',
+      orgId: 'org_alpha',
+      boardId: 'b_general',
+      parentId: null,
+      authorUid: 'usr_02',
+      authorName: 'Lead',
+      authorRole: 'lead',
+      body: 'สวัสดี',
+      replyCount: 1,
+      createdAt: '2026-12-05T10:00:00Z',
+    };
+    const replyMsg: BoardMessage = {
+      ...rootMsg,
+      id: 'm2',
+      parentId: 'm1',
+      createdAt: '2026-12-05T11:00:00Z',
+    };
+
+    expect(validateThreadTarget(rootMsg).valid).toBe(true);
+    expect(validateThreadTarget(replyMsg).valid).toBe(false);
+    expect(computeBoardUnreadCount([rootMsg, replyMsg], '2026-12-05T09:00:00Z', 'usr_04')).toBe(1);
+    expect(computeBoardUnreadCount([rootMsg], '2026-12-05T10:00:00Z', 'usr_04')).toBe(0);
+  });
+});
+
+describe('System 3: MICE Events, Check-in Window, QR & Calendar (SRS TC-MICE)', () => {
+  const baseEvent: CivicEvent = {
+    id: 'ev_01',
+    orgId: 'org_alpha',
+    title: 'อาสาเก็บขยะชุมชน',
+    startAt: '2026-12-20T02:00:00.000Z',
+    endAt: '2026-12-20T05:00:00.000Z',
+    startAtMs: Date.parse('2026-12-20T02:00:00.000Z'),
+    endAtMs: Date.parse('2026-12-20T05:00:00.000Z'),
+    venueName: 'สวนลุมพินี',
+    capacity: 2,
+    activeCount: 1,
+    registrationOpenAt: '2026-12-01T00:00:00.000Z',
+    registrationCloseAt: '2026-12-19T16:59:00.000Z',
+    flowStage: 'public',
+    status: 'scheduled',
+    staffUids: ['usr_04'],
+    createdByUid: 'usr_02',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  it('TC-MICE-01 & 09: validates schedule, positive integer capacity, and activeCount floor', () => {
+    expect(
+      validateEventInput({
+        title: 'งานอาสา',
+        startAt: '2026-12-20T05:00:00Z',
+        endAt: '2026-12-20T02:00:00Z',
+        venueName: 'สวนสาธารณะ',
+        capacity: 1.5,
+        registrationOpenAt: '2026-12-01T00:00:00Z',
+        registrationCloseAt: '2026-12-19T00:00:00Z',
+        existingActiveCount: 5,
+      }).errors
+    ).toMatchObject({
+      schedule: expect.any(String),
+      capacity: expect.any(String),
+    });
+
+    expect(
+      validateEventInput({
+        title: 'งานอาสาชุมชน',
+        startAt: '2026-12-20T02:00:00Z',
+        endAt: '2026-12-20T05:00:00Z',
+        venueName: 'สวนสาธารณะ',
+        capacity: 4,
+        registrationOpenAt: '2026-12-01T00:00:00Z',
+        registrationCloseAt: '2026-12-19T00:00:00Z',
+        existingActiveCount: 5,
+      }).errors.capacity
+    ).toBeTruthy();
+  });
+
+  it('determines all 6 event phases accurately', () => {
+    expect(getEventPhase(baseEvent, Date.parse('2026-11-25T00:00:00Z')).phase).toBe('upcoming_open');
+    expect(getEventPhase(baseEvent, Date.parse('2026-12-10T00:00:00Z')).phase).toBe('open');
+    expect(getEventPhase({ ...baseEvent, activeCount: 2 }, Date.parse('2026-12-10T00:00:00Z')).phase).toBe('full');
+    expect(getEventPhase(baseEvent, Date.parse('2026-12-20T00:00:00Z')).phase).toBe('closed');
+    expect(getEventPhase(baseEvent, Date.parse('2026-12-21T00:00:00Z')).phase).toBe('ended');
+    expect(getEventPhase({ ...baseEvent, status: 'cancelled' }).phase).toBe('cancelled');
+  });
+
+  it('TC-MICE-06..08 & 12: checks self-cancel cutoff, [startAt - 2h, endAt] check-in window, QR mismatch & Calendar/ICS UTC', () => {
+    const reg = {
+      eventId: 'ev_01',
+      orgId: 'org_alpha',
+      uid: 'usr_05',
+      displayName: 'Web User',
+      status: 'registered' as const,
+      qrToken: 'CMK-EV01-ABC',
+      createdAt: '2026-12-05T00:00:00Z',
+    };
+    expect(canSelfCancelRegistration(baseEvent, reg, Date.parse('2026-12-19T12:00:00Z')).allowed).toBe(true);
+    expect(canSelfCancelRegistration(baseEvent, reg, Date.parse('2026-12-20T02:01:00Z')).allowed).toBe(false);
+
+    expect(isWithinCheckInWindow(baseEvent, Date.parse('2026-12-19T23:59:00Z')).allowed).toBe(false);
+    expect(isWithinCheckInWindow(baseEvent, Date.parse('2026-12-20T00:00:00Z')).allowed).toBe(true);
+    expect(isWithinCheckInWindow(baseEvent, Date.parse('2026-12-20T05:01:00Z')).allowed).toBe(false);
+
+    expect(parseScannedQrToken('{"eventId":"ev_other","qrToken":"TOK"}', 'ev_01').valid).toBe(false);
+    expect(parseScannedQrToken('{"eventId":"ev_01","qrToken":"CMK-EV01-ABC"}', 'ev_01')).toMatchObject({
+      valid: true,
+      token: 'CMK-EV01-ABC',
+    });
+
+    expect(buildGoogleCalendarUrl(baseEvent)).toContain('20261220T020000Z%2F20261220T050000Z');
+    const ics = buildIcsContent(baseEvent);
+    expect(ics).toContain('DTSTART:20261220T020000Z');
+    expect(ics).toContain('DTEND:20261220T050000Z');
+  });
+});
+
+describe('System 4: Vault RBAC, Fail-Closed Reveal & Search (SRS TC-VAULT)', () => {
+  it('TC-VAULT-01 & 11: excludes editor and web_member from Vault and blocks sharing to editor', () => {
+    expect(isRoleEligibleForVault('web_member')).toBe(false);
+    expect(isRoleEligibleForVault('editor')).toBe(false);
+    expect(isRoleEligibleForVault('member')).toBe(true);
+    expect(isRoleEligibleForVault('lead')).toBe(true);
+    expect(isRoleEligibleForVault('admin')).toBe(true);
+
+    const teamFolder: VaultFolder = {
+      id: 'vf_02',
+      orgId: 'org_alpha',
+      type: 'team',
+      name: 'บัญชีโซเชียลกลาง',
+      ownerUid: 'usr_02',
+      sharedWithUids: ['usr_04'],
+      sharePermissions: { usr_04: 'use' },
+      createdAt: '2026-12-01T00:00:00Z',
+    };
+    const editorTarget: OrgMember = {
+      uid: 'usr_03',
+      orgId: 'org_alpha',
+      role: 'editor',
+      joinedVia: 'direct_add',
+      joinedAt: '2026-12-01T00:00:00Z',
+    };
+    const crossOrgMember: OrgMember = {
+      uid: 'usr_06',
+      orgId: 'org_beta',
+      role: 'member',
+      joinedVia: 'direct_add',
+      joinedAt: '2026-12-01T00:00:00Z',
+    };
+
+    expect(validateVaultShareTarget(teamFolder, editorTarget, 'lead').valid).toBe(false);
+    expect(validateVaultShareTarget(teamFolder, crossOrgMember, 'lead').valid).toBe(false);
+  });
+
+  it('TC-VAULT-05 & 09: searches ONLY title/username/url and checks 30-day restore cutoff', () => {
+    const items: VaultItemMeta[] = [
+      {
+        id: 'vi_1',
+        folderId: 'vf_1',
+        orgId: 'org_alpha',
+        title: 'Facebook Page',
+        username: 'social@alpha.org',
+        url: 'https://business.facebook.com',
+        keyVersion: 1,
+        createdByUid: 'usr_01',
+        updatedAt: '2026-12-01T00:00:00Z',
+        updatedByUid: 'usr_01',
+      },
+    ];
+    expect(filterVaultItems(items, 'facebook')).toHaveLength(1);
+    expect(filterVaultItems(items, 'SuperSecretPassword')).toHaveLength(0);
+
+    const freshDeleted: VaultItemMeta = { ...items[0], deletedAt: '2026-12-01T00:00:00Z' };
+    expect(isItemRestorable(freshDeleted, Date.parse('2026-12-15T00:00:00Z'))).toBe(true);
+    expect(isItemRestorable(freshDeleted, Date.parse('2027-01-10T00:00:00Z'))).toBe(false);
+  });
+
+  it('TC-VAULT-07: aborts reveal fail-closed if audit log cannot be written & throws VaultReauthError cleanly', async () => {
+    await expect(
+      revealVaultSecretFailClosed({
+        orgId: 'org_alpha',
+        itemId: 'vi_1',
+        folderId: 'vf_1',
+        itemTitle: 'Page Login',
+        actorUid: 'usr_04',
+        actorName: 'Member',
+        encryptedPassword: 'v2:abc:def',
+        iv: 'iv123',
+        keyVersion: 1,
+        auditWriter: async () => {
+          throw new Error('Firestore permission denied');
+        },
+      })
+    ).rejects.toThrow('Fail-Closed');
+
+    expect(new VaultReauthError().name).toBe('VaultReauthError');
+  });
+});
+
+describe('Canonical Share Links (change-makers.ai.studio)', () => {
+  it('builds canonical post & event share URLs and handles Web Share + AbortError + clipboard fallback', async () => {
+    expect(CANONICAL_APP_ORIGIN).toBe('https://change-makers.ai.studio');
+    expect(buildPostShareUrl('open-volunteer-urban-green-survey-01')).toBe(
+      'https://change-makers.ai.studio/news/open-volunteer-urban-green-survey-01'
+    );
+    expect(buildPostShareUrl('ข่าว อาสา')).toBe(
+      'https://change-makers.ai.studio/news/%E0%B8%82%E0%B9%88%E0%B8%B2%E0%B8%A7%20%E0%B8%AD%E0%B8%B2%E0%B8%AA%E0%B8%B2'
+    );
+    expect(buildEventShareUrl('ev_01')).toBe(
+      'https://change-makers.ai.studio/events/ev_01'
+    );
+
+    const shareMock = vi.fn(async () => {});
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'share', {
+      value: shareMock,
+      configurable: true,
+    });
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // 1) Native navigator.share succeeds
+    await expect(
+      shareOrCopyLink({
+        url: buildEventShareUrl('ev_01'),
+        title: 'อาสาเก็บขยะชุมชน',
+      })
+    ).resolves.toBe('shared');
+    expect(shareMock).toHaveBeenCalledWith({
+      title: 'อาสาเก็บขยะชุมชน',
+      text: undefined,
+      url: 'https://change-makers.ai.studio/events/ev_01',
+    });
+    expect(writeText).not.toHaveBeenCalled();
+
+    // 2) User cancels share sheet -> AbortError propagates without clipboard overwrite
+    shareMock.mockRejectedValueOnce(new DOMException('User cancelled', 'AbortError'));
+    await expect(
+      shareOrCopyLink({
+        url: buildEventShareUrl('ev_01'),
+        title: 'อาสาเก็บขยะชุมชน',
+      })
+    ).rejects.toThrow();
+    expect(writeText).not.toHaveBeenCalled();
+
+    // 3) Blocked/unsupported navigator.share -> falls back cleanly to clipboard copy
+    shareMock.mockRejectedValueOnce(new DOMException('Blocked in iframe', 'NotAllowedError'));
+    const outcome = await shareOrCopyLink({
+      url: buildPostShareUrl('open-volunteer-urban-green-survey-01'),
+      title: 'เปิดรับอาสา',
+    });
+    expect(outcome).toBe('copied');
+    expect(writeText).toHaveBeenCalledWith(
+      'https://change-makers.ai.studio/news/open-volunteer-urban-green-survey-01'
+    );
+  });
+
+  it('Smart Facebook-style postContentParser parses natural Thai posts, pastes, and round-trips blocks safely', () => {
+    const rawText = [
+      '## กำหนดการกิจกรรมอาสา',
+      '',
+      'วันเสาร์ที่ 12 ธันวาคม 2569\nเวลา 08.00–12.00 น. ณ **สวนเบญจกิติ**',
+      '',
+      '• เตรียมขวดน้ำส่วนตัว',
+      '- สวมรองเท้าผ้าใบ',
+      '',
+      '[[รูปที่ 1]]',
+      '',
+      'https://change-makers.ai.studio/events/ev_01',
+    ].join('\n');
+
+    const blocks = parseArticleTextToBlocks(rawText, [
+      {
+        slot: 1,
+        id: 'img_1',
+        imageUrl: 'data:image/jpeg;base64,abc',
+        altText: 'ภาพกิจกรรม',
+        isDecorative: false,
+      },
+    ]);
+
+    expect(blocks.map((b) => b.type)).toEqual([
+      'heading2',
+      'paragraph',
+      'bullet_list',
+      'image',
+      'link',
+    ]);
+    expect(blocks[1].text).toContain('วันเสาร์ที่ 12 ธันวาคม 2569\nเวลา 08.00–12.00 น.');
+    expect(blocks[2].items).toEqual(['เตรียมขวดน้ำส่วนตัว', 'สวมรองเท้าผ้าใบ']);
+    expect(blocks[3]).toMatchObject({ type: 'image', altText: 'ภาพกิจกรรม' });
+    expect(blocks[4]).toMatchObject({
+      type: 'link',
+      url: 'https://change-makers.ai.studio/events/ev_01',
+    });
+
+    const roundTrip = postBlocksToEditorState(blocks);
+    expect(roundTrip.inlineImages).toHaveLength(1);
+    expect(roundTrip.bodyText).toContain('[[รูปที่ 1]]');
+    expect(roundTrip.bodyText).toContain('## กำหนดการกิจกรรมอาสา');
+  });
+
+  it('tokenizeInlineRichText parses bold, markdown links, and bare URLs while stripping XSS', () => {
+    const tokens = tokenizeInlineRichText(
+      'ร่วมงาน **อาสาชุมชน** ดูที่ [เว็บไซต์](https://change-makers.ai.studio/events) หรือ https://example.com <script>alert(1)</script>'
+    );
+    expect(tokens.some((t) => t.type === 'bold' && t.value === 'อาสาชุมชน')).toBe(true);
+    expect(
+      tokens.some(
+        (t) =>
+          t.type === 'link' &&
+          t.label === 'เว็บไซต์' &&
+          t.url === 'https://change-makers.ai.studio/events'
+      )
+    ).toBe(true);
+    expect(
+      tokens.some((t) => t.type === 'link' && t.url === 'https://example.com')
+    ).toBe(true);
+    expect(JSON.stringify(tokens)).not.toContain('<script>');
+  });
+});
+

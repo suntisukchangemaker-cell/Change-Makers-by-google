@@ -2,7 +2,7 @@
   "entities": {
     "UserPublic": {
       "title": "UserPublic",
-      "description": "Public display identity shared across all 3 apps with 1-person-1-primary-org tracking",
+      "description": "Shared identity across News Web, CMS, MICE, and Vault with 1-person-1-primary-org tracking",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -17,7 +17,7 @@
     },
     "UserPrivate": {
       "title": "UserPrivate",
-      "description": "Isolated PII and PDPA consent record for unified user account",
+      "description": "Owner-isolated PII and PDPA consent record",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -34,18 +34,19 @@
     },
     "Organization": {
       "title": "Organization",
-      "description": "Civic organization workspace supporting Multi-Org membership and Google Calendar sync",
+      "description": "Civic organization workspace supporting Multi-Org membership and active board quota",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 2, "maxLength": 120 },
         "description": { "type": "string", "maxLength": 500 },
         "ownerUid": { "type": "string", "maxLength": 128 },
-        "googleCalendarId": { "type": "string", "maxLength": 200 },
+        "activeBoardCount": { "type": "number" },
+        "vaultKeyVersion": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "name", "ownerUid", "createdAt", "updatedAt"]
+      "required": ["id", "name", "ownerUid", "activeBoardCount", "createdAt", "updatedAt"]
     },
     "OrgMember": {
       "title": "OrgMember",
@@ -82,11 +83,11 @@
     },
     "OrgRole": {
       "title": "OrgRole",
-      "description": "Authoritative cross-app RBAC role assignment",
+      "description": "Global platform RBAC role assignment (web_member by default)",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "role": { "type": "string", "enum": ["public", "member", "editor", "lead", "admin"] },
+        "role": { "type": "string", "enum": ["web_member", "public", "member", "editor", "lead", "admin"] },
         "assignedBy": { "type": "string", "maxLength": 128 },
         "displayName": { "type": "string", "maxLength": 100 },
         "email": { "type": "string", "maxLength": 160 },
@@ -94,9 +95,162 @@
       },
       "required": ["uid", "role", "updatedAt"]
     },
+    "Post": {
+      "title": "Post",
+      "description": "Shared CMS & News Web Content Post controlled by 4-tier Flow Stage",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "publisherName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "title": { "type": "string", "minLength": 5, "maxLength": 140 },
+        "subtitle": { "type": "string", "maxLength": 220 },
+        "category": { "type": "string", "enum": ["ข่าวสาร", "กิจกรรม", "สรุปผลโครงการ", "ประกาศ"] },
+        "audienceLabel": { "type": "string", "maxLength": 80 },
+        "coverImage": { "type": "string", "maxLength": 350000 },
+        "coverCaption": { "type": "string", "maxLength": 150 },
+        "body": { "type": "array", "maxItems": 120 },
+        "tags": { "type": "array", "maxItems": 5, "items": { "type": "string", "minLength": 2, "maxLength": 30 } },
+        "normalizedTags": { "type": "array", "maxItems": 5, "items": { "type": "string", "minLength": 2, "maxLength": 30 } },
+        "flowStage": { "type": "string", "enum": ["draft", "members_portal", "org_members", "public"] },
+        "reviewRequested": { "type": "boolean" },
+        "linkedEventId": { "type": "string", "maxLength": 128 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 100 },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "authorUid", "authorName", "publisherName", "title", "category", "body", "tags", "flowStage", "slug", "createdAt", "updatedAt"]
+    },
+    "OrgTag": {
+      "title": "OrgTag",
+      "description": "Organization-managed tag registry for rename/merge/delete unused",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "normalized": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "name", "normalized", "createdAt", "updatedAt"]
+    },
+    "Board": {
+      "title": "Board",
+      "description": "Slack-like discussion board within an org (max 10 active including #ทั่วไป)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "normalizedName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 150 },
+        "isDefault": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "archivedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "name", "normalizedName", "isDefault", "status", "createdByUid", "createdAt"]
+    },
+    "BoardMessage": {
+      "title": "BoardMessage",
+      "description": "Message in a board supporting strict 1-level threads and internal entity links",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "boardId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentId": { "type": ["string", "null"], "maxLength": 128 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorPhotoURL": { "type": "string", "maxLength": 500 },
+        "authorRole": { "type": "string", "enum": ["member", "editor", "lead", "admin"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "links": { "type": "array", "maxItems": 5 },
+        "replyCount": { "type": "number" },
+        "lastReplyAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "boardId", "authorUid", "authorName", "authorRole", "body", "replyCount", "createdAt"]
+    },
+    "BoardRead": {
+      "title": "BoardRead",
+      "description": "Per-user per-board last read timestamp for unread badges",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 256 },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "boardId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "lastReadAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "boardId", "uid", "lastReadAt"]
+    },
+    "CivicEvent": {
+      "title": "CivicEvent",
+      "description": "MICE Event-ORG entity with capacity, registration window, Flow Stage, and staff check-in list",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 5, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "startAt": { "type": "string", "format": "date-time" },
+        "endAt": { "type": "string", "format": "date-time" },
+        "startAtMs": { "type": "number" },
+        "endAtMs": { "type": "number" },
+        "venueName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "venueAddress": { "type": "string", "maxLength": 200 },
+        "mapUrl": { "type": "string", "maxLength": 500 },
+        "capacity": { "type": "number" },
+        "activeCount": { "type": "number" },
+        "registrationOpenAt": { "type": "string", "format": "date-time" },
+        "registrationCloseAt": { "type": "string", "format": "date-time" },
+        "registrationOpenAtMs": { "type": "number" },
+        "registrationCloseAtMs": { "type": "number" },
+        "flowStage": { "type": "string", "enum": ["draft", "members_portal", "org_members", "public"] },
+        "status": { "type": "string", "enum": ["scheduled", "cancelled"] },
+        "cancelReason": { "type": "string", "maxLength": 300 },
+        "changedNoticeAt": { "type": "string", "format": "date-time" },
+        "coverImage": { "type": "string", "maxLength": 350000 },
+        "staffUids": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 128 } },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "title", "startAt", "endAt", "venueName", "capacity", "activeCount", "registrationOpenAt", "registrationCloseAt", "flowStage", "status", "staffUids", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "EventRegistration": {
+      "title": "EventRegistration",
+      "description": "MICE event registration & QR Pass record",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["registered", "cancelled", "checked_in"] },
+        "qrToken": { "type": "string", "minLength": 12, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "checkedInAt": { "type": "string", "format": "date-time" },
+        "checkedInByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["eventId", "orgId", "uid", "displayName", "status", "qrToken", "createdAt"]
+    },
     "Project": {
       "title": "Project",
-      "description": "Internal activist or PR campaign project in Web 2 scoped by orgId",
+      "description": "Internal organization project",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -109,7 +263,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "title", "category", "status", "ownerId", "createdAt", "updatedAt"]
+      "required": ["id", "orgId", "title", "category", "status", "ownerId", "createdAt", "updatedAt"]
     },
     "ProjectMember": {
       "title": "ProjectMember",
@@ -125,259 +279,156 @@
     },
     "ProjectTask": {
       "title": "ProjectTask",
-      "description": "Project event/activity item (กิจกรรม/อีเว้นท์) belonging to a project with 0..N org assignees and participant capacity",
+      "description": "Internal task linkable in Slack-like boards (FR-BOARD-12)",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "projectId": { "type": "string", "maxLength": 128 },
+        "orgId": { "type": "string", "maxLength": 128 },
         "title": { "type": "string", "minLength": 1, "maxLength": 180 },
         "description": { "type": "string", "maxLength": 2000 },
         "status": { "type": "string", "enum": ["todo", "in_progress", "review", "done"] },
         "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
-        "assigneeId": { "type": "string", "maxLength": 128 },
-        "assigneeName": { "type": "string", "maxLength": 100 },
         "assigneeIds": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 128 } },
         "assigneeNames": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 100 } },
-        "capacityMode": { "type": "string", "enum": ["unlimited", "limited"] },
-        "maxParticipants": { "type": "number" },
         "startDate": { "type": "string", "maxLength": 40 },
         "endDate": { "type": "string", "maxLength": 40 },
-        "dueDate": { "type": "string", "maxLength": 40 },
-        "location": { "type": "string", "maxLength": 200 },
-        "meetingLink": { "type": "string", "maxLength": 500 },
-        "pricingType": { "type": "string", "enum": ["free", "paid"] },
-        "feeAmount": { "type": "number" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "projectId", "title", "status", "priority", "createdBy", "createdAt", "updatedAt"]
-    },
-    "DiscussionThread": {
-      "title": "DiscussionThread",
-      "description": "Structured discussion board topic in Web 2 scoped by orgId",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "orgId": { "type": "string", "maxLength": 128 },
-        "projectId": { "type": "string", "maxLength": 128 },
-        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
-        "body": { "type": "string", "minLength": 1, "maxLength": 5000 },
-        "category": { "type": "string", "maxLength": 60 },
-        "linkedTaskId": { "type": "string", "maxLength": 128 },
-        "authorId": { "type": "string", "maxLength": 128 },
-        "authorName": { "type": "string", "maxLength": 100 },
-        "replyCount": { "type": "number" },
-        "pinned": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "projectId", "title", "body", "category", "authorId", "authorName", "replyCount", "createdAt", "updatedAt"]
-    },
-    "ThreadComment": {
-      "title": "ThreadComment",
-      "description": "Reply comment on a discussion thread",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "threadId": { "type": "string", "maxLength": 128 },
-        "body": { "type": "string", "minLength": 1, "maxLength": 3000 },
-        "authorId": { "type": "string", "maxLength": 128 },
-        "authorName": { "type": "string", "maxLength": 100 },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "threadId", "body", "authorId", "authorName", "createdAt"]
-    },
-    "Campaign": {
-      "title": "Campaign",
-      "description": "Public free-only event/campaign published from Web 2 Back Office to Web 1 with Calendar Sync",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "orgId": { "type": "string", "maxLength": 128 },
-        "sourceProjectId": { "type": "string", "maxLength": 128 },
-        "type": { "type": "string", "enum": ["event", "news"] },
-        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
-        "summary": { "type": "string", "maxLength": 500 },
-        "content": { "type": "string", "maxLength": 10000 },
-        "coverImage": { "type": "string", "maxLength": 500 },
-        "category": { "type": "string", "maxLength": 60 },
-        "eventDate": { "type": "string", "maxLength": 60 },
-        "startAt": { "type": "string", "format": "date-time", "maxLength": 60 },
-        "endAt": { "type": "string", "format": "date-time", "maxLength": 60 },
-        "eventStartAt": { "type": "string", "format": "date-time", "maxLength": 60 },
-        "eventStartAtMs": { "type": "number" },
-        "location": { "type": "string", "maxLength": 160 },
-        "pricingType": { "type": "string", "enum": ["free", "paid"] },
-        "feeAmount": { "type": "number" },
-        "promptPayId": { "type": "string", "maxLength": 32 },
-        "capacityMode": { "type": "string", "enum": ["unlimited", "limited"] },
-        "maxParticipants": { "type": "number" },
-        "confirmedCount": { "type": "number" },
-        "checkedInCount": { "type": "number" },
-        "activeHoldCount": { "type": "number" },
-        "status": { "type": "string", "enum": ["draft", "pending_review", "published", "closed", "completed"] },
-        "googleCalendarEventId": { "type": "string", "maxLength": 200 },
-        "calendarSyncStatus": { "type": "string", "enum": ["pending", "synced", "failed"] },
-        "calendarSyncError": { "type": "string", "maxLength": 300 },
-        "approvedBy": { "type": "string", "maxLength": 128 },
-        "createdBy": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "sourceProjectId", "title", "summary", "pricingType", "feeAmount", "capacityMode", "maxParticipants", "confirmedCount", "activeHoldCount", "status", "createdBy", "createdAt", "updatedAt"]
-    },
-    "CampaignRegistration": {
-      "title": "CampaignRegistration",
-      "description": "Free event registration, QR pass, self-cancellation, and Web 2 multi-mode check-in / walk-in record",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string", "maxLength": 128 },
-        "campaignId": { "type": "string", "maxLength": 128 },
-        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "lineUserId": { "type": "string", "maxLength": 128 },
-        "contactEmail": { "type": "string", "maxLength": 160 },
-        "contactPhone": { "type": "string", "maxLength": 40 },
-        "note": { "type": "string", "maxLength": 500 },
-        "registrationSource": { "type": "string", "enum": ["self", "walk_in"] },
-        "participantCode": { "type": "string", "maxLength": 32 },
-        "checkInToken": { "type": "string", "maxLength": 128 },
-        "status": { "type": "string", "enum": ["confirmed", "checked_in", "pending_payment", "pending_approval", "expired", "cancelled"] },
-        "paymentChannel": { "type": "string", "enum": ["free", "qr_webhook", "cash", "proxy_transfer"] },
-        "paymentStatus": { "type": "string", "enum": ["not_required", "awaiting_qr", "verified_auto", "pending_staff_approval", "verified_manual", "expired", "rejected"] },
-        "amountDue": { "type": "number" },
-        "approvedBy": { "type": "string", "maxLength": 128 },
-        "checkedInAt": { "type": "string", "maxLength": 60 },
-        "checkedInBy": { "type": "string", "maxLength": 128 },
-        "cancelledAt": { "type": "string", "maxLength": 60 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["uid", "campaignId", "fullName", "status", "paymentChannel", "paymentStatus", "amountDue", "createdAt", "updatedAt"]
-    },
-    "Article": {
-      "title": "Article",
-      "description": "Public news or post-project recap with draft/pending_review/published approval workflow",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "orgId": { "type": "string", "maxLength": 128 },
-        "sourceProjectId": { "type": "string", "maxLength": 128 },
-        "articleType": { "type": "string", "enum": ["news", "campaign_promo", "project_recap"] },
-        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
-        "excerpt": { "type": "string", "maxLength": 500 },
-        "content": { "type": "string", "maxLength": 15000 },
-        "coverImage": { "type": "string", "maxLength": 500 },
-        "category": { "type": "string", "maxLength": 60 },
-        "authorId": { "type": "string", "maxLength": 128 },
-        "authorName": { "type": "string", "maxLength": 100 },
-        "published": { "type": "boolean" },
-        "status": { "type": "string", "enum": ["draft", "pending_review", "published"] },
-        "approvedBy": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "articleType", "title", "excerpt", "content", "category", "authorId", "authorName", "published", "createdAt", "updatedAt"]
+      "required": ["id", "projectId", "orgId", "title", "status", "priority", "createdBy", "createdAt", "updatedAt"]
     },
     "VaultFolder": {
       "title": "VaultFolder",
-      "description": "Personal or Team collection folder in Web 3 Vault scoped by orgId",
+      "description": "Personal or Team credential folder in Vault (team folders shared only with same-org non-editor members)",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "orgId": { "type": "string", "maxLength": 128 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "scope": { "type": "string", "enum": ["personal", "team"] },
-        "ownerId": { "type": "string", "maxLength": 128 },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["personal", "team"] },
+        "name": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
         "sharedWithUids": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 128 } },
-        "description": { "type": "string", "maxLength": 300 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "sharePermissions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "archivedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "name", "scope", "ownerId", "createdAt"]
-    },
-    "VaultPermission": {
-      "title": "VaultPermission",
-      "description": "Passbolt-style RBAC permission on a Vault folder",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string", "maxLength": 128 },
-        "access": { "type": "string", "enum": ["read", "update", "owner"] },
-        "displayName": { "type": "string", "maxLength": 100 },
-        "grantedBy": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["uid", "access", "grantedBy", "createdAt"]
+      "required": ["id", "orgId", "type", "name", "ownerUid", "sharedWithUids", "sharePermissions", "createdAt"]
     },
     "VaultItem": {
       "title": "VaultItem",
-      "description": "Credential item stored in Web 3 Vault scoped by orgId",
+      "description": "Safe list/metadata record for Vault credential (never contains encrypted password or note)",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "orgId": { "type": "string", "maxLength": 128 },
         "folderId": { "type": "string", "maxLength": 128 },
-        "scope": { "type": "string", "enum": ["personal", "team"] },
-        "sharedWithUids": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 128 } },
-        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "username": { "type": "string", "maxLength": 160 },
-        "url": { "type": "string", "maxLength": 400 },
-        "notes": { "type": "string", "maxLength": 2000 },
-        "encryptedPassword": { "type": "string", "maxLength": 2000 },
-        "totpSecret": { "type": "string", "maxLength": 256 },
-        "ownerId": { "type": "string", "maxLength": 128 },
-        "passwordStrength": { "type": "string", "enum": ["weak", "fair", "strong"] },
-        "createdAt": { "type": "string", "format": "date-time" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 100 },
+        "url": { "type": "string", "maxLength": 300 },
+        "keyVersion": { "type": "number" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "deletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "folderId", "orgId", "title", "username", "keyVersion", "createdByUid", "updatedAt", "updatedByUid"]
+    },
+    "VaultSecret": {
+      "title": "VaultSecret",
+      "description": "Isolated AES-256-GCM ciphertext payload (list forbidden; retrieved only during explicit reveal/edit)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "encryptedPassword": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "iv": { "type": "string", "minLength": 12, "maxLength": 128 },
+        "keyVersion": { "type": "number" },
+        "encryptedNote": { "type": "string", "maxLength": 8000 },
+        "noteIv": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "folderId", "scope", "title", "username", "encryptedPassword", "ownerId", "createdAt", "updatedAt"]
+      "required": ["id", "orgId", "folderId", "encryptedPassword", "iv", "keyVersion", "updatedAt"]
     },
     "VaultAuditLog": {
       "title": "VaultAuditLog",
-      "description": "Immutable activity audit log for Web 3 Vault scoped by orgId",
+      "description": "Append-only immutable audit log for Vault (admin-read-only)",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "orgId": { "type": "string", "maxLength": 128 },
         "itemId": { "type": "string", "maxLength": 128 },
-        "itemTitle": { "type": "string", "maxLength": 160 },
         "folderId": { "type": "string", "maxLength": 128 },
-        "action": { "type": "string", "enum": ["read", "copy", "create", "update", "delete", "share", "import_kdbx", "export_kdbx"] },
+        "itemTitle": { "type": "string", "maxLength": 120 },
         "actorUid": { "type": "string", "maxLength": 128 },
         "actorName": { "type": "string", "maxLength": 120 },
-        "detail": { "type": "string", "maxLength": 400 },
+        "action": { "type": "string", "enum": ["reveal", "copy", "create", "update", "delete", "restore", "move", "share", "unshare", "access_denied"] },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "result": { "type": "string", "enum": ["success", "denied"] },
+        "detail": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "action", "actorUid", "actorName", "createdAt"]
+      "required": ["id", "orgId", "actorUid", "actorName", "action", "result", "createdAt"]
     }
   },
   "firestore": {
     "/users_public/{uid}": {
       "schema": { "$ref": "#/entities/UserPublic" },
-      "description": "Public user display profiles with primaryOrgId shared across Portal, Hub, and Vault"
+      "description": "Shared public profiles across all 4 systems"
     },
     "/users_private/{uid}": {
       "schema": { "$ref": "#/entities/UserPrivate" },
-      "description": "Owner-isolated PII including email, phone, LINE userId, and PDPA consent"
+      "description": "Owner-isolated PII & PDPA consent"
     },
     "/organizations/{orgId}": {
       "schema": { "$ref": "#/entities/Organization" },
-      "description": "Organization workspaces for Multi-Org collaboration and Google Calendar target"
+      "description": "Organizations with activeBoardCount atomic cap"
     },
     "/organizations/{orgId}/members/{uid}": {
       "schema": { "$ref": "#/entities/OrgMember" },
-      "description": "Per-organization member roles and invite join history"
+      "description": "Org-scoped member roles"
     },
     "/org_invites/{inviteCode}": {
       "schema": { "$ref": "#/entities/OrgInvite" },
-      "description": "Auto-join invitation codes (/join/{inviteCode})"
+      "description": "Auto-join invite codes"
     },
     "/org_roles/{uid}": {
       "schema": { "$ref": "#/entities/OrgRole" },
-      "description": "Authoritative cross-app RBAC role document"
+      "description": "Authoritative global RBAC role doc"
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Unified CMS & News Web posts"
+    },
+    "/org_tags/{tagId}": {
+      "schema": { "$ref": "#/entities/OrgTag" },
+      "description": "Organization tag registry"
+    },
+    "/boards/{boardId}": {
+      "schema": { "$ref": "#/entities/Board" },
+      "description": "Slack-like discussion boards"
+    },
+    "/boards/{boardId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/BoardMessage" },
+      "description": "Messages & 1-level thread replies"
+    },
+    "/board_reads/{readId}": {
+      "schema": { "$ref": "#/entities/BoardRead" },
+      "description": "Per-user board unread state"
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CivicEvent" },
+      "description": "MICE events"
+    },
+    "/events/{eventId}/registrations/{uid}": {
+      "schema": { "$ref": "#/entities/EventRegistration" },
+      "description": "Event registrations & QR passes"
     },
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/Project" },
-      "description": "Internal activist/PR projects scoped by orgId"
+      "description": "Org projects"
     },
     "/projects/{projectId}/members/{uid}": {
       "schema": { "$ref": "#/entities/ProjectMember" },
@@ -385,43 +436,23 @@
     },
     "/projects/{projectId}/tasks/{taskId}": {
       "schema": { "$ref": "#/entities/ProjectTask" },
-      "description": "Project events/activities (กิจกรรม/อีเว้นท์) inside a project"
-    },
-    "/threads/{threadId}": {
-      "schema": { "$ref": "#/entities/DiscussionThread" },
-      "description": "Discussion board threads scoped by orgId"
-    },
-    "/threads/{threadId}/comments/{commentId}": {
-      "schema": { "$ref": "#/entities/ThreadComment" },
-      "description": "Replies within a discussion thread"
-    },
-    "/campaigns/{campaignId}": {
-      "schema": { "$ref": "#/entities/Campaign" },
-      "description": "Public free-only campaigns/events published from Web 2 to Web 1"
-    },
-    "/campaigns/{campaignId}/registrations/{uid}": {
-      "schema": { "$ref": "#/entities/CampaignRegistration" },
-      "description": "Participant registrations, QR passes, self-cancellation, and check-in / walk-in records"
-    },
-    "/articles/{articleId}": {
-      "schema": { "$ref": "#/entities/Article" },
-      "description": "Public news and post-project wrap-up articles"
+      "description": "Project tasks linkable in boards"
     },
     "/vault_folders/{folderId}": {
       "schema": { "$ref": "#/entities/VaultFolder" },
-      "description": "Web 3 Vault personal and team folders scoped by orgId"
-    },
-    "/vault_folders/{folderId}/permissions/{uid}": {
-      "schema": { "$ref": "#/entities/VaultPermission" },
-      "description": "Passbolt-style folder permissions"
+      "description": "Vault personal and team folders"
     },
     "/vault_items/{itemId}": {
       "schema": { "$ref": "#/entities/VaultItem" },
-      "description": "Encrypted credential items scoped by orgId"
+      "description": "Vault safe metadata items"
+    },
+    "/vault_secrets/{itemId}": {
+      "schema": { "$ref": "#/entities/VaultSecret" },
+      "description": "Isolated Vault encrypted payloads"
     },
     "/vault_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/VaultAuditLog" },
-      "description": "Immutable vault audit trail scoped by orgId"
+      "description": "Immutable Vault audit logs"
     }
   }
 }

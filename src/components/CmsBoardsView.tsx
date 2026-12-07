@@ -1,0 +1,1327 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  ArrowLeft,
+  Calendar,
+  CheckSquare,
+  Edit3,
+  FileText,
+  Hash,
+  Link2,
+  MessageSquare,
+  Plus,
+  RotateCcw,
+  Send,
+  Settings,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import type {
+  Board,
+  BoardMessage,
+  BoardMessageLink,
+  BoardRead,
+  CivicEvent,
+  OrgRoleType,
+  Organization,
+  Post,
+  ProjectTask,
+} from '../types';
+import { db, getFirebaseIdToken, stripUndefined } from '../lib/firebase';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, toBangkokDayKey } from '../lib/dateFormat';
+import {
+  DEFAULT_BOARD_NAME,
+  MAX_ACTIVE_BOARDS_PER_ORG,
+  MAX_BOARD_MESSAGE_CHARS,
+  canCreateNewBoard,
+  computeBoardUnreadCount,
+  sortBoardsForSidebar,
+  validateBoardInput,
+  validateBoardMessageBody,
+  validateThreadTarget,
+} from '../lib/boardUtils';
+import { sanitizePlainText } from '../lib/sanitize';
+
+interface CmsBoardsViewProps {
+  activeOrg: Organization;
+  orgRole: OrgRoleType;
+  currentUid: string;
+  currentDisplayName: string;
+  currentPhotoURL?: string;
+  orgPosts: Post[];
+  orgEvents: CivicEvent[];
+  orgTasks: ProjectTask[];
+  onNavigateLinkedPost: (slug: string) => void;
+  onNavigateLinkedEvent: (eventId: string) => void;
+}
+
+const MESSAGE_PAGE_SIZE = 50;
+
+export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
+  activeOrg,
+  orgRole,
+  currentUid,
+  currentDisplayName,
+  currentPhotoURL,
+  orgPosts,
+  orgEvents,
+  orgTasks,
+  onNavigateLinkedPost,
+  onNavigateLinkedEvent,
+}) => {
+  const isLeadOrAdmin = orgRole === 'lead' || orgRole === 'admin';
+  const isOrgAdmin = orgRole === 'admin';
+  const authorRoleTyped = (
+    orgRole === 'member' || orgRole === 'editor' || orgRole === 'lead' || orgRole === 'admin'
+      ? orgRole
+      : 'member'
+  ) as BoardMessage['authorRole'];
+
+  const [boards, setBoards] = useState<Board[]>([]);
+  const [boardReads, setBoardReads] = useState<Record<string, string>>({});
+  const [recentMsgsByBoard, setRecentMsgsByBoard] = useState<Record<string, BoardMessage[]>>({});
+  const [showArchived, setShowArchived] = useState(false);
+
+  const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
+  const [mobileView, setMobileView] = useState<'list' | 'chat' | 'thread'>('list');
+
+  // Messages in selected board
+  const [messages, setMessages] = useState<BoardMessage[]>([]);
+  const [msgLimit, setMsgLimit] = useState(MESSAGE_PAGE_SIZE);
+  const [activeThreadRootId, setActiveThreadRootId] = useState<string | null>(null);
+
+  // Composer state
+  const [draftText, setDraftText] = useState('');
+  const [draftLinks, setDraftLinks] = useState<BoardMessageLink[]>([]);
+  const [replyText, setReplyText] = useState('');
+  const [showLinkPicker, setShowLinkPicker] = useState(false);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  // Message editing
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingMsgText, setEditingMsgText] = useState('');
+
+  // Board modals (Create / Edit / Archive / Permanent Delete)
+  const [boardFormMode, setBoardFormMode] = useState<'create' | 'edit' | null>(null);
+  const [editingBoard, setEditingBoard] = useState<Board | null>(null);
+  const [boardNameInput, setBoardNameInput] = useState('');
+  const [boardDescInput, setBoardDescInput] = useState('');
+  const [boardFormError, setBoardFormError] = useState<string | null>(null);
+  const [boardBusy, setBoardBusy] = useState(false);
+
+  const [archiveConfirmBoard, setArchiveConfirmBoard] = useState<Board | null>(null);
+  const [permDeleteBoard, setPermDeleteBoard] = useState<Board | null>(null);
+  const [permDeleteConfirmName, setPermDeleteConfirmName] = useState('');
+
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Subscribe to org boards
+  useEffect(() => {
+    const q = query(collection(db, 'boards'), where('orgId', '==', activeOrg.id));
+    return onSnapshot(q, (snap) => {
+      const list = snap.docs.map((d) => d.data() as Board);
+      setBoards(sortBoardsForSidebar(list));
+    });
+  }, [activeOrg.id]);
+
+  // Subscribe to current user's board_reads
+  useEffect(() => {
+    const q = query(
+      collection(db, 'board_reads'),
+      where('uid', '==', currentUid),
+      where('orgId', '==', activeOrg.id)
+    );
+    return onSnapshot(q, (snap) => {
+      const map: Record<string, string> = {};
+      snap.forEach((d) => {
+        const data = d.data() as BoardRead;
+        map[data.boardId] = data.lastReadAt;
+      });
+      setBoardReads(map);
+    });
+  }, [currentUid, activeOrg.id]);
+
+  const activeBoards = useMemo(
+    () => boards.filter((b) => b.status === 'active'),
+    [boards]
+  );
+  const archivedBoards = useMemo(
+    () => boards.filter((b) => b.status === 'archived'),
+    [boards]
+  );
+
+  // Ensure default selection on desktop
+  useEffect(() => {
+    if (!selectedBoardId && activeBoards.length > 0) {
+      const def = activeBoards.find((b) => b.isDefault) || activeBoards[0];
+      setSelectedBoardId(def.id);
+    } else if (selectedBoardId && !boards.some((b) => b.id === selectedBoardId)) {
+      const def = activeBoards.find((b) => b.isDefault) || activeBoards[0];
+      setSelectedBoardId(def?.id || null);
+      setActiveThreadRootId(null);
+    }
+  }, [boards, activeBoards, selectedBoardId]);
+
+  const selectedBoard = useMemo(
+    () => boards.find((b) => b.id === selectedBoardId) || null,
+    [boards, selectedBoardId]
+  );
+
+  // Subscribe to messages for selected board (real-time latest N, sorted oldest -> newest)
+  useEffect(() => {
+    if (!selectedBoardId) {
+      setMessages([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'boards', selectedBoardId, 'messages'),
+      orderBy('createdAt', 'desc'),
+      limit(msgLimit)
+    );
+    return onSnapshot(q, (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as BoardMessage)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      setMessages(list);
+    });
+  }, [selectedBoardId, msgLimit]);
+
+  // Mark board as read when opened or when new messages arrive while viewing
+  useEffect(() => {
+    if (!selectedBoardId || !selectedBoard) return;
+    if (typeof window !== 'undefined' && window.innerWidth < 768 && mobileView === 'list') {
+      return;
+    }
+    const readId = `${selectedBoardId}__${currentUid}`;
+    const now = new Date().toISOString();
+    const readDoc: BoardRead = {
+      id: readId,
+      orgId: activeOrg.id,
+      boardId: selectedBoardId,
+      uid: currentUid,
+      lastReadAt: now,
+    };
+    void setDoc(doc(db, 'board_reads', readId), stripUndefined(readDoc as unknown as Record<string, unknown>)).catch(() => undefined);
+  }, [selectedBoardId, selectedBoard, currentUid, activeOrg.id, mobileView, messages[messages.length - 1]?.id]);
+
+  const activeBoardIdsKey = useMemo(
+    () =>
+      activeBoards
+        .map((b) => b.id)
+        .sort()
+        .join('|'),
+    [activeBoards]
+  );
+
+  // Listen to recent root messages across active boards for live unread badge calculation (FR-BOARD-14)
+  useEffect(() => {
+    if (activeBoards.length === 0) {
+      setRecentMsgsByBoard({});
+      return;
+    }
+    const unsubs: (() => void)[] = [];
+    for (const b of activeBoards) {
+      const q = query(
+        collection(db, 'boards', b.id, 'messages'),
+        orderBy('createdAt', 'desc'),
+        limit(25)
+      );
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const recent = snap.docs.map((d) => d.data() as BoardMessage);
+          setRecentMsgsByBoard((prev) => ({ ...prev, [b.id]: recent }));
+        },
+        () => undefined
+      );
+      unsubs.push(unsub);
+    }
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [activeBoardIdsKey]);
+
+  const unreadCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const b of activeBoards) {
+      if (b.id === selectedBoardId && mobileView !== 'list') {
+        counts[b.id] = 0;
+      } else {
+        counts[b.id] = computeBoardUnreadCount(
+          recentMsgsByBoard[b.id] || [],
+          boardReads[b.id],
+          currentUid
+        );
+      }
+    }
+    return counts;
+  }, [activeBoards, recentMsgsByBoard, boardReads, currentUid, selectedBoardId, mobileView]);
+
+  const rootMessages = useMemo(
+    () =>
+      messages.filter((m) => {
+        if (m.parentId !== null) return false;
+        // Root without replies disappears when soft-deleted (FR-BOARD-10)
+        if (m.deletedAt && m.replyCount === 0) return false;
+        return true;
+      }),
+    [messages]
+  );
+
+  const threadReplies = useMemo(() => {
+    if (!activeThreadRootId) return [];
+    return messages.filter((m) => m.parentId === activeThreadRootId && !m.deletedAt);
+  }, [messages, activeThreadRootId]);
+
+  const activeThreadRoot = useMemo(
+    () => messages.find((m) => m.id === activeThreadRootId) || null,
+    [messages, activeThreadRootId]
+  );
+
+  const createCheck = canCreateNewBoard(activeBoards.length, orgRole);
+
+  const handleOpenBoard = (board: Board) => {
+    setSelectedBoardId(board.id);
+    setActiveThreadRootId(null);
+    setMsgLimit(MESSAGE_PAGE_SIZE);
+    setComposerError(null);
+    setMobileView('chat');
+  };
+
+  const handleSaveBoardForm = async () => {
+    if (!isLeadOrAdmin) return;
+    const isEdit = boardFormMode === 'edit' && editingBoard;
+    const validation = validateBoardInput({
+      name: isEdit && editingBoard.isDefault ? editingBoard.name : boardNameInput,
+      description: boardDescInput,
+      existingBoards: boards,
+      excludeBoardId: isEdit ? editingBoard.id : undefined,
+      isDefault: Boolean(isEdit && editingBoard.isDefault),
+    });
+    if (!validation.valid) {
+      setBoardFormError(validation.error || 'ข้อมูลกระดานไม่ถูกต้อง');
+      return;
+    }
+
+    setBoardBusy(true);
+    setBoardFormError(null);
+    try {
+      const now = new Date().toISOString();
+      if (isEdit) {
+        const updated: Board = {
+          ...editingBoard,
+          name: editingBoard.isDefault ? DEFAULT_BOARD_NAME : validation.displayName!,
+          normalizedName: editingBoard.isDefault ? 'ทั่วไป' : validation.normalizedName!,
+          description: sanitizePlainText(boardDescInput).slice(0, 150) || undefined,
+        };
+        await setDoc(doc(db, 'boards', editingBoard.id), stripUndefined(updated as unknown as Record<string, unknown>));
+      } else {
+        // Atomic transaction enforcing <= 10 active boards (FR-BOARD-04, TC-BOARD-03)
+        const newId = `board_${activeOrg.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        await runTransaction(db, async (tx) => {
+          const orgRef = doc(db, 'organizations', activeOrg.id);
+          const orgSnap = await tx.get(orgRef);
+          if (!orgSnap.exists()) throw new Error('ไม่พบข้อมูลองค์กร');
+          const orgData = orgSnap.data() as Organization;
+          const currentActive = orgData.activeBoardCount ?? activeBoards.length;
+          if (currentActive >= MAX_ACTIVE_BOARDS_PER_ORG) {
+            throw new Error(`ครบจำนวนกระดานสูงสุด (${MAX_ACTIVE_BOARDS_PER_ORG})`);
+          }
+          const newBoard: Board = {
+            id: newId,
+            orgId: activeOrg.id,
+            name: validation.displayName!,
+            normalizedName: validation.normalizedName!,
+            description: sanitizePlainText(boardDescInput).slice(0, 150) || undefined,
+            isDefault: false,
+            status: 'active',
+            createdByUid: currentUid,
+            createdAt: now,
+          };
+          tx.update(orgRef, { activeBoardCount: currentActive + 1, updatedAt: now });
+          tx.set(doc(db, 'boards', newId), stripUndefined(newBoard as unknown as Record<string, unknown>));
+        });
+        setSelectedBoardId(newId);
+      }
+      setBoardFormMode(null);
+      setEditingBoard(null);
+    } catch (err) {
+      setBoardFormError(err instanceof Error ? err.message : 'ไม่สามารถบันทึกกระดานได้');
+    } finally {
+      setBoardBusy(false);
+    }
+  };
+
+  const handleArchiveBoard = async (board: Board) => {
+    if (!isLeadOrAdmin || board.isDefault) return;
+    setBoardBusy(true);
+    try {
+      const now = new Date().toISOString();
+      await runTransaction(db, async (tx) => {
+        const orgRef = doc(db, 'organizations', activeOrg.id);
+        const orgSnap = await tx.get(orgRef);
+        const orgData = orgSnap.data() as Organization;
+        const nextCount = Math.max(1, (orgData.activeBoardCount ?? activeBoards.length) - 1);
+        tx.update(orgRef, { activeBoardCount: nextCount, updatedAt: now });
+        tx.set(
+          doc(db, 'boards', board.id),
+          stripUndefined({ ...board, status: 'archived', archivedAt: now })
+        );
+      });
+      setArchiveConfirmBoard(null);
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'เก็บถาวรกระดานไม่สำเร็จ');
+    } finally {
+      setBoardBusy(false);
+    }
+  };
+
+  const handleRestoreBoard = async (board: Board) => {
+    if (!isLeadOrAdmin) return;
+    setBoardBusy(true);
+    try {
+      const now = new Date().toISOString();
+      await runTransaction(db, async (tx) => {
+        const orgRef = doc(db, 'organizations', activeOrg.id);
+        const orgSnap = await tx.get(orgRef);
+        const orgData = orgSnap.data() as Organization;
+        const curr = orgData.activeBoardCount ?? activeBoards.length;
+        if (curr >= MAX_ACTIVE_BOARDS_PER_ORG) {
+          throw new Error(`ครบจำนวนกระดานสูงสุด (${MAX_ACTIVE_BOARDS_PER_ORG}) ไม่สามารถคืนค่าได้`);
+        }
+        const { archivedAt: _omit, ...rest } = board;
+        tx.update(orgRef, { activeBoardCount: curr + 1, updatedAt: now });
+        tx.set(doc(db, 'boards', board.id), stripUndefined({ ...rest, status: 'active' }));
+      });
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'คืนค่ากระดานไม่สำเร็จ');
+    } finally {
+      setBoardBusy(false);
+    }
+  };
+
+  const handlePermanentDeleteBoard = async () => {
+    if (!isOrgAdmin || !permDeleteBoard || permDeleteBoard.isDefault) return;
+    if (permDeleteConfirmName.trim() !== permDeleteBoard.name) return;
+    setBoardBusy(true);
+    try {
+      await deleteDoc(doc(db, 'boards', permDeleteBoard.id));
+      setPermDeleteBoard(null);
+      setPermDeleteConfirmName('');
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'ลบกระดานถาวรไม่สำเร็จ');
+    } finally {
+      setBoardBusy(false);
+    }
+  };
+
+  const checkMessageRateLimit = async (): Promise<boolean> => {
+    const token = await getFirebaseIdToken();
+    if (!token) return false;
+    const res = await fetch('/api/rate-limit/board-message', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 429) {
+      const data = (await res.json()) as { message?: string };
+      setComposerError(data.message || 'ส่งข้อความเร็วเกินกำหนด (20 ข้อความ/นาที) กรุณารอสักครู่');
+      return false;
+    }
+    return res.ok;
+  };
+
+  const handleSendMessage = async (parentId: string | null) => {
+    if (!selectedBoard || selectedBoard.status !== 'active') return;
+    const raw = parentId ? replyText : draftText;
+    const check = validateBoardMessageBody(raw);
+    if (!check.valid) {
+      setComposerError(check.error || 'ข้อความไม่ถูกต้อง');
+      return;
+    }
+
+    if (parentId) {
+      const parentMsg = messages.find((m) => m.id === parentId);
+      const threadCheck = validateThreadTarget(parentMsg);
+      if (!threadCheck.valid) {
+        setComposerError(threadCheck.error || 'ไม่สามารถตอบกลับเธรดนี้ได้');
+        return;
+      }
+    }
+
+    // Verify all attached links belong to activeOrg (FR-BOARD-12)
+    const validLinks = draftLinks.filter((l) => {
+      if (l.type === 'post') return orgPosts.some((p) => p.id === l.refId && p.orgId === activeOrg.id);
+      if (l.type === 'event') return orgEvents.some((e) => e.id === l.refId && e.orgId === activeOrg.id);
+      if (l.type === 'task') return orgTasks.some((t) => t.id === l.refId && t.orgId === activeOrg.id);
+      return false;
+    });
+
+    setSending(true);
+    setComposerError(null);
+    try {
+      const allowedRate = await checkMessageRateLimit();
+      if (!allowedRate) {
+        setSending(false);
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const msgPayload: BoardMessage = {
+        id: msgId,
+        orgId: activeOrg.id,
+        boardId: selectedBoard.id,
+        parentId,
+        authorUid: currentUid,
+        authorName: currentDisplayName,
+        authorPhotoURL: currentPhotoURL,
+        authorRole: authorRoleTyped,
+        body: check.body,
+        ...(parentId === null && validLinks.length > 0 ? { links: validLinks } : {}),
+        replyCount: 0,
+        createdAt: now,
+      };
+
+      if (parentId) {
+        await runTransaction(db, async (tx) => {
+          const parentRef = doc(db, 'boards', selectedBoard.id, 'messages', parentId);
+          const parentSnap = await tx.get(parentRef);
+          if (!parentSnap.exists()) throw new Error('ไม่พบข้อความหลัก');
+          const parentData = parentSnap.data() as BoardMessage;
+          if (parentData.parentId !== null) {
+            throw new Error('รองรับ Thread เพียง 1 ชั้นเท่านั้น');
+          }
+          tx.set(
+            doc(db, 'boards', selectedBoard.id, 'messages', msgId),
+            stripUndefined(msgPayload as unknown as Record<string, unknown>)
+          );
+          tx.update(parentRef, {
+            replyCount: (parentData.replyCount || 0) + 1,
+            lastReplyAt: now,
+          });
+        });
+        setReplyText('');
+      } else {
+        await setDoc(
+          doc(db, 'boards', selectedBoard.id, 'messages', msgId),
+          stripUndefined(msgPayload as unknown as Record<string, unknown>)
+        );
+        setDraftText('');
+        setDraftLinks([]);
+      }
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : 'ส่งข้อความไม่สำเร็จ');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSaveEditedMessage = async (msg: BoardMessage) => {
+    if (!selectedBoard || selectedBoard.status !== 'active') return;
+    const check = validateBoardMessageBody(editingMsgText);
+    if (!check.valid) {
+      setComposerError(check.error || 'ข้อความไม่ถูกต้อง');
+      return;
+    }
+    const now = new Date().toISOString();
+    await setDoc(
+      doc(db, 'boards', selectedBoard.id, 'messages', msg.id),
+      stripUndefined({ ...msg, body: check.body, editedAt: now })
+    );
+    setEditingMsgId(null);
+    setEditingMsgText('');
+  };
+
+  const handleDeleteMessage = async (msg: BoardMessage) => {
+    if (!selectedBoard) return;
+    const canDelete = msg.authorUid === currentUid || isLeadOrAdmin;
+    if (!canDelete) return;
+    const now = new Date().toISOString();
+
+    if (msg.parentId) {
+      // Reply in thread: delete & decrement root replyCount (FR-BOARD-13)
+      await runTransaction(db, async (tx) => {
+        const parentRef = doc(db, 'boards', selectedBoard.id, 'messages', msg.parentId!);
+        const parentSnap = await tx.get(parentRef);
+        tx.delete(doc(db, 'boards', selectedBoard.id, 'messages', msg.id));
+        if (parentSnap.exists()) {
+          const pData = parentSnap.data() as BoardMessage;
+          tx.update(parentRef, { replyCount: Math.max(0, (pData.replyCount || 1) - 1) });
+        }
+      });
+      return;
+    }
+
+    if (msg.replyCount > 0) {
+      // Root with replies: soft delete keeping thread intact (FR-BOARD-10)
+      await setDoc(
+        doc(db, 'boards', selectedBoard.id, 'messages', msg.id),
+        stripUndefined({
+          ...msg,
+          body: 'ข้อความนี้ถูกลบ',
+          links: undefined,
+          deletedAt: now,
+        })
+      );
+    } else {
+      await deleteDoc(doc(db, 'boards', selectedBoard.id, 'messages', msg.id));
+    }
+  };
+
+  const renderLinks = (links?: BoardMessageLink[]) => {
+    if (!links || links.length === 0) return null;
+    return (
+      <div className="mt-2 flex flex-wrap gap-2">
+        {links.map((lk, idx) => {
+          const postObj = lk.type === 'post' ? orgPosts.find((p) => p.id === lk.refId) : undefined;
+          const evObj = lk.type === 'event' ? orgEvents.find((e) => e.id === lk.refId) : undefined;
+          const taskObj = lk.type === 'task' ? orgTasks.find((t) => t.id === lk.refId) : undefined;
+          const displayTitle = postObj?.title || evObj?.title || taskObj?.title || lk.title || lk.refId;
+          const Icon = lk.type === 'post' ? FileText : lk.type === 'event' ? Calendar : CheckSquare;
+
+          return (
+            <button
+              key={`${lk.refId}_${idx}`}
+              type="button"
+              onClick={() => {
+                if (lk.type === 'post' && postObj) onNavigateLinkedPost(postObj.slug || postObj.id);
+                if (lk.type === 'event') onNavigateLinkedEvent(lk.refId);
+              }}
+              className="inline-flex min-h-[36px] max-w-xs items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs hover:border-blue-500 dark:border-slate-700 dark:bg-slate-800/70"
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <span className="truncate font-medium text-slate-800 dark:text-slate-200">
+                {displayTitle}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const listToDisplay = showArchived ? archivedBoards : activeBoards;
+
+  return (
+    <div className="flex min-h-[600px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white md:grid md:grid-cols-12 dark:border-slate-800 dark:bg-slate-900">
+      {/* Column 1: Board List (FR-BOARD-17 view 1 / FR-BOARD-18 left col) */}
+      <aside
+        className={`flex flex-col border-slate-200 md:col-span-3 md:border-r dark:border-slate-800 ${
+          mobileView === 'list' ? 'flex' : 'hidden md:flex'
+        }`}
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 p-3 dark:border-slate-800">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              กระดานพูดคุย ({activeBoards.length}/{MAX_ACTIVE_BOARDS_PER_ORG})
+            </h2>
+          </div>
+          {isLeadOrAdmin && (
+            <button
+              type="button"
+              disabled={!createCheck.allowed}
+              onClick={() => {
+                setBoardFormMode('create');
+                setEditingBoard(null);
+                setBoardNameInput('');
+                setBoardDescInput('');
+                setBoardFormError(null);
+              }}
+              title={createCheck.reason || 'สร้างกระดานใหม่'}
+              className="inline-flex min-h-[44px] items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              สร้างกระดาน
+            </button>
+          )}
+        </div>
+
+        {!createCheck.allowed && isLeadOrAdmin && (
+          <p className="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
+            {createCheck.reason}
+          </p>
+        )}
+
+        <div className="flex border-b border-slate-200 text-xs font-semibold dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setShowArchived(false)}
+            className={`min-h-[40px] flex-1 ${
+              !showArchived
+                ? 'border-b-2 border-blue-600 text-blue-600'
+                : 'text-slate-500'
+            }`}
+          >
+            ใช้งาน ({activeBoards.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowArchived(true)}
+            className={`min-h-[40px] flex-1 ${
+              showArchived
+                ? 'border-b-2 border-blue-600 text-blue-600'
+                : 'text-slate-500'
+            }`}
+          >
+            เก็บถาวร ({archivedBoards.length})
+          </button>
+        </div>
+
+        <ul className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
+          {listToDisplay.map((board) => {
+            const isSelected = board.id === selectedBoardId;
+            const unread = unreadCounts[board.id] || 0;
+            return (
+              <li key={board.id} className="group flex items-center justify-between gap-1 px-2 py-1">
+                <button
+                  type="button"
+                  onClick={() => handleOpenBoard(board)}
+                  className={`flex min-h-[44px] min-w-0 flex-1 items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition ${
+                    isSelected
+                      ? 'bg-blue-50 font-semibold text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                      : 'text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <Hash className="h-4 w-4 shrink-0 text-slate-400" />
+                    <span className="truncate">{board.name.replace(/^#/, '')}</span>
+                  </span>
+                  {unread > 0 && (
+                    <span className="ml-2 shrink-0 rounded-full bg-blue-600 px-2 py-0.5 text-xs font-bold text-white tabular-nums">
+                      {unread}
+                    </span>
+                  )}
+                </button>
+
+                {isLeadOrAdmin && (
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {board.status === 'active' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBoardFormMode('edit');
+                            setEditingBoard(board);
+                            setBoardNameInput(board.name);
+                            setBoardDescInput(board.description || '');
+                            setBoardFormError(null);
+                          }}
+                          className="min-h-[36px] min-w-[36px] rounded p-1.5 text-slate-400 hover:text-slate-700"
+                          title="แก้ไขกระดาน"
+                        >
+                          <Settings className="h-3.5 w-3.5" />
+                        </button>
+                        {!board.isDefault && (
+                          <button
+                            type="button"
+                            onClick={() => setArchiveConfirmBoard(board)}
+                            className="min-h-[36px] min-w-[36px] rounded p-1.5 text-slate-400 hover:text-amber-600"
+                            title="เก็บถาวร"
+                          >
+                            <Archive className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleRestoreBoard(board)}
+                          className="min-h-[36px] min-w-[36px] rounded p-1.5 text-emerald-600 hover:bg-emerald-50"
+                          title="คืนค่ากระดาน"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        </button>
+                        {isOrgAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPermDeleteBoard(board);
+                              setPermDeleteConfirmName('');
+                            }}
+                            className="min-h-[36px] min-w-[36px] rounded p-1.5 text-rose-600 hover:bg-rose-50"
+                            title="ลบถาวร"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </aside>
+
+      {/* Column 2: Chat Stream (FR-BOARD-17 view 2 / FR-BOARD-18 center col) */}
+      <section
+        className={`flex flex-col ${
+          activeThreadRoot ? 'md:col-span-5 md:border-r md:border-slate-200 dark:md:border-slate-800' : 'md:col-span-9'
+        } ${mobileView === 'chat' ? 'flex' : 'hidden md:flex'}`}
+      >
+        {selectedBoard ? (
+          <>
+            <header className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMobileView('list')}
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-200 md:hidden dark:border-slate-700"
+                  aria-label="กลับรายการกระดาน"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+                <div className="min-w-0">
+                  <h3 className="truncate text-base font-bold text-slate-900 dark:text-slate-100">
+                    {selectedBoard.name}
+                    {selectedBoard.status === 'archived' && (
+                      <span className="ml-2 text-xs font-normal text-amber-600">(เก็บถาวร — อ่านอย่างเดียว)</span>
+                    )}
+                  </h3>
+                  {selectedBoard.description && (
+                    <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                      {selectedBoard.description}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            <div ref={chatScrollRef} className="flex-1 space-y-4 overflow-y-auto p-4">
+              {messages.length >= msgLimit && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setMsgLimit((n) => n + MESSAGE_PAGE_SIZE)}
+                    className="min-h-[40px] rounded-lg border border-slate-200 px-4 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    โหลดข้อความเก่ากว่า
+                  </button>
+                </div>
+              )}
+
+              {rootMessages.length === 0 ? (
+                <p className="py-12 text-center text-sm text-slate-500">
+                  ยังไม่มีข้อความในกระดานนี้ เริ่มต้นส่งข้อความแรกได้เลย
+                </p>
+              ) : (
+                rootMessages.map((msg, idx) => {
+                  const prevDay = idx > 0 ? toBangkokDayKey(rootMessages[idx - 1].createdAt) : '';
+                  const currDay = toBangkokDayKey(msg.createdAt);
+                  const showDayDivider = currDay && currDay !== prevDay;
+                  const canEditSelf = msg.authorUid === currentUid && !msg.deletedAt && selectedBoard.status === 'active';
+                  const canDel = !msg.deletedAt && (msg.authorUid === currentUid || isLeadOrAdmin);
+
+                  return (
+                    <React.Fragment key={msg.id}>
+                      {showDayDivider && (
+                        <div className="my-2 flex items-center gap-3 text-xs text-slate-400">
+                          <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                          <span className="tabular-nums">{formatDateDDMMYYYY(msg.createdAt)}</span>
+                          <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                        </div>
+                      )}
+
+                      <div className="flex items-start gap-3">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-xs font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                          {msg.authorName.slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                              {sanitizePlainText(msg.authorName)}
+                            </span>
+                            <span className="text-xs text-slate-500">{msg.authorRole}</span>
+                            <span className="text-xs text-slate-400 tabular-nums">
+                              {formatDateTimeDDMMYYYY(msg.createdAt)}
+                            </span>
+                            {msg.editedAt && !msg.deletedAt && (
+                              <span className="text-xs text-slate-400">(แก้ไขแล้ว)</span>
+                            )}
+                          </div>
+
+                          {editingMsgId === msg.id ? (
+                            <div className="mt-1.5 space-y-2">
+                              <textarea
+                                rows={2}
+                                value={editingMsgText}
+                                onChange={(e) => setEditingMsgText(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 p-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                              />
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSaveEditedMessage(msg)}
+                                  className="min-h-[36px] rounded bg-blue-600 px-3 text-xs font-semibold text-white"
+                                >
+                                  บันทึก
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingMsgId(null)}
+                                  className="min-h-[36px] rounded border border-slate-300 px-3 text-xs"
+                                >
+                                  ยกเลิก
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <p
+                              className={`mt-1 whitespace-pre-wrap break-words text-sm ${
+                                msg.deletedAt
+                                  ? 'italic text-slate-400'
+                                  : 'text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              {msg.deletedAt ? 'ข้อความนี้ถูกลบ' : sanitizePlainText(msg.body)}
+                            </p>
+                          )}
+
+                          {!msg.deletedAt && renderLinks(msg.links)}
+
+                          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveThreadRootId(msg.id);
+                                setMobileView('thread');
+                              }}
+                              className="inline-flex min-h-[36px] items-center gap-1 font-medium text-blue-600 hover:underline dark:text-blue-400"
+                            >
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              {msg.replyCount > 0
+                                ? `${msg.replyCount} การตอบกลับ`
+                                : 'ตอบกลับในเธรด'}
+                              {msg.lastReplyAt && msg.replyCount > 0 && (
+                                <span className="text-slate-400">
+                                  · ล่าสุด {formatDateTimeDDMMYYYY(msg.lastReplyAt)}
+                                </span>
+                              )}
+                            </button>
+
+                            {canEditSelf && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingMsgId(msg.id);
+                                  setEditingMsgText(msg.body);
+                                }}
+                                className="inline-flex min-h-[36px] items-center gap-1 text-slate-500 hover:text-slate-800"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                แก้ไข
+                              </button>
+                            )}
+
+                            {canDel && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteMessage(msg)}
+                                className="inline-flex min-h-[36px] items-center gap-1 text-rose-600 hover:underline"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                ลบ
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </div>
+
+            {composerError && (
+              <div className="border-t border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                {composerError}
+              </div>
+            )}
+
+            {selectedBoard.status === 'active' && (
+              <div className="border-t border-slate-200 p-3 dark:border-slate-800">
+                {draftLinks.length > 0 && (
+                  <div className="mb-2 flex flex-wrap gap-1.5">
+                    {draftLinks.map((lk, i) => (
+                      <span
+                        key={i}
+                        className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-xs text-blue-800"
+                      >
+                        {lk.title || lk.refId}
+                        <button
+                          type="button"
+                          onClick={() => setDraftLinks((prev) => prev.filter((_, idx) => idx !== i))}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowLinkPicker((v) => !v)}
+                    className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                    title="แนบลิงก์ภายในองค์กร (โพสต์ / อีเวนต์ / งาน)"
+                  >
+                    <Link2 className="h-4 w-4" />
+                  </button>
+                  <textarea
+                    rows={1}
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'Enter' &&
+                        !e.shiftKey &&
+                        typeof window !== 'undefined' &&
+                        window.innerWidth >= 768
+                      ) {
+                        e.preventDefault();
+                        void handleSendMessage(null);
+                      }
+                    }}
+                    placeholder={`ส่งข้อความถึง ${selectedBoard.name} (สูงสุด ${MAX_BOARD_MESSAGE_CHARS} ตัวอักษร)...`}
+                    className="min-h-[44px] flex-1 resize-none rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={() => void handleSendMessage(null)}
+                    className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg bg-blue-600 px-3 text-white hover:bg-blue-700 disabled:opacity-50"
+                    aria-label="ส่งข้อความ"
+                  >
+                    <Send className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {showLinkPicker && (
+                  <div className="mt-2 max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs dark:border-slate-700 dark:bg-slate-950">
+                    <p className="font-semibold text-slate-600 dark:text-slate-400">
+                      แนบลิงก์ภายในองค์กร {activeOrg.name} (ไม่รองรับอัปโหลดไฟล์/รูปภาพ)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {orgPosts
+                        .filter((p) => p.orgId === activeOrg.id && !p.deletedAt)
+                        .slice(0, 5)
+                        .map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              setDraftLinks((prev) =>
+                                prev.length >= 5
+                                  ? prev
+                                  : [...prev, { type: 'post', refId: p.id, title: p.title }]
+                              );
+                              setShowLinkPicker(false);
+                            }}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            [โพสต์] {p.title.slice(0, 32)}
+                          </button>
+                        ))}
+                      {orgEvents
+                        .filter((ev) => ev.orgId === activeOrg.id)
+                        .slice(0, 5)
+                        .map((ev) => (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            onClick={() => {
+                              setDraftLinks((prev) =>
+                                prev.length >= 5
+                                  ? prev
+                                  : [...prev, { type: 'event', refId: ev.id, title: ev.title }]
+                              );
+                              setShowLinkPicker(false);
+                            }}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            [อีเวนต์] {ev.title.slice(0, 32)}
+                          </button>
+                        ))}
+                      {orgTasks
+                        .filter((tk) => tk.orgId === activeOrg.id)
+                        .slice(0, 5)
+                        .map((tk) => (
+                          <button
+                            key={tk.id}
+                            type="button"
+                            onClick={() => {
+                              setDraftLinks((prev) =>
+                                prev.length >= 5
+                                  ? prev
+                                  : [...prev, { type: 'task', refId: tk.id, title: tk.title }]
+                              );
+                              setShowLinkPicker(false);
+                            }}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            [งาน] {tk.title.slice(0, 32)}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="flex flex-1 items-center justify-center p-8 text-sm text-slate-500">
+            เลือกกระดานเพื่อเริ่มสนทนา
+          </div>
+        )}
+      </section>
+
+      {/* Column 3: Strict 1-Level Thread Panel (FR-BOARD-11, FR-BOARD-17 view 3, FR-BOARD-18 right col) */}
+      {activeThreadRoot && (
+        <aside
+          className={`flex flex-col md:col-span-4 ${
+            mobileView === 'thread' ? 'flex' : 'hidden md:flex'
+          }`}
+        >
+          <header className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMobileView('chat')}
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-200 md:hidden dark:border-slate-700"
+                aria-label="กลับห้องแชท"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Thread ({threadReplies.length} การตอบกลับ)
+              </h4>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveThreadRootId(null);
+                setMobileView('chat');
+              }}
+              className="hidden min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 md:inline-flex dark:hover:bg-slate-800"
+              aria-label="ปิดเธรด"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </header>
+
+          <div className="flex-1 space-y-4 overflow-y-auto p-4">
+            {/* Root Message inside Thread */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+              <div className="flex items-baseline gap-2 text-xs">
+                <span className="font-bold text-slate-900 dark:text-slate-100">
+                  {sanitizePlainText(activeThreadRoot.authorName)}
+                </span>
+                <span className="text-slate-400">
+                  {formatDateTimeDDMMYYYY(activeThreadRoot.createdAt)}
+                </span>
+              </div>
+              <p className="mt-1 whitespace-pre-wrap text-sm text-slate-800 dark:text-slate-200">
+                {activeThreadRoot.deletedAt
+                  ? 'ข้อความนี้ถูกลบ'
+                  : sanitizePlainText(activeThreadRoot.body)}
+              </p>
+            </div>
+
+            {/* 1-Level Replies (NO nested "ตอบกลับในเธรด" button allowed per FR-BOARD-11) */}
+            {threadReplies.map((rep) => {
+              const canDelRep = rep.authorUid === currentUid || isLeadOrAdmin;
+              return (
+                <div key={rep.id} className="space-y-1 border-b border-slate-100 pb-3 dark:border-slate-800">
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <div className="flex items-baseline gap-2">
+                      <span className="font-bold text-slate-900 dark:text-slate-100">
+                        {sanitizePlainText(rep.authorName)}
+                      </span>
+                      <span className="text-slate-500">{rep.authorRole}</span>
+                      <span className="text-slate-400">
+                        {formatDateTimeDDMMYYYY(rep.createdAt)}
+                      </span>
+                    </div>
+                    {canDelRep && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMessage(rep)}
+                        className="text-rose-600 hover:underline"
+                      >
+                        ลบ
+                      </button>
+                    )}
+                  </div>
+                  <p className="whitespace-pre-wrap text-sm text-slate-700 dark:text-slate-300">
+                    {sanitizePlainText(rep.body)}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+
+          {selectedBoard?.status === 'active' && (
+            <div className="border-t border-slate-200 p-3 dark:border-slate-800">
+              <div className="flex items-end gap-2">
+                <textarea
+                  rows={2}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder="ตอบกลับในเธรด..."
+                  className="flex-1 resize-none rounded-lg border border-slate-300 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => void handleSendMessage(activeThreadRoot.id)}
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-blue-600 px-3 text-white hover:bg-blue-700"
+                  aria-label="ส่งคำตอบ"
+                >
+                  <Send className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </aside>
+      )}
+
+      {/* Board Create / Edit Modal */}
+      {boardFormMode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              {boardFormMode === 'create' ? 'สร้างกระดานพูดคุยใหม่' : 'แก้ไขข้อมูลกระดาน'}
+            </h3>
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  ชื่อกระดาน (2–40 ตัวอักษร)
+                </label>
+                <input
+                  type="text"
+                  value={boardNameInput}
+                  disabled={Boolean(editingBoard?.isDefault)}
+                  onChange={(e) => setBoardNameInput(e.target.value)}
+                  placeholder="#ฝ่ายกิจกรรม"
+                  className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-950"
+                />
+                {editingBoard?.isDefault && (
+                  <p className="mt-1 text-xs text-slate-500">กระดาน #ทั่วไป ไม่สามารถเปลี่ยนชื่อได้</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  คำอธิบาย (ไม่เกิน 150 ตัวอักษร)
+                </label>
+                <textarea
+                  rows={2}
+                  value={boardDescInput}
+                  onChange={(e) => setBoardDescInput(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+              {boardFormError && <p className="text-xs text-rose-600">{boardFormError}</p>}
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBoardFormMode(null)}
+                className="min-h-[44px] rounded-lg border border-slate-300 px-4 text-sm font-medium"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={boardBusy}
+                onClick={() => void handleSaveBoardForm()}
+                className="min-h-[44px] rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white"
+              >
+                {boardBusy ? 'กำลังบันทึก...' : 'บันทึก'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Archive Confirmation Modal */}
+      {archiveConfirmBoard && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+            <h3 className="text-base font-bold">เก็บถาวรกระดาน {archiveConfirmBoard.name}</h3>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              กระดานที่เก็บถาวรจะอ่านได้อย่างเดียวและไม่นับรวมในโควตา 10 กระดาน สามารถคืนค่าได้ภายหลัง
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setArchiveConfirmBoard(null)}
+                className="min-h-[44px] rounded-lg border border-slate-300 px-4 text-sm"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={boardBusy}
+                onClick={() => void handleArchiveBoard(archiveConfirmBoard)}
+                className="min-h-[44px] rounded-lg bg-amber-600 px-4 text-sm font-semibold text-white"
+              >
+                ยืนยันเก็บถาวร
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Permanent Delete Modal (Admin only + exact board name confirmation, FR-BOARD-05) */}
+      {permDeleteBoard && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+            <h3 className="text-base font-bold text-rose-700">ลบกระดานถาวร</h3>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              พิมพ์ชื่อกระดาน <strong className="font-mono">{permDeleteBoard.name}</strong> เพื่อยืนยันการลบถาวร
+            </p>
+            <input
+              type="text"
+              value={permDeleteConfirmName}
+              onChange={(e) => setPermDeleteConfirmName(e.target.value)}
+              className="mt-3 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPermDeleteBoard(null)}
+                className="min-h-[44px] rounded-lg border border-slate-300 px-4 text-sm"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={permDeleteConfirmName.trim() !== permDeleteBoard.name || boardBusy}
+                onClick={() => void handlePermanentDeleteBoard()}
+                className="min-h-[44px] rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white disabled:opacity-40"
+              >
+                ลบถาวร
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

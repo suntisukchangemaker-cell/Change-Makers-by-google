@@ -1,0 +1,752 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Calendar,
+  Check,
+  ChevronRight,
+  Filter,
+  Loader2,
+  MapPin,
+  RefreshCw,
+  Search,
+  Share2,
+  Tag,
+  X,
+} from 'lucide-react';
+import type { CivicEvent, OrgRoleType, Post, PostCategory } from '../types';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, formatTimeHHMM } from '../lib/dateFormat';
+import { canViewEvent, getEventPhase } from '../lib/eventUtils';
+import {
+  POST_CATEGORIES,
+  canViewPostByUrl,
+  canViewPostOnNewsWeb,
+  normalizeTagInput,
+} from '../lib/postUtils';
+import { isSafeImageUrl, sanitizePlainText } from '../lib/sanitize';
+import { buildPostShareUrl, shareOrCopyLink } from '../lib/shareUtils';
+import { PostBodyRenderer } from './PostBodyRenderer';
+
+const PAGE_SIZE = 12;
+
+interface NewsWebProps {
+  posts: Post[];
+  events: CivicEvent[];
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+  currentUid: string | null;
+  orgRoleMap: Record<string, OrgRoleType>;
+  activeSlug: string | null;
+  initialCategory?: string;
+  initialTag?: string;
+  initialQuery?: string;
+  onNavigateNewsFeed: (filters?: { cat?: string; tag?: string; q?: string }) => void;
+  onNavigateArticle: (slug: string) => void;
+  onNavigateEvents: (eventId?: string) => void;
+  onRequireLogin: (returnPath: string) => void;
+}
+
+export const NewsWeb: React.FC<NewsWebProps> = ({
+  posts,
+  events,
+  loading,
+  error,
+  onRetry,
+  currentUid,
+  orgRoleMap,
+  activeSlug,
+  initialCategory = '',
+  initialTag = '',
+  initialQuery = '',
+  onNavigateNewsFeed,
+  onNavigateArticle,
+  onNavigateEvents,
+  onRequireLogin,
+}) => {
+  const [selectedCategory, setSelectedCategory] = useState<string>(initialCategory);
+  const [selectedTag, setSelectedTag] = useState<string>(initialTag);
+  const [searchInput, setSearchInput] = useState<string>(initialQuery);
+  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
+  const [sharedPostId, setSharedPostId] = useState<string | null>(null);
+
+  const handleSharePost = async (post: Post) => {
+    const url = buildPostShareUrl(post.slug || post.id);
+    try {
+      await shareOrCopyLink({
+        url,
+        title: sanitizePlainText(post.title),
+        text: post.subtitle ? sanitizePlainText(post.subtitle) : undefined,
+      });
+      setSharedPostId(post.id);
+      window.setTimeout(() => setSharedPostId((prev) => (prev === post.id ? null : prev)), 2500);
+    } catch {
+      // User cancelled native share sheet
+    }
+  };
+
+  useEffect(() => {
+    setSelectedCategory(initialCategory);
+    setSelectedTag(initialTag);
+    setSearchInput(initialQuery);
+  }, [initialCategory, initialTag, initialQuery]);
+
+  const activeArticle = useMemo(() => {
+    if (!activeSlug) return undefined;
+    return posts.find((p) => p.slug === activeSlug || p.id === activeSlug);
+  }, [posts, activeSlug]);
+
+  const articleAccess = useMemo(() => {
+    if (!activeSlug) return null;
+    const role = activeArticle ? orgRoleMap[activeArticle.orgId] || null : null;
+    return canViewPostByUrl(activeArticle, currentUid, role);
+  }, [activeSlug, activeArticle, currentUid, orgRoleMap]);
+
+  // Trigger login redirect when visiting members_portal URL directly as guest (FR-NEWS-06)
+  useEffect(() => {
+    if (activeSlug && articleAccess === 'requires_login') {
+      onRequireLogin(`/news/${encodeURIComponent(activeSlug)}`);
+    }
+  }, [activeSlug, articleAccess, onRequireLogin]);
+
+  // Update SEO & noindex meta tags for active article (FR-NEWS-07, TC-NEWS-07)
+  useEffect(() => {
+    if (!activeSlug || !activeArticle || articleAccess !== 'allowed') return;
+    const prevTitle = document.title;
+    document.title = `${activeArticle.title} · Change makers`;
+
+    let descMeta = document.querySelector('meta[name="description"]');
+    if (!descMeta) {
+      descMeta = document.createElement('meta');
+      descMeta.setAttribute('name', 'description');
+      document.head.appendChild(descMeta);
+    }
+    descMeta.setAttribute('content', activeArticle.subtitle || activeArticle.title);
+
+    let ogImg = document.querySelector('meta[property="og:image"]');
+    if (!ogImg) {
+      ogImg = document.createElement('meta');
+      ogImg.setAttribute('property', 'og:image');
+      document.head.appendChild(ogImg);
+    }
+    if (activeArticle.coverImage) {
+      ogImg.setAttribute('content', activeArticle.coverImage);
+    }
+
+    let robotsMeta = document.querySelector('meta[name="robots"]');
+    if (activeArticle.flowStage === 'members_portal') {
+      if (!robotsMeta) {
+        robotsMeta = document.createElement('meta');
+        robotsMeta.setAttribute('name', 'robots');
+        document.head.appendChild(robotsMeta);
+      }
+      robotsMeta.setAttribute('content', 'noindex, nofollow');
+    } else if (robotsMeta) {
+      robotsMeta.remove();
+    }
+
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [activeSlug, activeArticle, articleAccess]);
+
+  const feedPosts = useMemo(() => {
+    const signedIn = Boolean(currentUid);
+    return posts
+      .filter((p) => canViewPostOnNewsWeb(p, signedIn))
+      .sort((a, b) => (b.publishedAt || b.createdAt).localeCompare(a.publishedAt || a.createdAt));
+  }, [posts, currentUid]);
+
+  const allTags = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const post of feedPosts) {
+      for (const tag of post.tags) {
+        const norm = normalizeTagInput(tag).normalized;
+        if (norm && !map.has(norm)) {
+          map.set(norm, tag);
+        }
+      }
+    }
+    return Array.from(map.entries()).map(([normalized, display]) => ({ normalized, display }));
+  }, [feedPosts]);
+
+  const trimmedQuery = searchInput.trim();
+  const isQueryTooShort = trimmedQuery.length === 1;
+  const activeQuery = trimmedQuery.length >= 2 ? trimmedQuery.toLowerCase() : '';
+
+  const filteredPosts = useMemo(() => {
+    return feedPosts.filter((post) => {
+      if (selectedCategory && post.category !== selectedCategory) return false;
+      if (selectedTag) {
+        const targetNorm = normalizeTagInput(selectedTag).normalized;
+        const postNorms = post.normalizedTags?.length
+          ? post.normalizedTags
+          : post.tags.map((t) => normalizeTagInput(t).normalized);
+        if (!postNorms.includes(targetNorm)) return false;
+      }
+      if (activeQuery) {
+        const haystack = [post.title, post.subtitle || '', ...post.tags].join(' ').toLowerCase();
+        if (!haystack.includes(activeQuery)) return false;
+      }
+      return true;
+    });
+  }, [feedPosts, selectedCategory, selectedTag, activeQuery]);
+
+  const paginatedPosts = filteredPosts.slice(0, visibleCount);
+  const hasMore = visibleCount < filteredPosts.length;
+
+  // Upcoming events section (max 3 earliest non-ended events visible to viewer, FR-NEWS-08)
+  const upcomingEvents = useMemo(() => {
+    const now = Date.now();
+    return events
+      .filter((ev) => {
+        if (ev.flowStage !== 'public' && ev.flowStage !== 'members_portal') return false;
+        if (!canViewEvent(ev, currentUid, orgRoleMap[ev.orgId] || null)) return false;
+        const phase = getEventPhase(ev, now);
+        return phase.phase !== 'ended' && phase.phase !== 'cancelled';
+      })
+      .sort((a, b) => a.startAt.localeCompare(b.startAt))
+      .slice(0, 3);
+  }, [events, currentUid, orgRoleMap]);
+
+  const updateUrlFilters = (next: { cat?: string; tag?: string; q?: string }) => {
+    setVisibleCount(PAGE_SIZE);
+    onNavigateNewsFeed(next);
+  };
+
+  const handleCategoryChange = (cat: string) => {
+    const nextCat = selectedCategory === cat ? '' : cat;
+    setSelectedCategory(nextCat);
+    updateUrlFilters({ cat: nextCat, tag: selectedTag, q: searchInput });
+  };
+
+  const handleTagClick = (tag: string) => {
+    const norm = normalizeTagInput(tag).normalized;
+    const nextTag = selectedTag && normalizeTagInput(selectedTag).normalized === norm ? '' : norm;
+    setSelectedTag(nextTag);
+    updateUrlFilters({ cat: selectedCategory, tag: nextTag, q: searchInput });
+  };
+
+  const handleSearchChange = (val: string) => {
+    setSearchInput(val);
+    setVisibleCount(PAGE_SIZE);
+    onNavigateNewsFeed({ cat: selectedCategory, tag: selectedTag, q: val });
+  };
+
+  const clearAllFilters = () => {
+    setSelectedCategory('');
+    setSelectedTag('');
+    setSearchInput('');
+    setVisibleCount(PAGE_SIZE);
+    onNavigateNewsFeed({});
+  };
+
+  // Article Detail View (/news/{slug})
+  if (activeSlug) {
+    if (loading) {
+      return (
+        <div className="mx-auto max-w-3xl px-4 py-8">
+          <div className="h-8 w-32 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+          <div className="mt-4 h-64 w-full animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" />
+        </div>
+      );
+    }
+
+    if (articleAccess === 'requires_login') {
+      return (
+        <div className="mx-auto max-w-xl px-4 py-16 text-center">
+          <Loader2 className="mx-auto h-8 w-8 animate-spin text-blue-600" />
+          <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
+            เนื้อหานี้สำหรับสมาชิกที่เข้าสู่ระบบ กำลังพาไปหน้าเข้าสู่ระบบ...
+          </p>
+        </div>
+      );
+    }
+
+    if (!activeArticle || articleAccess !== 'allowed') {
+      return (
+        <div className="mx-auto max-w-xl px-4 py-16 text-center">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">ไม่พบเนื้อหา (404)</h1>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+            ไม่พบบทความที่คุณต้องการ หรือบทความอาจถูกถอดถอนออกจากหน้าสาธารณะแล้ว
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigateNewsFeed()}
+            className="mt-6 inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            กลับหน้าเว็บข่าว
+          </button>
+        </div>
+      );
+    }
+
+    const linkedEvent = activeArticle.linkedEventId
+      ? events.find(
+          (e) =>
+            e.id === activeArticle.linkedEventId &&
+            canViewEvent(e, currentUid, orgRoleMap[e.orgId] || null)
+        )
+      : undefined;
+
+    return (
+      <article className="mx-auto max-w-3xl px-4 py-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigateNewsFeed({ cat: selectedCategory, tag: selectedTag, q: searchInput })}
+            className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            กลับหน้าข่าวสาร
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleSharePost(activeArticle)}
+            aria-label={`แชร์ลิงก์ข่าว: ${sanitizePlainText(activeArticle.title)}`}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            {sharedPostId === activeArticle.id ? (
+              <>
+                <Check className="h-4 w-4 text-emerald-600" />
+                คัดลอกลิงก์แล้ว
+              </>
+            ) : (
+              <>
+                <Share2 className="h-4 w-4" />
+                แชร์ลิงก์ข่าว
+              </>
+            )}
+          </button>
+        </div>
+
+        <header className="mt-4">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span className="font-semibold text-blue-600 dark:text-blue-400">{activeArticle.category}</span>
+            {activeArticle.audienceLabel && (
+              <>
+                <span>·</span>
+                <span>{activeArticle.audienceLabel}</span>
+              </>
+            )}
+            {activeArticle.flowStage === 'members_portal' && (
+              <>
+                <span>·</span>
+                <span>เฉพาะสมาชิกเว็บ</span>
+              </>
+            )}
+          </div>
+
+          <h1 className="mt-2 text-2xl font-bold leading-snug text-slate-900 sm:text-3xl dark:text-slate-100">
+            {sanitizePlainText(activeArticle.title)}
+          </h1>
+
+          {activeArticle.subtitle && (
+            <p className="mt-2 text-base leading-relaxed text-slate-600 dark:text-slate-300">
+              {sanitizePlainText(activeArticle.subtitle)}
+            </p>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 border-y border-slate-200 py-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            <span className="font-semibold text-slate-800 dark:text-slate-200">
+              {sanitizePlainText(activeArticle.authorName)} · {sanitizePlainText(activeArticle.publisherName)}
+            </span>
+            <span>·</span>
+            <span>เผยแพร่ {formatDateTimeDDMMYYYY(activeArticle.publishedAt || activeArticle.createdAt)}</span>
+            {activeArticle.updatedAt && activeArticle.updatedAt !== activeArticle.publishedAt && (
+              <>
+                <span>·</span>
+                <span>แก้ไขล่าสุด {formatDateTimeDDMMYYYY(activeArticle.updatedAt)}</span>
+              </>
+            )}
+          </div>
+        </header>
+
+        {isSafeImageUrl(activeArticle.coverImage) && (
+          <figure className="mt-5 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
+            <div className="aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-900">
+              <img
+                src={activeArticle.coverImage}
+                alt={sanitizePlainText(activeArticle.coverCaption || activeArticle.title)}
+                className="h-full w-full object-cover"
+              />
+            </div>
+            {activeArticle.coverCaption && (
+              <figcaption className="bg-slate-50 px-4 py-2 text-xs text-slate-500 dark:bg-slate-900 dark:text-slate-400">
+                {sanitizePlainText(activeArticle.coverCaption)}
+              </figcaption>
+            )}
+          </figure>
+        )}
+
+        <div className="mt-6">
+          <PostBodyRenderer blocks={activeArticle.body} />
+        </div>
+
+        {activeArticle.tags.length > 0 && (
+          <div className="mt-8 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <Tag className="h-4 w-4 text-slate-400" />
+            {activeArticle.tags.map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => {
+                  const norm = normalizeTagInput(t).normalized;
+                  onNavigateNewsFeed({ tag: norm });
+                }}
+                className="min-h-[44px] rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300"
+              >
+                #{t}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {linkedEvent && (
+          <section className="mt-8 rounded-xl border border-blue-200 bg-blue-50/70 p-4 dark:border-blue-900/50 dark:bg-blue-950/30">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-400">
+                  กิจกรรมที่เกี่ยวข้อง
+                </p>
+                <h2 className="mt-1 text-base font-bold text-slate-900 dark:text-slate-100">
+                  {linkedEvent.title}
+                </h2>
+                <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="h-3.5 w-3.5" />
+                    {formatDateDDMMYYYY(linkedEvent.startAt)} {formatTimeHHMM(linkedEvent.startAt)}–
+                    {formatTimeHHMM(linkedEvent.endAt)}
+                  </span>
+                  <span>·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="h-3.5 w-3.5" />
+                    {linkedEvent.venueName}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateEvents(linkedEvent.id)}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+              >
+                ดูรายละเอียดและลงทะเบียน
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </section>
+        )}
+      </article>
+    );
+  }
+
+  // Feed View (/, /news)
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-6">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-4">
+        {/* Desktop Sidebar Filters / Mobile Top Controls (FR-NEWS-11) */}
+        <aside className="space-y-5 lg:col-span-1">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <label htmlFor="news-search" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              ค้นหาข่าวและกิจกรรม
+            </label>
+            <div className="relative mt-2">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                id="news-search"
+                type="search"
+                value={searchInput}
+                onChange={(e) => handleSearchChange(e.target.value)}
+                placeholder="พิมพ์อย่างน้อย 2 ตัวอักษร..."
+                className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            {isQueryTooShort && (
+              <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400">
+                กรุณาพิมพ์อย่างน้อย 2 ตัวอักษรเพื่อค้นหา
+              </p>
+            )}
+
+            <div className="mt-5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <Filter className="h-3.5 w-3.5" />
+                  หมวดหมู่
+                </span>
+                {(selectedCategory || selectedTag || searchInput) && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="inline-flex min-h-[36px] items-center gap-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    ล้างตัวกรอง
+                  </button>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5 lg:flex-col">
+                {POST_CATEGORIES.map((cat: PostCategory) => {
+                  const active = selectedCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => handleCategoryChange(cat)}
+                      className={`min-h-[44px] rounded-lg px-3 py-2 text-left text-sm font-medium transition ${
+                        active
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {allTags.length > 0 && (
+              <div className="mt-5">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <Tag className="h-3.5 w-3.5" />
+                  แท็กยอดนิยม
+                </span>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {allTags.map((t) => {
+                    const active =
+                      selectedTag &&
+                      normalizeTagInput(selectedTag).normalized === t.normalized;
+                    return (
+                      <button
+                        key={t.normalized}
+                        type="button"
+                        onClick={() => handleTagClick(t.normalized)}
+                        className={`min-h-[44px] rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                          active
+                            ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                            : 'border-slate-200 text-slate-700 hover:border-slate-400 dark:border-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        #{t.display}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Upcoming Events Widget (FR-NEWS-08, max 3) */}
+          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                กิจกรรมที่กำลังจะมาถึง
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigateEvents()}
+                className="min-h-[36px] text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400"
+              >
+                ดูทั้งหมด
+              </button>
+            </div>
+            {upcomingEvents.length === 0 ? (
+              <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                ยังไม่มีกิจกรรมเปิดรับเร็วๆ นี้
+              </p>
+            ) : (
+              <ul className="mt-3 space-y-3">
+                {upcomingEvents.map((ev) => {
+                  const remaining = Math.max(0, ev.capacity - ev.activeCount);
+                  return (
+                    <li key={ev.id}>
+                      <button
+                        type="button"
+                        onClick={() => onNavigateEvents(ev.id)}
+                        className="w-full rounded-lg border border-slate-200 p-3 text-left transition hover:border-blue-500 dark:border-slate-800 dark:hover:border-blue-500"
+                      >
+                        <p className="line-clamp-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {ev.title}
+                        </p>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                          {formatDateDDMMYYYY(ev.startAt)} {formatTimeHHMM(ev.startAt)} · เหลือ{' '}
+                          {remaining}/{ev.capacity}
+                        </p>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </aside>
+
+        {/* Main News Grid (FR-NEWS-11: 1 col mobile / 2 col tablet / 3 col desktop) */}
+        <section className="lg:col-span-3">
+          {error ? (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-6 text-center dark:border-rose-900/50 dark:bg-rose-950/20">
+              <p className="text-sm font-medium text-rose-700 dark:text-rose-300">{error}</p>
+              <button
+                type="button"
+                onClick={onRetry}
+                className="mt-3 inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700"
+              >
+                <RefreshCw className="h-4 w-4" />
+                ลองใหม่
+              </button>
+            </div>
+          ) : loading ? (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+                >
+                  <div className="aspect-video w-full animate-pulse bg-slate-200 dark:bg-slate-800" />
+                  <div className="space-y-2 p-4">
+                    <div className="h-4 w-1/3 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-5 w-4/5 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-4 w-full animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : paginatedPosts.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-base font-medium text-slate-700 dark:text-slate-300">
+                ยังไม่มีเนื้อหาในหมวดนี้
+              </p>
+              {(selectedCategory || selectedTag || searchInput) && (
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-slate-100 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                >
+                  ล้างตัวกรองทั้งหมด
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {paginatedPosts.map((post) => {
+                  const shownTags = post.tags.slice(0, 3);
+                  const extraTags = Math.max(0, post.tags.length - 3);
+                  return (
+                    <article
+                      key={post.id}
+                      className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:border-blue-400 dark:border-slate-800 dark:bg-slate-900"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onNavigateArticle(post.slug || post.id)}
+                        className="group block text-left"
+                      >
+                        <div className="aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                          {isSafeImageUrl(post.coverImage) ? (
+                            <img
+                              src={post.coverImage}
+                              alt={sanitizePlainText(post.title)}
+                              className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
+                              loading="lazy"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-xs text-slate-400">
+                              Change makers News
+                            </div>
+                          )}
+                        </div>
+                        <div className="p-4 pb-2">
+                          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold text-blue-600 dark:text-blue-400">
+                              {post.category}
+                            </span>
+                            {post.flowStage === 'members_portal' && (
+                              <>
+                                <span>·</span>
+                                <span>สมาชิกเว็บ</span>
+                              </>
+                            )}
+                          </div>
+                          <h3 className="mt-1.5 line-clamp-2 text-base font-bold leading-snug text-slate-900 group-hover:text-blue-600 dark:text-slate-100 dark:group-hover:text-blue-400">
+                            {sanitizePlainText(post.title)}
+                          </h3>
+                          {post.subtitle && (
+                            <p className="mt-1.5 line-clamp-2 text-sm text-slate-600 dark:text-slate-400">
+                              {sanitizePlainText(post.subtitle)}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+
+                      <div className="mt-auto px-4 pb-4 pt-2">
+                        {shownTags.length > 0 && (
+                          <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                            {shownTags.map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() => handleTagClick(t)}
+                                className="min-h-[32px] rounded border border-slate-200 px-2 py-0.5 text-xs text-slate-600 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:text-slate-400"
+                              >
+                                #{t}
+                              </button>
+                            ))}
+                            {extraTags > 0 && (
+                              <span className="text-xs font-medium text-slate-400">
+                                +{extraTags}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                          <div className="min-w-0 flex-1">
+                            <span className="block truncate">{sanitizePlainText(post.publisherName)}</span>
+                            <span className="block text-[11px] tabular-nums">
+                              {formatDateDDMMYYYY(post.publishedAt || post.createdAt)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleSharePost(post)}
+                            aria-label={`แชร์ลิงก์ข่าว: ${sanitizePlainText(post.title)}`}
+                            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300"
+                          >
+                            {sharedPostId === post.id ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                คัดลอกแล้ว
+                              </>
+                            ) : (
+                              <>
+                                <Share2 className="h-3.5 w-3.5" />
+                                แชร์ลิงก์
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {hasMore && (
+                <div className="mt-6 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-6 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    โหลดเพิ่ม ({filteredPosts.length - paginatedPosts.length} รายการ)
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};

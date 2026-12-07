@@ -126,3 +126,46 @@ export function formatCampaignDateDisplay(
 
   return fallback;
 }
+
+/**
+ * Returns YYYY-MM-DD in Asia/Bangkok for grouping messages/logs by day.
+ */
+export function toBangkokDayKey(value?: string | Date | number | null): string {
+  if (!value) return '';
+  const shifted = toBangkokDate(value);
+  if (!shifted) return '';
+  return `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}`;
+}
+
+/**
+ * Converts a UTC ISO string into "YYYY-MM-DDTHH:mm" in Asia/Bangkok for HTML datetime-local inputs.
+ */
+export function toBangkokDateTimeLocalInput(iso?: string | null): string {
+  if (!iso) return '';
+  const shifted = toBangkokDate(iso);
+  if (!shifted) return '';
+  return `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}T${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}`;
+}
+
+/**
+ * Converts a "YYYY-MM-DDTHH:mm" local Bangkok string into a UTC ISO string.
+ */
+export function fromBangkokDateTimeLocalInput(localStr?: string | null): string {
+  if (!localStr) return '';
+  const match = localStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) {
+    const parsed = Date.parse(localStr);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : '';
+  }
+  const utcMs =
+    Date.UTC(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]),
+      Number(match[4]),
+      Number(match[5]),
+      Number(match[6] || '0')
+    ) - BANGKOK_OFFSET_MS;
+  return new Date(utcMs).toISOString();
+}
+

@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
+  EmailAuthProvider,
   OAuthProvider,
+  createUserWithEmailAndPassword,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
   signInWithEmailAndPassword,
   signInWithPopup,
   updateProfile,
@@ -13,6 +16,8 @@ interface AuthModalProps {
   open: boolean;
   onClose: () => void;
   title?: string;
+  reauthOnly?: boolean;
+  onReauthSuccess?: () => void;
 }
 
 function mapFirebaseAuthError(err: unknown): string {
@@ -24,9 +29,13 @@ function mapFirebaseAuthError(err: unknown): string {
     return 'เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป กรุณาอนุญาต Pop-ups สำหรับเว็บไซต์นี้';
   }
   if (code === 'auth/operation-not-allowed') {
-    return 'ยังไม่ได้เปิดใช้งานวิธีเข้าสู่ระบบนี้ใน Firebase Console (Authentication > Sign-in method)';
+    return 'ยังไม่ได้เปิดใช้งานวิธีเข้าสู่ระบบนี้ใน Firebase Console';
   }
-  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
     return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง';
   }
   if (code === 'auth/email-already-in-use') {
@@ -35,28 +44,45 @@ function mapFirebaseAuthError(err: unknown): string {
   if (code === 'auth/weak-password') {
     return 'รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร';
   }
-  return err instanceof Error ? err.message : 'ไม่สามารถเข้าสู่ระบบได้';
+  return err instanceof Error ? err.message : 'ไม่สามารถยืนยันตัวตนได้';
 }
 
-export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, title }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({
+  open,
+  onClose,
+  title,
+  reauthOnly = false,
+  onReauthSuccess,
+}) => {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(auth.currentUser?.email || '');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [infoMsg, setInfoMsg] = useState('');
-  const [showLineInfo, setShowLineInfo] = useState(false);
 
   if (!open) return null;
 
+  const finishSuccess = async () => {
+    if (auth.currentUser) {
+      await auth.currentUser.getIdToken(true);
+    }
+    if (reauthOnly && onReauthSuccess) {
+      onReauthSuccess();
+    }
+    onClose();
+  };
+
   const handleGoogleLogin = async () => {
     setErrorMsg('');
-    setInfoMsg('');
     setLoading(true);
     try {
-      await signInWithPopup(auth, googleProvider);
-      onClose();
+      if (reauthOnly && auth.currentUser) {
+        await reauthenticateWithPopup(auth.currentUser, googleProvider);
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
+      await finishSuccess();
     } catch (err) {
       setErrorMsg(mapFirebaseAuthError(err));
     } finally {
@@ -64,24 +90,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, title }) =>
     }
   };
 
-  const handleLineClick = async () => {
+  const handleLineLogin = async () => {
     setErrorMsg('');
-    setInfoMsg('');
     setLoading(true);
     try {
       const lineProvider = new OAuthProvider('oidc.line');
       lineProvider.addScope('openid');
       lineProvider.addScope('profile');
       lineProvider.addScope('email');
-      await signInWithPopup(auth, lineProvider);
-      onClose();
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/operation-not-allowed' || code === 'auth/invalid-provider-id') {
-        setShowLineInfo(true);
+      if (reauthOnly && auth.currentUser) {
+        await reauthenticateWithPopup(auth.currentUser, lineProvider);
       } else {
-        setErrorMsg(mapFirebaseAuthError(err));
+        await signInWithPopup(auth, lineProvider);
       }
+      await finishSuccess();
+    } catch (err) {
+      setErrorMsg(mapFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -90,17 +114,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, title }) =>
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    setInfoMsg('');
     setLoading(true);
     try {
+      if (reauthOnly && auth.currentUser) {
+        const userEmail = auth.currentUser.email || email.trim();
+        const cred = EmailAuthProvider.credential(userEmail, password);
+        await reauthenticateWithCredential(auth.currentUser, cred);
+        await finishSuccess();
+        return;
+      }
+
       if (mode === 'login') {
         await signInWithEmailAndPassword(auth, email.trim(), password);
-        onClose();
+        await finishSuccess();
       } else {
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
         const name = displayName.trim() || email.trim().split('@')[0];
         await updateProfile(cred.user, { displayName: name });
-        onClose();
+        await finishSuccess();
       }
     } catch (err) {
       setErrorMsg(mapFirebaseAuthError(err));
@@ -110,25 +141,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, title }) =>
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-sm p-0 sm:p-4">
-      <div className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
-        <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+      <div className="max-h-[90vh] w-full space-y-5 overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="mx-auto h-1 w-10 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" />
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {title || 'เข้าสู่ระบบบัญชีกลาง Change makers'}
+              {title ||
+                (reauthOnly
+                  ? 'ยืนยันตัวตนซ้ำเพื่อความปลอดภัย (Vault)'
+                  : 'เข้าสู่ระบบบัญชีกลาง Change makers')}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              ใช้บัญชีเดียวผ่าน Firebase Auth เชื่อมโยงทั้งเว็บข่าวสาร · เว็บทีมงาน · คลังรหัสผ่าน
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {reauthOnly
+                ? 'เซสชันเข้าสู่ระบบเกิน 5 นาที กรุณายืนยันตัวตนซ้ำก่อนเปิดดูรหัสผ่าน'
+                : 'ใช้บัญชีเดียวเข้าถึงทั้งเว็บข่าวสาร · CMS องค์กร · MICE · Vault'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="ปิดหน้าต่าง"
-            className="min-h-[44px] min-w-[44px] shrink-0 flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
-            <X className="w-5 h-5" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
@@ -136,71 +172,61 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, title }) =>
           <button
             type="button"
             disabled={loading}
-            onClick={handleGoogleLogin}
-            className="w-full min-h-[44px] flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.98] disabled:opacity-50 transition-all duration-150"
+            onClick={() => void handleGoogleLogin()}
+            className="flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           >
-            <ShieldCheck className="w-4 h-4 text-blue-600" />
-            เข้าสู่ระบบด้วย Google
+            <ShieldCheck className="h-4 w-4 text-blue-600" />
+            {reauthOnly ? 'ยืนยันตัวตนด้วย Google' : 'เข้าสู่ระบบด้วย Google'}
           </button>
 
           <button
             type="button"
             disabled={loading}
-            onClick={handleLineClick}
-            className="w-full min-h-[44px] flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl bg-[#06C755] text-white text-sm font-medium hover:bg-[#05b34c] active:scale-[0.98] disabled:opacity-50 transition-all duration-150"
+            onClick={() => void handleLineLogin()}
+            className="flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl bg-[#06C755] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#05b34c] disabled:opacity-50"
           >
-            <KeyRound className="w-4 h-4" />
-            เข้าสู่ระบบด้วย LINE
+            <KeyRound className="h-4 w-4" />
+            {reauthOnly ? 'ยืนยันตัวตนด้วย LINE' : 'เข้าสู่ระบบด้วย LINE'}
           </button>
-
-          {showLineInfo && (
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
-              <p className="font-medium text-slate-800 dark:text-slate-100">
-                วิธีเปิดใช้ LINE Login (OpenID Connect) บน Firebase
-              </p>
-              <p>
-                ไปที่ Firebase Console &gt; Authentication &gt; Sign-in method &gt; Add new provider &gt; OpenID Connect
-                ตั้งชื่อ Provider ID เป็น <code className="font-mono">oidc.line</code> และใส่ Client ID / Secret จาก LINE Developers Console
-              </p>
-            </div>
-          )}
         </div>
 
         <div className="relative flex items-center py-1">
           <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-          <span className="shrink mx-3 text-xs text-slate-400">หรือใช้อีเมล</span>
+          <span className="mx-3 shrink text-xs text-slate-400">หรือใช้อีเมล</span>
           <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
-          <button
-            type="button"
-            onClick={() => setMode('login')}
-            className={`flex-1 min-h-[44px] sm:min-h-[36px] px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap flex items-center justify-center ${
-              mode === 'login'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            เข้าสู่ระบบ
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('signup')}
-            className={`flex-1 min-h-[44px] sm:min-h-[36px] px-3 text-xs font-medium rounded-lg transition-colors whitespace-nowrap flex items-center justify-center ${
-              mode === 'signup'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            สมัครด้วยอีเมล
-          </button>
-        </div>
+        {!reauthOnly && (
+          <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setMode('login')}
+              className={`flex min-h-[44px] flex-1 items-center justify-center rounded-lg px-3 text-xs font-medium transition sm:min-h-[36px] ${
+                mode === 'login'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              เข้าสู่ระบบ
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('signup')}
+              className={`flex min-h-[44px] flex-1 items-center justify-center rounded-lg px-3 text-xs font-medium transition sm:min-h-[36px] ${
+                mode === 'signup'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              สมัครด้วยอีเมล
+            </button>
+          </div>
+        )}
 
-        <form onSubmit={handleEmailSubmit} className="space-y-3">
-          {mode === 'signup' && (
+        <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-3">
+          {!reauthOnly && mode === 'signup' && (
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                 ชื่อ-นามสกุล
               </label>
               <input
@@ -209,27 +235,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, title }) =>
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="เช่น สันติสุข ใจดี"
-                className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
               อีเมล
             </label>
             <input
               type="email"
               required
+              readOnly={reauthOnly && Boolean(auth.currentUser?.email)}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@example.com"
-              className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 dark:border-slate-700 dark:bg-slate-800"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
               รหัสผ่าน
             </label>
             <input
@@ -239,29 +266,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, title }) =>
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="อย่างน้อย 6 ตัวอักษร"
-              className="w-full min-h-[44px] px-3 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 dark:border-slate-700 dark:bg-slate-800"
             />
           </div>
 
           {errorMsg && (
-            <p className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg p-2.5">
+            <p className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-600 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
               {errorMsg}
-            </p>
-          )}
-          {infoMsg && (
-            <p className="text-xs text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-900 rounded-lg p-2.5">
-              {infoMsg}
             </p>
           )}
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 active:scale-[0.98] disabled:opacity-60 transition-all duration-150"
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700 disabled:opacity-60"
           >
-            <Mail className="w-4 h-4" />
+            <Mail className="h-4 w-4" />
             {loading
               ? 'กำลังดำเนินการ...'
+              : reauthOnly
+              ? 'ยืนยันรหัสผ่าน'
               : mode === 'login'
               ? 'เข้าสู่ระบบด้วยอีเมล'
               : 'สมัครสมาชิกด้วยอีเมล'}

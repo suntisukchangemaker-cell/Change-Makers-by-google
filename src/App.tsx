@@ -3,325 +3,102 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   collection,
   collectionGroup,
   doc,
   getDoc,
-  getDocs,
-  limit,
   onSnapshot,
   query,
   runTransaction,
   setDoc,
-  updateDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 import {
   Building2,
+  Calendar,
   Check,
   ChevronDown,
-  ClipboardList,
+  FileText,
+  FolderKanban,
+  Hash,
   Home,
-  Kanban,
   Lock,
   LogIn,
   LogOut,
   Moon,
+  Newspaper,
   Plus,
   Sun,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
+import { CmsBoardsView } from './components/CmsBoardsView';
+import { CmsPostsView } from './components/CmsPostsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HubApp } from './components/HubApp';
-import { PortalApp } from './components/PortalApp';
-import { VaultApp } from './components/VaultApp';
+import { HubProjectsView } from './components/HubProjectsView';
+import { MiceWorkspace } from './components/MiceWorkspace';
+import { NewsWeb } from './components/NewsWeb';
+import { VaultWorkspace } from './components/VaultWorkspace';
 import {
   auth,
   db,
-  handleFirestoreError,
-  OperationType,
   stripUndefined,
 } from './lib/firebase';
 import {
   DEFAULT_ORG_ID,
-  STARTER_ARTICLES,
-  STARTER_CAMPAIGNS,
+  STARTER_EVENTS,
   STARTER_ORG,
-  STARTER_PROJECTS,
-  STARTER_TASKS,
-  STARTER_THREADS,
-  STARTER_VAULT_FOLDERS,
-  STARTER_VAULT_ITEMS,
+  STARTER_ORG_TAGS,
+  STARTER_POSTS,
+  ensureStarterPlatformData,
 } from './lib/seedData';
-import { needsCampaignCountReconciliation } from './lib/campaignStats';
 import type {
-  AppKey,
+  AppRouteSection,
   AuthProviderType,
-  Campaign,
-  CampaignRegistration,
+  Board,
+  CivicEvent,
   OrgInvite,
   OrgMember,
   OrgRoleType,
+  OrgTag,
   Organization,
+  Post,
+  Project,
+  ProjectTask,
   UserPublic,
 } from './types';
 
 const ADMIN_EMAIL = 'suntisuk.changemaker@gmail.com';
+
+type HubTabKey = 'boards' | 'posts' | 'events' | 'projects' | 'team';
 
 interface JoinedOrgEntry {
   org: Organization;
   member: OrgMember;
 }
 
-async function bootstrapStarterDataIfNeeded(uid: string, displayName: string, email: string) {
-  const now = new Date().toISOString();
+interface ParsedLocation {
+  section: AppRouteSection;
+  newsSlug: string | null;
+  newsCat: string;
+  newsTag: string;
+  newsQuery: string;
+  eventId: string | null;
+  eventPass: boolean;
+  hubTab: HubTabKey;
+  joinInviteCode: string | null;
+}
 
-  // Ensure default main organization exists
-  const mainOrgRef = doc(db, 'organizations', DEFAULT_ORG_ID);
-  const mainOrgSnap = await getDoc(mainOrgRef);
-  if (!mainOrgSnap.exists()) {
-    await setDoc(
-      mainOrgRef,
-      stripUndefined({
-        ...STARTER_ORG,
-        ownerUid: uid,
-        createdAt: now,
-        updatedAt: now,
-      })
-    );
+function normalizeRole(role?: string | null): OrgRoleType {
+  if (role === 'member' || role === 'editor' || role === 'lead' || role === 'admin') {
+    return role;
   }
-
-  const mainMemberRef = doc(db, 'organizations', DEFAULT_ORG_ID, 'members', uid);
-  const mainMemberSnap = await getDoc(mainMemberRef);
-  if (!mainMemberSnap.exists()) {
-    await setDoc(
-      mainMemberRef,
-      stripUndefined({
-        uid,
-        orgId: DEFAULT_ORG_ID,
-        orgName: STARTER_ORG.name,
-        role: 'admin',
-        displayName,
-        email: email || undefined,
-        joinedVia: 'owner',
-        joinedAt: now,
-      })
-    );
-  }
-
-  const projCheck = await getDocs(query(collection(db, 'projects'), limit(1)));
-  if (projCheck.empty) {
-    const projBatch = writeBatch(db);
-    for (const p of STARTER_PROJECTS) {
-      projBatch.set(
-        doc(db, 'projects', p.id),
-        stripUndefined({
-          id: p.id,
-          orgId: DEFAULT_ORG_ID,
-          title: p.title,
-          description: p.description,
-          category: p.category,
-          status: p.status,
-          ownerId: uid,
-          createdAt: p.createdAt,
-          updatedAt: p.updatedAt,
-        })
-      );
-    }
-    await projBatch.commit();
-
-    const subBatch = writeBatch(db);
-    for (const p of STARTER_PROJECTS) {
-      subBatch.set(
-        doc(db, 'projects', p.id, 'members', uid),
-        stripUndefined({
-          uid,
-          role: 'owner',
-          addedAt: now,
-        })
-      );
-    }
-    for (const t of STARTER_TASKS) {
-      subBatch.set(
-        doc(db, 'projects', t.projectId, 'tasks', t.id),
-        stripUndefined({
-          id: t.id,
-          projectId: t.projectId,
-          title: t.title,
-          description: t.description,
-          status: t.status,
-          priority: t.priority,
-          assigneeName: t.assigneeName,
-          dueDate: t.dueDate,
-          createdBy: uid,
-          createdAt: t.createdAt,
-          updatedAt: t.updatedAt,
-        })
-      );
-    }
-    for (const th of STARTER_THREADS) {
-      subBatch.set(
-        doc(db, 'threads', th.id),
-        stripUndefined({
-          id: th.id,
-          orgId: DEFAULT_ORG_ID,
-          projectId: th.projectId,
-          title: th.title,
-          body: th.body,
-          category: th.category,
-          linkedTaskId: th.linkedTaskId,
-          authorId: uid,
-          authorName: th.authorName,
-          replyCount: th.replyCount,
-          pinned: Boolean(th.pinned),
-          createdAt: th.createdAt,
-          updatedAt: th.updatedAt,
-        })
-      );
-    }
-    await subBatch.commit();
-  }
-
-  const campCheck = await getDocs(query(collection(db, 'campaigns'), limit(1)));
-  if (campCheck.empty) {
-    const campBatch = writeBatch(db);
-    for (const c of STARTER_CAMPAIGNS) {
-      campBatch.set(
-        doc(db, 'campaigns', c.id),
-        stripUndefined({
-          id: c.id,
-          orgId: DEFAULT_ORG_ID,
-          sourceProjectId: c.sourceProjectId,
-          type: c.type || 'event',
-          title: c.title,
-          summary: c.summary,
-          content: c.content,
-          coverImage: c.coverImage,
-          category: c.category,
-          eventDate: c.eventDate,
-          startAt: c.startAt,
-          endAt: c.endAt,
-          eventStartAt: c.eventStartAt,
-          eventStartAtMs: c.eventStartAtMs,
-          location: c.location,
-          pricingType: c.pricingType,
-          feeAmount: c.feeAmount,
-          promptPayId: c.promptPayId,
-          capacityMode: c.capacityMode,
-          maxParticipants: c.maxParticipants,
-          confirmedCount: c.confirmedCount,
-          checkedInCount: c.checkedInCount ?? 0,
-          activeHoldCount: c.activeHoldCount,
-          status: c.status,
-          calendarSyncStatus: c.calendarSyncStatus || 'pending',
-          createdBy: uid,
-          createdAt: c.createdAt,
-          updatedAt: c.updatedAt,
-        })
-      );
-    }
-    await campBatch.commit();
-  } else {
-    // Reconcile starter campaigns so applicant/attendee counts match real registrations
-    for (const starter of STARTER_CAMPAIGNS) {
-      const starterRef = doc(db, 'campaigns', starter.id);
-      const starterSnap = await getDoc(starterRef);
-      if (!starterSnap.exists()) continue;
-      const regsSnap = await getDocs(collection(db, 'campaigns', starter.id, 'registrations'));
-      const regs = regsSnap.docs.map((d) => d.data() as CampaignRegistration);
-      const campData = starterSnap.data() as Campaign;
-      const diff = needsCampaignCountReconciliation(campData, regs);
-      if (diff.needsSync || campData.checkedInCount === undefined) {
-        await updateDoc(starterRef, {
-          confirmedCount: diff.nextConfirmedCount,
-          checkedInCount: diff.nextCheckedInCount,
-          updatedAt: now,
-        });
-      }
-    }
-  }
-
-  const artCheck = await getDocs(query(collection(db, 'articles'), limit(1)));
-  if (artCheck.empty) {
-    const artBatch = writeBatch(db);
-    for (const a of STARTER_ARTICLES) {
-      artBatch.set(
-        doc(db, 'articles', a.id),
-        stripUndefined({
-          id: a.id,
-          orgId: DEFAULT_ORG_ID,
-          sourceProjectId: a.sourceProjectId,
-          articleType: a.articleType,
-          title: a.title,
-          excerpt: a.excerpt,
-          content: a.content,
-          coverImage: a.coverImage,
-          category: a.category,
-          authorId: uid,
-          authorName: a.authorName,
-          published: a.published,
-          status: a.status || (a.published ? 'published' : 'draft'),
-          createdAt: a.createdAt,
-          updatedAt: a.updatedAt,
-        })
-      );
-    }
-    await artBatch.commit();
-  }
-
-  const vaultCheck = await getDocs(
-    query(collection(db, 'vault_folders'), where('scope', '==', 'team'), limit(1))
-  );
-  if (vaultCheck.empty) {
-    const folderBatch = writeBatch(db);
-    for (const vf of STARTER_VAULT_FOLDERS) {
-      folderBatch.set(
-        doc(db, 'vault_folders', vf.id),
-        stripUndefined({
-          id: vf.id,
-          orgId: DEFAULT_ORG_ID,
-          name: vf.name,
-          scope: vf.scope,
-          ownerId: uid,
-          sharedWithUids: vf.sharedWithUids || [],
-          description: vf.description,
-          createdAt: vf.createdAt,
-        })
-      );
-    }
-    await folderBatch.commit();
-
-    const itemBatch = writeBatch(db);
-    for (const vi of STARTER_VAULT_ITEMS) {
-      itemBatch.set(
-        doc(db, 'vault_items', vi.id),
-        stripUndefined({
-          id: vi.id,
-          orgId: DEFAULT_ORG_ID,
-          folderId: vi.folderId,
-          scope: vi.scope,
-          sharedWithUids: vi.sharedWithUids || [],
-          title: vi.title,
-          username: vi.username,
-          url: vi.url,
-          notes: vi.notes,
-          encryptedPassword: vi.encryptedPassword,
-          totpSecret: vi.totpSecret,
-          ownerId: uid,
-          passwordStrength: vi.passwordStrength || 'strong',
-          createdAt: vi.createdAt,
-          updatedAt: vi.updatedAt,
-        })
-      );
-    }
-    await itemBatch.commit();
-  }
+  return 'web_member';
 }
 
 function detectAuthProvider(user: FirebaseUser): AuthProviderType {
@@ -331,52 +108,208 @@ function detectAuthProvider(user: FirebaseUser): AuthProviderType {
   return 'email';
 }
 
-function resolveAppFromLocation(): AppKey {
-  if (typeof window === 'undefined') return 'portal';
+function parseLocation(): ParsedLocation {
+  if (typeof window === 'undefined') {
+    return {
+      section: 'news',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab: 'boards',
+      joinInviteCode: null,
+    };
+  }
+
   const hostname = window.location.hostname.toLowerCase();
-  const pathname = window.location.pathname.toLowerCase();
+  const pathname = window.location.pathname;
+  const lowerPath = pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
 
-  if (hostname.startsWith('hub.')) return 'hub';
-  if (hostname.startsWith('vault.')) return 'vault';
+  const joinMatch = pathname.match(/^\/join\/([a-zA-Z0-9_-]+)/);
+  if (joinMatch) {
+    return {
+      section: 'news',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab: 'boards',
+      joinInviteCode: joinMatch[1],
+    };
+  }
 
-  if (pathname === '/hub' || pathname.startsWith('/hub/')) return 'hub';
-  if (pathname === '/vault' || pathname.startsWith('/vault/')) return 'vault';
+  if (hostname.startsWith('vault.') && (lowerPath === '/' || lowerPath === '')) {
+    return {
+      section: 'vault',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab: 'boards',
+      joinInviteCode: null,
+    };
+  }
 
-  return 'portal';
-}
+  if (hostname.startsWith('hub.') && (lowerPath === '/' || lowerPath === '')) {
+    return {
+      section: 'hub',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab: 'boards',
+      joinInviteCode: null,
+    };
+  }
 
-function resolveJoinCodeFromLocation(): string | null {
-  if (typeof window === 'undefined') return null;
-  const match = window.location.pathname.match(/^\/join\/([a-zA-Z0-9_-]+)/);
-  return match ? match[1] : null;
-}
+  if (lowerPath === '/vault' || lowerPath.startsWith('/vault/')) {
+    return {
+      section: 'vault',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab: 'boards',
+      joinInviteCode: null,
+    };
+  }
 
-function isSubdomainRouted(): boolean {
-  if (typeof window === 'undefined') return false;
-  const hostname = window.location.hostname.toLowerCase();
-  return hostname.startsWith('hub.') || hostname.startsWith('vault.');
+  if (lowerPath === '/hub/events' || lowerPath.startsWith('/hub/events/')) {
+    return {
+      section: 'hub',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab: 'events',
+      joinInviteCode: null,
+    };
+  }
+
+  if (lowerPath === '/hub' || lowerPath.startsWith('/hub/')) {
+    const rawTab = params.get('tab');
+    const hubTab: HubTabKey =
+      rawTab === 'posts' ||
+      rawTab === 'events' ||
+      rawTab === 'projects' ||
+      rawTab === 'team'
+        ? rawTab
+        : 'boards';
+    return {
+      section: 'hub',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab,
+      joinInviteCode: null,
+    };
+  }
+
+  const eventPassMatch = pathname.match(/^\/events\/([^/]+)\/pass\/?$/);
+  if (eventPassMatch) {
+    return {
+      section: 'events',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: decodeURIComponent(eventPassMatch[1]),
+      eventPass: true,
+      hubTab: 'boards',
+      joinInviteCode: null,
+    };
+  }
+
+  const eventDetailMatch = pathname.match(/^\/events\/([^/]+)\/?$/);
+  if (eventDetailMatch) {
+    return {
+      section: 'events',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: decodeURIComponent(eventDetailMatch[1]),
+      eventPass: false,
+      hubTab: 'boards',
+      joinInviteCode: null,
+    };
+  }
+
+  if (lowerPath === '/events' || lowerPath.startsWith('/events/')) {
+    return {
+      section: 'events',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab: 'boards',
+      joinInviteCode: null,
+    };
+  }
+
+  const articleMatch = pathname.match(/^\/news\/([^/]+)\/?$/);
+  if (articleMatch) {
+    return {
+      section: 'news',
+      newsSlug: decodeURIComponent(articleMatch[1]),
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab: 'boards',
+      joinInviteCode: null,
+    };
+  }
+
+  return {
+    section: 'news',
+    newsSlug: null,
+    newsCat: params.get('cat') || '',
+    newsTag: params.get('tag') || '',
+    newsQuery: params.get('q') || '',
+    eventId: null,
+    eventPass: false,
+    hubTab: 'boards',
+    joinInviteCode: null,
+  };
 }
 
 export default function App() {
-  const [activeApp, setActiveApp] = useState<AppKey>(() => resolveAppFromLocation());
-  const [hubRequestedTab, setHubRequestedTab] = useState<'registrations' | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
-    return params.get('tab') === 'registrations' ? 'registrations' : null;
-  });
-  const [joinInviteCode, setJoinInviteCode] = useState<string | null>(() =>
-    resolveJoinCodeFromLocation()
-  );
-
+  const [route, setRoute] = useState<ParsedLocation>(() => parseLocation());
   const [darkMode, setDarkMode] = useState(false);
+
+  // Auth & Profile State
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<UserPublic | null>(null);
   const [userEmail, setUserEmail] = useState('');
-  const [userRole, setUserRole] = useState<OrgRoleType>('public');
+  const [globalRole, setGlobalRole] = useState<OrgRoleType>('web_member');
   const [primaryOrgId, setPrimaryOrgId] = useState<string | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  // Multi-Org State & Org Switcher Dropdown
+  // Auth / Reauth Modal & Return-to-URL
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authReauthOnly, setAuthReauthOnly] = useState(false);
+  const [pendingReturnPath, setPendingReturnPath] = useState<string | null>(null);
+
+  // Multi-Org State
   const [joinedOrgs, setJoinedOrgs] = useState<JoinedOrgEntry[]>([]);
   const [activeOrgId, setActiveOrgId] = useState<string>(DEFAULT_ORG_ID);
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
@@ -389,17 +322,29 @@ export default function App() {
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [createOrgError, setCreateOrgError] = useState('');
 
-  // Auto-Invite Join Card State (/join/{inviteCode})
+  // Auto-Invite (/join/{inviteCode})
   const [inviteDoc, setInviteDoc] = useState<OrgInvite | null>(null);
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteError, setInviteError] = useState('');
   const [joiningInvite, setJoiningInvite] = useState(false);
 
+  // Shared 4-System Live Data State
+  const [postsMap, setPostsMap] = useState<Record<string, Post>>({});
+  const [postsLoaded, setPostsLoaded] = useState(false);
+  const [postsError, setPostsError] = useState<string | null>(null);
+  const [postsRetryKey, setPostsRetryKey] = useState(0);
+
+  const [eventsMap, setEventsMap] = useState<Record<string, CivicEvent>>({});
+  const [eventsLoaded, setEventsLoaded] = useState(false);
+
+  const [orgTags, setOrgTags] = useState<OrgTag[]>([]);
+  const [orgProjects, setOrgProjects] = useState<Project[]>([]);
+  const [orgTasks, setOrgTasks] = useState<ProjectTask[]>([]);
+  const [orgMembers, setOrgMembers] = useState<OrgMember[]>([]);
+  const [orgInvites, setOrgInvites] = useState<OrgInvite[]>([]);
+
   const syncLocationState = useCallback(() => {
-    setActiveApp(resolveAppFromLocation());
-    setJoinInviteCode(resolveJoinCodeFromLocation());
-    const params = new URLSearchParams(window.location.search);
-    setHubRequestedTab(params.get('tab') === 'registrations' ? 'registrations' : null);
+    setRoute(parseLocation());
   }, []);
 
   useEffect(() => {
@@ -429,6 +374,31 @@ export default function App() {
     };
   }, [orgDropdownOpen]);
 
+  const navigateToPath = useCallback((targetPath: string, options?: { replace?: boolean }) => {
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (currentFull !== targetPath) {
+      if (options?.replace) {
+        window.history.replaceState(null, '', targetPath);
+      } else {
+        window.history.pushState(null, '', targetPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+    setRoute(parseLocation());
+  }, []);
+
+  const handleRequireLogin = useCallback((returnPath?: string) => {
+    const fallback = `${window.location.pathname}${window.location.search}`;
+    setPendingReturnPath(returnPath || fallback);
+    setAuthReauthOnly(false);
+    setAuthModalOpen(true);
+  }, []);
+
+  const handleRequireReauth = useCallback(() => {
+    setAuthReauthOnly(true);
+    setAuthModalOpen(true);
+  }, []);
+
   // Auth & Profile Listener
   useEffect(() => {
     let active = true;
@@ -438,7 +408,7 @@ export default function App() {
       if (!fbUser || fbUser.isAnonymous) {
         setCurrentUser(null);
         setUserEmail('');
-        setUserRole('public');
+        setGlobalRole('web_member');
         setPrimaryOrgId(null);
         setJoinedOrgs([]);
         setActiveOrgId(DEFAULT_ORG_ID);
@@ -463,7 +433,7 @@ export default function App() {
         const pubRef = doc(db, 'users_public', fbUser.uid);
         const pubSnap = await getDoc(pubRef);
         const existingPrimary = pubSnap.exists()
-          ? (pubSnap.data().primaryOrgId as string | null | undefined) ?? null
+          ? ((pubSnap.data().primaryOrgId as string | null | undefined) ?? null)
           : null;
 
         const publicProfile: UserPublic = {
@@ -520,38 +490,45 @@ export default function App() {
               })
             );
           }
-          setUserRole('admin');
-          await bootstrapStarterDataIfNeeded(fbUser.uid, displayName, safeEmail);
-        } else if (roleSnap.exists()) {
-          const loadedRole = (roleSnap.data().role as OrgRoleType) || 'public';
-          setUserRole(loadedRole);
-          // Ensure non-public main-org staff appear in main org members if not already added
-          if (loadedRole !== 'public') {
-            const mainMemberRef = doc(db, 'organizations', DEFAULT_ORG_ID, 'members', fbUser.uid);
-            const mainMemberSnap = await getDoc(mainMemberRef);
-            if (!mainMemberSnap.exists() && loadedRole !== 'admin') {
-              // No-op: member record can be synced by lead/admin; main role still works
-            }
+
+          await ensureStarterPlatformData(fbUser.uid, displayName);
+
+          const mainMemberRef = doc(db, 'organizations', DEFAULT_ORG_ID, 'members', fbUser.uid);
+          const mainMemberSnap = await getDoc(mainMemberRef);
+          if (!mainMemberSnap.exists() || mainMemberSnap.data()?.role !== 'admin') {
+            await setDoc(
+              mainMemberRef,
+              stripUndefined({
+                uid: fbUser.uid,
+                orgId: DEFAULT_ORG_ID,
+                orgName: STARTER_ORG.name,
+                role: 'admin',
+                displayName,
+                email: safeEmail || undefined,
+                joinedVia: (mainMemberSnap.data()?.joinedVia as OrgMember['joinedVia']) || 'owner',
+                joinedAt: (mainMemberSnap.data()?.joinedAt as string) || now,
+              })
+            ).catch(() => undefined);
           }
+
+          setGlobalRole('admin');
+        } else if (roleSnap.exists()) {
+          setGlobalRole(normalizeRole(roleSnap.data().role as string | undefined));
         } else {
           await setDoc(
             roleRef,
             stripUndefined({
               uid: fbUser.uid,
-              role: 'public',
+              role: 'web_member',
               displayName,
               email: safeEmail || undefined,
               updatedAt: now,
             })
           );
-          setUserRole('public');
+          setGlobalRole('web_member');
         }
       } catch (err) {
-        try {
-          handleFirestoreError(err, OperationType.WRITE, `users/${fbUser.uid}`);
-        } catch (logged) {
-          console.error('Auth profile sync note:', logged);
-        }
+        console.error('Auth profile sync warning:', err);
       } finally {
         if (active) setAuthReady(true);
       }
@@ -563,23 +540,31 @@ export default function App() {
     };
   }, []);
 
-  // Listen to user's primaryOrgId live
+  // Return-to-URL redirect after login
+  useEffect(() => {
+    if (currentUser && pendingReturnPath) {
+      const target = pendingReturnPath;
+      setPendingReturnPath(null);
+      navigateToPath(target, { replace: true });
+    }
+  }, [currentUser, pendingReturnPath, navigateToPath]);
+
+  // Live primaryOrgId subscription
   useEffect(() => {
     if (!currentUser) return;
     const unsub = onSnapshot(
       doc(db, 'users_public', currentUser.uid),
       (snap) => {
         if (snap.exists()) {
-          const pOrg = (snap.data().primaryOrgId as string | null | undefined) ?? null;
-          setPrimaryOrgId(pOrg);
+          setPrimaryOrgId((snap.data().primaryOrgId as string | null | undefined) ?? null);
         }
       },
-      () => {}
+      () => undefined
     );
     return () => unsub();
   }, [currentUser]);
 
-  // Listen to all organizations the current user belongs to (Multi-Org Membership)
+  // Multi-org membership listener
   useEffect(() => {
     if (!currentUser) {
       setJoinedOrgs([]);
@@ -609,6 +594,8 @@ export default function App() {
                   id: member.orgId,
                   name: member.orgName || member.orgId,
                   ownerUid: member.uid,
+                  activeBoardCount: 1,
+                  vaultKeyVersion: 1,
                   createdAt: member.joinedAt,
                   updatedAt: member.joinedAt,
                 },
@@ -620,11 +607,7 @@ export default function App() {
           }
         }
 
-        // Ensure default org appears if user has global staff/editor role in org_roles
-        if (
-          userRole !== 'public' &&
-          !entries.some((e) => e.org.id === DEFAULT_ORG_ID)
-        ) {
+        if (globalRole !== 'web_member' && !entries.some((e) => e.org.id === DEFAULT_ORG_ID)) {
           try {
             const mainSnap = await getDoc(doc(db, 'organizations', DEFAULT_ORG_ID));
             const fallbackOrg = mainSnap.exists()
@@ -636,7 +619,7 @@ export default function App() {
                 uid: currentUser.uid,
                 orgId: DEFAULT_ORG_ID,
                 orgName: fallbackOrg.name,
-                role: userRole,
+                role: globalRole,
                 displayName: currentUser.displayName,
                 joinedVia: 'direct_add',
                 joinedAt: currentUser.updatedAt,
@@ -649,7 +632,7 @@ export default function App() {
                 uid: currentUser.uid,
                 orgId: DEFAULT_ORG_ID,
                 orgName: STARTER_ORG.name,
-                role: userRole,
+                role: globalRole,
                 displayName: currentUser.displayName,
                 joinedVia: 'direct_add',
                 joinedAt: currentUser.updatedAt,
@@ -658,7 +641,6 @@ export default function App() {
           }
         }
 
-        // Sort Primary Org first, then Main Org, then alphabetical
         entries.sort((a, b) => {
           if (a.org.id === primaryOrgId) return -1;
           if (b.org.id === primaryOrgId) return 1;
@@ -674,21 +656,272 @@ export default function App() {
           );
         }
       },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'organizations/*/members');
-        } catch (logged) {
-          console.error(logged);
-        }
-      }
+      () => undefined
     );
 
     return () => unsub();
-  }, [currentUser, userRole, primaryOrgId]);
+  }, [currentUser, globalRole, primaryOrgId]);
+
+  const orgRoleMap = useMemo(() => {
+    const map: Record<string, OrgRoleType> = {};
+    for (const entry of joinedOrgs) {
+      map[entry.org.id] =
+        entry.org.id === DEFAULT_ORG_ID && globalRole === 'admin' ? 'admin' : entry.member.role;
+    }
+    return map;
+  }, [joinedOrgs, globalRole]);
+
+  const activeOrgEntry = useMemo(
+    () => joinedOrgs.find((e) => e.org.id === activeOrgId) || null,
+    [joinedOrgs, activeOrgId]
+  );
+
+  const activeOrg = activeOrgEntry?.org || null;
+
+  const activeOrgRole: OrgRoleType | null = useMemo(() => {
+    if (!currentUser) return null;
+    if (!activeOrgEntry) return 'web_member';
+    if (activeOrgEntry.org.id === DEFAULT_ORG_ID && globalRole === 'admin') return 'admin';
+    return activeOrgEntry.member.role;
+  }, [currentUser, activeOrgEntry, globalRole]);
+
+  const isActiveOrgStaff = Boolean(
+    currentUser &&
+      activeOrg &&
+      activeOrgRole &&
+      activeOrgRole !== 'web_member'
+  );
+
+  // Scoped real-time subscriptions for Posts (matches firestore.rules allow list!)
+  useEffect(() => {
+    setPostsMap({});
+    setPostsLoaded(false);
+    setPostsError(null);
+
+    const bucketDocs: Record<string, Post[]> = {};
+    const syncMerged = () => {
+      const merged: Record<string, Post> = {};
+      for (const list of Object.values(bucketDocs)) {
+        for (const p of list) {
+          merged[p.id] = p;
+        }
+      }
+      setPostsMap(merged);
+      setPostsLoaded(true);
+    };
+
+    const unsubs: (() => void)[] = [];
+    const registerQuery = (bucketKey: string, q: ReturnType<typeof query>) => {
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          bucketDocs[bucketKey] = snap.docs.map((d) => ({
+            ...(d.data() as Post),
+            id: d.id,
+          }));
+          syncMerged();
+        },
+        (err) => {
+          setPostsError(err instanceof Error ? err.message : 'ไม่สามารถโหลดบทความได้');
+          setPostsLoaded(true);
+        }
+      );
+      unsubs.push(unsub);
+    };
+
+    if (!currentUser) {
+      registerQuery('public', query(collection(db, 'posts'), where('flowStage', '==', 'public')));
+    } else {
+      registerQuery(
+        'portal',
+        query(collection(db, 'posts'), where('flowStage', 'in', ['public', 'members_portal']))
+      );
+
+      for (const entry of joinedOrgs) {
+        const oId = entry.org.id;
+        const role = orgRoleMap[oId] || entry.member.role;
+        registerQuery(
+          `org_${oId}`,
+          query(
+            collection(db, 'posts'),
+            where('orgId', '==', oId),
+            where('flowStage', '==', 'org_members')
+          )
+        );
+        if (role === 'editor' || role === 'lead' || role === 'admin') {
+          registerQuery(
+            `draft_${oId}`,
+            query(
+              collection(db, 'posts'),
+              where('orgId', '==', oId),
+              where('flowStage', '==', 'draft')
+            )
+          );
+        } else {
+          registerQuery(
+            `draft_${oId}_mine`,
+            query(
+              collection(db, 'posts'),
+              where('orgId', '==', oId),
+              where('flowStage', '==', 'draft'),
+              where('authorUid', '==', currentUser.uid)
+            )
+          );
+        }
+      }
+    }
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [currentUser, joinedOrgs, orgRoleMap, postsRetryKey]);
+
+  // Scoped real-time subscriptions for Events (matches firestore.rules allow list!)
+  useEffect(() => {
+    setEventsMap({});
+    setEventsLoaded(false);
+
+    const bucketDocs: Record<string, CivicEvent[]> = {};
+    const syncMerged = () => {
+      const merged: Record<string, CivicEvent> = {};
+      for (const list of Object.values(bucketDocs)) {
+        for (const ev of list) {
+          merged[ev.id] = ev;
+        }
+      }
+      setEventsMap(merged);
+      setEventsLoaded(true);
+    };
+
+    const unsubs: (() => void)[] = [];
+    const registerQuery = (bucketKey: string, q: ReturnType<typeof query>) => {
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          bucketDocs[bucketKey] = snap.docs.map((d) => ({
+            ...(d.data() as CivicEvent),
+            id: d.id,
+          }));
+          syncMerged();
+        },
+        () => {
+          setEventsLoaded(true);
+        }
+      );
+      unsubs.push(unsub);
+    };
+
+    if (!currentUser) {
+      registerQuery('public', query(collection(db, 'events'), where('flowStage', '==', 'public')));
+    } else {
+      registerQuery(
+        'portal',
+        query(collection(db, 'events'), where('flowStage', 'in', ['public', 'members_portal']))
+      );
+
+      for (const entry of joinedOrgs) {
+        const oId = entry.org.id;
+        const role = orgRoleMap[oId] || entry.member.role;
+        registerQuery(
+          `org_${oId}`,
+          query(
+            collection(db, 'events'),
+            where('orgId', '==', oId),
+            where('flowStage', '==', 'org_members')
+          )
+        );
+        if (role === 'editor' || role === 'lead' || role === 'admin') {
+          registerQuery(
+            `draft_${oId}`,
+            query(
+              collection(db, 'events'),
+              where('orgId', '==', oId),
+              where('flowStage', '==', 'draft')
+            )
+          );
+        } else {
+          registerQuery(
+            `draft_${oId}_mine`,
+            query(
+              collection(db, 'events'),
+              where('orgId', '==', oId),
+              where('flowStage', '==', 'draft'),
+              where('createdByUid', '==', currentUser.uid)
+            )
+          );
+        }
+      }
+    }
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [currentUser, joinedOrgs, orgRoleMap]);
+
+  // Org-scoped Tags, Projects, Tasks, Members, Invites
+  useEffect(() => {
+    const targetOrgId = activeOrg?.id || DEFAULT_ORG_ID;
+    const unsubTags = onSnapshot(
+      query(collection(db, 'org_tags'), where('orgId', '==', targetOrgId)),
+      (snap) => {
+        setOrgTags(snap.docs.map((d) => ({ ...(d.data() as OrgTag), id: d.id })));
+      },
+      () => setOrgTags([])
+    );
+
+    if (!isActiveOrgStaff || !activeOrg) {
+      setOrgProjects([]);
+      setOrgTasks([]);
+      setOrgMembers([]);
+      setOrgInvites([]);
+      return () => unsubTags();
+    }
+
+    const unsubProjects = onSnapshot(
+      query(collection(db, 'projects'), where('orgId', '==', activeOrg.id)),
+      (snap) => {
+        setOrgProjects(snap.docs.map((d) => ({ ...(d.data() as Project), id: d.id })));
+      },
+      () => setOrgProjects([])
+    );
+
+    const unsubTasks = onSnapshot(
+      query(collectionGroup(db, 'tasks'), where('orgId', '==', activeOrg.id)),
+      (snap) => {
+        setOrgTasks(snap.docs.map((d) => ({ ...(d.data() as ProjectTask), id: d.id })));
+      },
+      () => setOrgTasks([])
+    );
+
+    const unsubMembers = onSnapshot(
+      collection(db, 'organizations', activeOrg.id, 'members'),
+      (snap) => {
+        setOrgMembers(snap.docs.map((d) => d.data() as OrgMember));
+      },
+      () => setOrgMembers([])
+    );
+
+    const unsubInvites = onSnapshot(
+      query(collection(db, 'org_invites'), where('orgId', '==', activeOrg.id)),
+      (snap) => {
+        setOrgInvites(snap.docs.map((d) => d.data() as OrgInvite));
+      },
+      () => setOrgInvites([])
+    );
+
+    return () => {
+      unsubTags();
+      unsubProjects();
+      unsubTasks();
+      unsubMembers();
+      unsubInvites();
+    };
+  }, [activeOrg, isActiveOrgStaff]);
 
   // Load invite metadata when visiting /join/{inviteCode}
   useEffect(() => {
-    if (!joinInviteCode || !currentUser) {
+    const code = route.joinInviteCode;
+    if (!code || !currentUser) {
       setInviteDoc(null);
       setInviteError('');
       return;
@@ -698,7 +931,7 @@ export default function App() {
     setInviteLoading(true);
     setInviteError('');
 
-    getDoc(doc(db, 'org_invites', joinInviteCode))
+    getDoc(doc(db, 'org_invites', code))
       .then((snap) => {
         if (!active) return;
         if (!snap.exists()) {
@@ -721,9 +954,7 @@ export default function App() {
       })
       .catch((err) => {
         if (active) {
-          setInviteError(
-            err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบลิงก์เชิญได้'
-          );
+          setInviteError(err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบลิงก์เชิญได้');
         }
       })
       .finally(() => {
@@ -733,42 +964,24 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [joinInviteCode, currentUser]);
+  }, [route.joinInviteCode, currentUser]);
 
-  const activeOrgEntry = useMemo(
-    () => joinedOrgs.find((e) => e.org.id === activeOrgId) || null,
-    [joinedOrgs, activeOrgId]
-  );
+  const allPosts = useMemo(() => {
+    const live = Object.values(postsMap);
+    if (live.length > 0 || !postsLoaded) return live;
+    return STARTER_POSTS;
+  }, [postsMap, postsLoaded]);
 
-  const effectiveRole: OrgRoleType = useMemo(() => {
-    if (!currentUser) return 'public';
-    if (activeOrgEntry) {
-      if (activeOrgEntry.org.id === DEFAULT_ORG_ID && userRole === 'admin') {
-        return 'admin';
-      }
-      return activeOrgEntry.member.role;
-    }
-    return userRole;
-  }, [currentUser, activeOrgEntry, userRole]);
+  const allEvents = useMemo(() => {
+    const live = Object.values(eventsMap);
+    if (live.length > 0 || !eventsLoaded) return live;
+    return STARTER_EVENTS;
+  }, [eventsMap, eventsLoaded]);
 
-  const navigateTo = (app: AppKey, options?: { tab?: 'registrations' | null }) => {
-    setJoinInviteCode(null);
-    if (!isSubdomainRouted()) {
-      const targetPath =
-        app === 'portal'
-          ? '/'
-          : app === 'hub'
-          ? options?.tab === 'registrations'
-            ? '/hub?tab=registrations'
-            : '/hub'
-          : '/vault';
-      if (`${window.location.pathname}${window.location.search}` !== targetPath) {
-        window.history.pushState(null, '', targetPath);
-      }
-    }
-    setActiveApp(app);
-    setHubRequestedTab(options?.tab ?? null);
-  };
+  const effectiveTags = useMemo(() => {
+    if (orgTags.length > 0) return orgTags;
+    return activeOrg?.id === DEFAULT_ORG_ID ? STARTER_ORG_TAGS : [];
+  }, [orgTags, activeOrg]);
 
   const handleSignOut = async () => {
     await signOut(auth);
@@ -785,6 +998,7 @@ export default function App() {
     setCreatingOrg(true);
     setCreateOrgError('');
     const newOrgId = `org_${Date.now()}`;
+    const defaultBoardId = `board_${newOrgId}_general`;
     const now = new Date().toISOString();
     const cleanName = newOrgName.trim().slice(0, 120);
     const cleanDesc = newOrgDesc.trim().slice(0, 500);
@@ -800,31 +1014,44 @@ export default function App() {
         const roleRef = doc(db, 'org_roles', currentUser.uid);
         const roleSnap = await tx.get(roleRef);
 
-        tx.set(
-          doc(db, 'organizations', newOrgId),
-          stripUndefined({
-            id: newOrgId,
-            name: cleanName,
-            description: cleanDesc || undefined,
-            ownerUid: currentUser.uid,
-            googleCalendarId: 'primary',
-            createdAt: now,
-            updatedAt: now,
-          })
-        );
+        const orgPayload: Organization = {
+          id: newOrgId,
+          name: cleanName,
+          description: cleanDesc || undefined,
+          ownerUid: currentUser.uid,
+          activeBoardCount: 1,
+          vaultKeyVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tx.set(doc(db, 'organizations', newOrgId), stripUndefined(orgPayload as unknown as Record<string, unknown>));
 
+        const generalBoard: Board = {
+          id: defaultBoardId,
+          orgId: newOrgId,
+          name: '#ทั่วไป',
+          normalizedName: 'ทั่วไป',
+          description: 'ห้องพูดคุยและประกาศกลางของทุกคนในองค์กร',
+          isDefault: true,
+          status: 'active',
+          createdByUid: currentUser.uid,
+          createdAt: now,
+        };
+        tx.set(doc(db, 'boards', defaultBoardId), stripUndefined(generalBoard as unknown as Record<string, unknown>));
+
+        const ownerMember: OrgMember = {
+          uid: currentUser.uid,
+          orgId: newOrgId,
+          orgName: cleanName,
+          role: 'admin',
+          displayName: currentUser.displayName,
+          email: userEmail || undefined,
+          joinedVia: 'owner',
+          joinedAt: now,
+        };
         tx.set(
           doc(db, 'organizations', newOrgId, 'members', currentUser.uid),
-          stripUndefined({
-            uid: currentUser.uid,
-            orgId: newOrgId,
-            orgName: cleanName,
-            role: 'admin',
-            displayName: currentUser.displayName,
-            email: userEmail || undefined,
-            joinedVia: 'owner',
-            joinedAt: now,
-          })
+          stripUndefined(ownerMember as unknown as Record<string, unknown>)
         );
 
         tx.update(pubRef, {
@@ -832,7 +1059,7 @@ export default function App() {
           updatedAt: now,
         });
 
-        if (roleSnap.exists() && roleSnap.data().role === 'public') {
+        if (roleSnap.exists() && (roleSnap.data().role === 'web_member' || roleSnap.data().role === 'public')) {
           tx.update(roleRef, {
             role: 'member',
             updatedAt: now,
@@ -842,35 +1069,28 @@ export default function App() {
 
       setPrimaryOrgId(newOrgId);
       setActiveOrgId(newOrgId);
-      if (userRole === 'public') setUserRole('member');
+      if (globalRole === 'web_member') setGlobalRole('member');
       setNewOrgName('');
       setNewOrgDesc('');
       setShowCreateOrgModal(false);
-      navigateTo('hub');
+      navigateToPath('/hub');
     } catch (err) {
-      setCreateOrgError(
-        err instanceof Error ? err.message : 'ไม่สามารถสร้างองค์กรหลักได้'
-      );
+      setCreateOrgError(err instanceof Error ? err.message : 'ไม่สามารถสร้างองค์กรหลักได้');
     } finally {
       setCreatingOrg(false);
     }
   };
 
   const handleJoinViaInvite = async () => {
-    if (!currentUser || !inviteDoc || !joinInviteCode) return;
+    const code = route.joinInviteCode;
+    if (!currentUser || !inviteDoc || !code) return;
     setJoiningInvite(true);
     setInviteError('');
     const now = new Date().toISOString();
 
     try {
       await runTransaction(db, async (tx) => {
-        const memberRef = doc(
-          db,
-          'organizations',
-          inviteDoc.orgId,
-          'members',
-          currentUser.uid
-        );
+        const memberRef = doc(db, 'organizations', inviteDoc.orgId, 'members', currentUser.uid);
         const existingMember = await tx.get(memberRef);
         const roleRef = doc(db, 'org_roles', currentUser.uid);
         const roleSnap = await tx.get(roleRef);
@@ -886,30 +1106,26 @@ export default function App() {
               displayName: currentUser.displayName,
               email: userEmail || undefined,
               joinedVia: 'invite_link',
-              inviteCode: joinInviteCode,
+              inviteCode: code,
               joinedAt: now,
             })
           );
         }
 
-        if (roleSnap.exists() && roleSnap.data().role === 'public') {
+        if (roleSnap.exists() && (roleSnap.data().role === 'web_member' || roleSnap.data().role === 'public')) {
           tx.update(roleRef, {
             role: 'member',
-            inviteCode: joinInviteCode,
+            inviteCode: code,
             updatedAt: now,
           });
         }
       });
 
       setActiveOrgId(inviteDoc.orgId);
-      if (userRole === 'public') setUserRole('member');
-      setJoinInviteCode(null);
-      window.history.pushState(null, '', '/hub');
-      setActiveApp('hub');
+      if (globalRole === 'web_member') setGlobalRole('member');
+      navigateToPath('/hub');
     } catch (err) {
-      setInviteError(
-        err instanceof Error ? err.message : 'ไม่สามารถเข้าร่วมองค์กรได้'
-      );
+      setInviteError(err instanceof Error ? err.message : 'ไม่สามารถเข้าร่วมองค์กรได้');
     } finally {
       setJoiningInvite(false);
     }
@@ -917,50 +1133,69 @@ export default function App() {
 
   const initials = currentUser?.displayName
     ? currentUser.displayName.trim().slice(0, 2).toUpperCase()
-    : 'CH';
+    : 'CM';
+
+  const displayRoleLabel = !currentUser ? 'guest' : activeOrgRole || globalRole;
+
+  const orgPosts = useMemo(
+    () => (activeOrg ? allPosts.filter((p) => p.orgId === activeOrg.id) : []),
+    [allPosts, activeOrg]
+  );
+
+  const orgEvents = useMemo(
+    () => (activeOrg ? allEvents.filter((ev) => ev.orgId === activeOrg.id) : []),
+    [allEvents, activeOrg]
+  );
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen w-full overflow-x-clip flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <div className="flex min-h-screen w-full flex-col overflow-x-clip bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
         {/* Top Sticky Bar (48px mobile / 56px desktop — within 15% mobile sticky cap) */}
-        <header className="sticky top-0 z-30 h-12 md:h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
-          <div className="max-w-7xl mx-auto h-full px-2.5 sm:px-6 flex items-center justify-between gap-2 md:gap-6">
-            {/* Left: Brand & Org Switcher Dropdown */}
-            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 md:flex-initial">
+        <header className="sticky top-0 z-30 h-12 border-b border-slate-200 bg-white/95 backdrop-blur-md md:h-14 dark:border-slate-800 dark:bg-slate-900/95">
+          <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-2 px-2.5 sm:px-6 md:gap-5">
+            {/* Left: Brand & Multi-Org Switcher */}
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5 md:flex-initial">
               <button
                 type="button"
-                onClick={() => navigateTo('portal')}
-                className="text-sm sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 min-h-[44px] inline-flex items-center"
+                onClick={() => navigateToPath('/news')}
+                className="inline-flex min-h-[44px] shrink-0 items-center whitespace-nowrap text-sm font-bold tracking-tight text-slate-900 sm:text-lg dark:text-slate-100"
               >
                 Change makers
               </button>
 
               {currentUser && (
-                <div ref={orgDropdownRef} className="relative min-w-0 flex-1 max-w-[140px] sm:max-w-[220px]">
+                <div
+                  ref={orgDropdownRef}
+                  className="relative min-w-0 flex-1 max-w-[140px] sm:max-w-[220px]"
+                >
                   <button
                     type="button"
                     onClick={() => setOrgDropdownOpen((o) => !o)}
                     aria-expanded={orgDropdownOpen}
                     aria-label="สลับองค์กร"
-                    className="w-full min-w-0 min-h-[40px] px-2 sm:px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 sm:gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors duration-150"
+                    className="inline-flex min-h-[40px] w-full min-w-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 sm:gap-1.5 sm:px-2.5 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
-                    <Building2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                    <span className="truncate flex-1 text-left">
-                      {activeOrgEntry?.org.name || 'เลือกองค์กร'}
+                    <Building2 className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                    <span className="flex-1 truncate text-left">
+                      {activeOrgEntry?.org.name || 'ยังไม่มีองค์กร'}
                     </span>
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                   </button>
 
                   {orgDropdownOpen && (
-                    <div className="fixed inset-x-3 top-[52px] md:top-full md:inset-x-auto md:left-0 md:mt-1.5 md:absolute z-50 md:w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-lg p-2 space-y-1.5">
+                    <div className="fixed inset-x-3 top-[52px] z-50 space-y-1.5 rounded-2xl border border-slate-200 bg-white p-2 shadow-lg md:absolute md:inset-x-auto md:left-0 md:top-full md:mt-1.5 md:w-72 dark:border-slate-700 dark:bg-slate-900">
                       <p className="px-2.5 pt-1 text-[11px] font-medium text-slate-500">
                         องค์กรของคุณ ({joinedOrgs.length})
                       </p>
 
-                      <div className="max-h-56 overflow-y-auto space-y-1">
+                      <div className="max-h-56 space-y-1 overflow-y-auto">
                         {joinedOrgs.map((entry) => {
                           const isSelected = entry.org.id === activeOrgId;
                           const isPrimary = entry.org.id === primaryOrgId;
+                          const effectiveEntryRole =
+                            entry.org.id === DEFAULT_ORG_ID && globalRole === 'admin'
+                              ? 'admin'
+                              : entry.member.role;
                           return (
                             <button
                               key={entry.org.id}
@@ -969,22 +1204,20 @@ export default function App() {
                                 setActiveOrgId(entry.org.id);
                                 setOrgDropdownOpen(false);
                               }}
-                              className={`w-full min-h-[44px] px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-2 transition-colors ${
+                              className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition-colors ${
                                 isSelected
-                                  ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                                  : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                                  : 'text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800'
                               }`}
                             >
                               <div className="min-w-0">
-                                <p className="text-xs font-semibold truncate">
-                                  {entry.org.name}
-                                </p>
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                  {entry.member.role}
+                                <p className="truncate text-xs font-semibold">{entry.org.name}</p>
+                                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {effectiveEntryRole}
                                   {isPrimary ? ' · องค์กรหลัก' : ''}
                                 </p>
                               </div>
-                              {isSelected && <Check className="w-4 h-4 shrink-0" />}
+                              {isSelected && <Check className="h-4 w-4 shrink-0" />}
                             </button>
                           );
                         })}
@@ -996,7 +1229,7 @@ export default function App() {
                         )}
                       </div>
 
-                      <div className="border-t border-slate-100 dark:border-slate-800 pt-1.5">
+                      <div className="border-t border-slate-100 pt-1.5 dark:border-slate-800">
                         {!primaryOrgId ? (
                           <button
                             type="button"
@@ -1005,9 +1238,9 @@ export default function App() {
                               setCreateOrgError('');
                               setShowCreateOrgModal(true);
                             }}
-                            className="w-full min-h-[44px] px-2.5 py-2 rounded-xl text-xs font-medium text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 flex items-center gap-2"
+                            className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
                           >
-                            <Plus className="w-4 h-4" />
+                            <Plus className="h-4 w-4" />
                             สร้างองค์กรหลักของฉัน (1 แห่ง)
                           </button>
                         ) : (
@@ -1022,110 +1255,105 @@ export default function App() {
               )}
             </div>
 
-            {/* Desktop Primary Navigation — Clean Typographic Links */}
-            <nav className="hidden md:flex items-center gap-5 lg:gap-7" aria-label="เมนูหลัก">
+            {/* Desktop Primary Navigation (4 Systems) */}
+            <nav className="hidden items-center gap-5 md:flex lg:gap-7" aria-label="เมนูหลัก">
               <button
                 type="button"
-                onClick={() => navigateTo('portal')}
-                title="เว็บข่าว (Portal)"
-                className={`min-h-[44px] px-1 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors duration-150 ${
-                  activeApp === 'portal' && !joinInviteCode
-                    ? 'border-blue-600 text-slate-900 dark:text-slate-100 font-semibold'
-                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+                onClick={() => navigateToPath('/news')}
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 text-xs font-medium transition-colors ${
+                  route.section === 'news' && !route.joinInviteCode
+                    ? 'border-blue-600 font-semibold text-slate-900 dark:text-slate-100'
+                    : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-slate-100'
                 }`}
               >
-                <Home className="w-3.5 h-3.5" />
-                <span>เว็บข่าว</span>
-                <span className="hidden xl:inline">(Portal)</span>
+                <Newspaper className="h-3.5 w-3.5" />
+                เว็บข่าว
               </button>
               <button
                 type="button"
-                onClick={() => navigateTo('hub', { tab: null })}
-                title="เว็บบริหารกลุ่ม (Org)"
-                className={`min-h-[44px] px-1 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors duration-150 ${
-                  activeApp === 'hub' && hubRequestedTab !== 'registrations'
-                    ? 'border-blue-600 text-slate-900 dark:text-slate-100 font-semibold'
-                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+                onClick={() => navigateToPath('/events')}
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 text-xs font-medium transition-colors ${
+                  route.section === 'events' && !route.joinInviteCode
+                    ? 'border-blue-600 font-semibold text-slate-900 dark:text-slate-100'
+                    : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-slate-100'
                 }`}
               >
-                <Kanban className="w-3.5 h-3.5" />
-                <span>เว็บบริหารกลุ่ม</span>
-                <span className="hidden xl:inline">(Org)</span>
+                <Calendar className="h-3.5 w-3.5" />
+                กิจกรรม (MICE)
               </button>
               <button
                 type="button"
-                onClick={() => navigateTo('hub', { tab: 'registrations' })}
-                title="เช็กอินหน้างาน — เว็บบริหารกลุ่ม (Org)"
-                className={`min-h-[44px] px-1 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors duration-150 ${
-                  activeApp === 'hub' && hubRequestedTab === 'registrations'
-                    ? 'border-blue-600 text-slate-900 dark:text-slate-100 font-semibold'
-                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+                onClick={() => navigateToPath('/hub')}
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 text-xs font-medium transition-colors ${
+                  route.section === 'hub' && !route.joinInviteCode
+                    ? 'border-blue-600 font-semibold text-slate-900 dark:text-slate-100'
+                    : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-slate-100'
                 }`}
               >
-                <ClipboardList className="w-3.5 h-3.5" />
-                เช็กอิน
+                <Hash className="h-3.5 w-3.5" />
+                พื้นที่ทีม (CMS)
               </button>
               <button
                 type="button"
-                onClick={() => navigateTo('vault')}
-                title="เว็บจัดเก็บแอคเคาท์ (Vault)"
-                className={`min-h-[44px] px-1 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors duration-150 ${
-                  activeApp === 'vault'
-                    ? 'border-blue-600 text-slate-900 dark:text-slate-100 font-semibold'
-                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600'
+                onClick={() => navigateToPath('/vault')}
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-1 text-xs font-medium transition-colors ${
+                  route.section === 'vault' && !route.joinInviteCode
+                    ? 'border-blue-600 font-semibold text-slate-900 dark:text-slate-100'
+                    : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-slate-100'
                 }`}
               >
-                <Lock className="w-3.5 h-3.5" />
-                <span>จัดเก็บแอคเคาท์</span>
-                <span className="hidden xl:inline">(Vault)</span>
+                <Lock className="h-3.5 w-3.5" />
+                Vault
               </button>
             </nav>
 
             {/* Right: Theme Toggle & Avatar / Login */}
-            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
                 aria-label="สลับโหมดสี"
-                className="min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 sm:min-h-[44px] sm:min-w-[44px] dark:hover:bg-slate-800"
               >
-                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
 
               {!authReady ? (
-                <span className="text-xs text-slate-400 whitespace-nowrap">กำลังตรวจสอบ...</span>
+                <span className="whitespace-nowrap text-xs text-slate-400">กำลังตรวจสอบ...</span>
               ) : currentUser ? (
                 <button
                   type="button"
-                  onClick={handleSignOut}
-                  title={`ออกจากระบบ (${currentUser.displayName} · ${effectiveRole})`}
-                  className="min-h-[40px] sm:min-h-[44px] pl-1 sm:pl-1.5 pr-2 sm:pr-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0"
+                  onClick={() => void handleSignOut()}
+                  title={`ออกจากระบบ (${currentUser.displayName} · ${displayRoleLabel})`}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 py-1 pl-1 pr-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:min-h-[44px] sm:gap-2 sm:pl-1.5 sm:pr-2.5 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   {currentUser.photoURL ? (
                     <img
                       src={currentUser.photoURL}
                       alt={currentUser.displayName}
                       referrerPolicy="no-referrer"
-                      className="w-7 h-7 rounded-full object-cover"
+                      className="h-7 w-7 rounded-full object-cover"
                     />
                   ) : (
-                    <span className="w-7 h-7 rounded-full bg-blue-600 text-white text-[11px] font-bold flex items-center justify-center">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
                       {initials}
                     </span>
                   )}
-                  <span className="hidden sm:inline max-w-[100px] truncate">
+                  <span className="hidden max-w-[100px] truncate sm:inline">
                     {currentUser.displayName}
                   </span>
-                  <span className="hidden sm:inline text-blue-600">{effectiveRole}</span>
-                  <LogOut className="w-3.5 h-3.5 text-slate-400" />
+                  <span className="hidden font-mono text-blue-600 sm:inline">
+                    {displayRoleLabel}
+                  </span>
+                  <LogOut className="h-3.5 w-3.5 text-slate-400" />
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => setAuthModalOpen(true)}
-                  className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  onClick={() => handleRequireLogin()}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-blue-600 px-2.5 py-2 text-xs font-medium text-white hover:bg-blue-700 sm:min-h-[44px] sm:px-3.5"
                 >
-                  <LogIn className="w-3.5 h-3.5" />
+                  <LogIn className="h-3.5 w-3.5" />
                   เข้าสู่ระบบ
                 </button>
               )}
@@ -1134,30 +1362,32 @@ export default function App() {
         </header>
 
         {/* Auto-Invite Join Page (/join/{inviteCode}) */}
-        {joinInviteCode ? (
-          <main className="flex-1 flex items-center justify-center px-4 py-10 pb-24 md:pb-12">
-            <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+        {route.joinInviteCode ? (
+          <main className="flex flex-1 items-center justify-center px-4 py-10 pb-24 md:pb-12">
+            <div className="w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 flex items-center justify-center shrink-0">
-                  <UserPlus className="w-5 h-5" />
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/60">
+                  <UserPlus className="h-5 w-5" />
                 </div>
                 <div>
                   <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
                     คำเชิญเข้าร่วมองค์กร
                   </h1>
-                  <p className="text-xs text-slate-500 font-mono">รหัสเชิญ: {joinInviteCode}</p>
+                  <p className="font-mono text-xs text-slate-500">
+                    รหัสเชิญ: {route.joinInviteCode}
+                  </p>
                 </div>
               </div>
 
               {!currentUser ? (
                 <div className="space-y-4">
-                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    กรุณาเข้าสู่ระบบด้วย LINE, Google หรือ Email เพื่อตอบรับคำเชิญเข้าร่วมองค์กรอัตโนมัติ (องค์กรหลักเดิมของคุณจะยังคงอยู่ตามเดิม)
+                  <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                    กรุณาเข้าสู่ระบบด้วย Google, LINE หรือ Email เพื่อตอบรับคำเชิญเข้าร่วมองค์กรอัตโนมัติ (องค์กรหลักเดิมของคุณจะยังคงอยู่)
                   </p>
                   <button
                     type="button"
-                    onClick={() => setAuthModalOpen(true)}
-                    className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
+                    onClick={() => handleRequireLogin(`/join/${route.joinInviteCode}`)}
+                    className="min-h-[48px] w-full rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-700"
                   >
                     เข้าสู่ระบบเพื่อเข้าร่วมองค์กร
                   </button>
@@ -1166,26 +1396,28 @@ export default function App() {
                 <p className="text-sm text-slate-500">กำลังตรวจสอบลิงก์เชิญ...</p>
               ) : inviteError ? (
                 <div className="space-y-4">
-                  <p className="text-sm text-red-600 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-xl p-3">
+                  <p className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-600 dark:border-red-900 dark:bg-red-950/40">
                     {inviteError}
                   </p>
                   <button
                     type="button"
-                    onClick={() => navigateTo('portal')}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-medium"
+                    onClick={() => navigateToPath('/news')}
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium dark:border-slate-700"
                   >
-                    กลับหน้าแรก
+                    กลับหน้าเว็บข่าว
                   </button>
                 </div>
               ) : inviteDoc ? (
                 <div className="space-y-4">
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                  <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/70">
                     <p className="text-xs text-slate-500">ชื่อองค์กร</p>
                     <p className="text-base font-bold text-slate-900 dark:text-slate-100">
                       {inviteDoc.orgName}
                     </p>
                     <p className="text-xs text-slate-500">
-                      บทบาทที่ได้รับ: <span className="font-mono font-semibold">{inviteDoc.defaultRole}</span> · คงองค์กรหลักเดิมไว้
+                      บทบาทที่ได้รับ:{' '}
+                      <span className="font-mono font-semibold">{inviteDoc.defaultRole}</span> ·
+                      คงองค์กรหลักเดิมไว้
                     </p>
                   </div>
                   <div className="flex flex-col gap-2">
@@ -1193,14 +1425,14 @@ export default function App() {
                       type="button"
                       disabled={joiningInvite}
                       onClick={() => void handleJoinViaInvite()}
-                      className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-60"
+                      className="min-h-[48px] w-full rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
                     >
                       {joiningInvite ? 'กำลังเข้าร่วม...' : 'ยืนยันเข้าร่วมองค์กรทันที'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => navigateTo('portal')}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium"
+                      onClick={() => navigateToPath('/news')}
+                      className="min-h-[44px] w-full rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-medium dark:border-slate-700"
                     >
                       ยกเลิก
                     </button>
@@ -1210,99 +1442,306 @@ export default function App() {
             </div>
           </main>
         ) : (
-          /* Active App Viewport */
-          <main className="flex-1 pb-[68px] md:pb-0">
-            {activeApp === 'portal' && (
-              <PortalApp
-                currentUser={currentUser}
-                userEmail={userEmail}
-                userRole={effectiveRole}
-                onRequireAuth={() => setAuthModalOpen(true)}
-              />
-            )}
-            {activeApp === 'hub' && (
-              <HubApp
-                currentUser={currentUser}
-                userRole={effectiveRole}
-                userEmail={userEmail}
-                activeOrgId={activeOrgId}
-                activeOrg={activeOrgEntry?.org || null}
-                primaryOrgId={primaryOrgId}
-                requestedTab={hubRequestedTab}
-                onClearRequestedTab={() => setHubRequestedTab(null)}
-                onOpenCreatePrimaryOrg={() => {
-                  setCreateOrgError('');
-                  setShowCreateOrgModal(true);
+          <main className="flex-1 pb-[68px] md:pb-8">
+            {/* System 1: เว็บข่าว (/ | /news | /news/:slug) */}
+            {route.section === 'news' && (
+              <NewsWeb
+                posts={allPosts}
+                events={allEvents}
+                loading={!postsLoaded}
+                error={postsError}
+                onRetry={() => setPostsRetryKey((k) => k + 1)}
+                currentUid={currentUser?.uid || null}
+                orgRoleMap={orgRoleMap}
+                activeSlug={route.newsSlug}
+                initialCategory={route.newsCat}
+                initialTag={route.newsTag}
+                initialQuery={route.newsQuery}
+                onNavigateNewsFeed={(filters) => {
+                  const params = new URLSearchParams();
+                  if (filters?.cat) params.set('cat', filters.cat);
+                  if (filters?.tag) params.set('tag', filters.tag);
+                  if (filters?.q) params.set('q', filters.q);
+                  const qs = params.toString();
+                  navigateToPath(qs ? `/news?${qs}` : '/news');
                 }}
-                onRequireAuth={() => setAuthModalOpen(true)}
+                onNavigateArticle={(slug) => navigateToPath(`/news/${encodeURIComponent(slug)}`)}
+                onNavigateEvents={(eventId) =>
+                  navigateToPath(eventId ? `/events/${encodeURIComponent(eventId)}` : '/events')
+                }
+                onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
               />
             )}
-            {activeApp === 'vault' && (
-              <VaultApp
-                currentUser={currentUser}
-                userRole={effectiveRole}
-                activeOrgId={activeOrgId}
-                activeOrg={activeOrgEntry?.org || null}
-                onRequireAuth={() => setAuthModalOpen(true)}
+
+            {/* System 3 (Public): MICE Events (/events | /events/:id | /events/:id/pass) */}
+            {route.section === 'events' && (
+              <MiceWorkspace
+                mode="public"
+                events={allEvents}
+                posts={allPosts}
+                currentUid={currentUser?.uid || null}
+                currentDisplayName={currentUser?.displayName || ''}
+                orgRoleMap={orgRoleMap}
+                activeOrg={activeOrg}
+                activeOrgRole={activeOrgRole}
+                activeOrgMembers={orgMembers}
+                selectedEventId={route.eventId}
+                isPassView={route.eventPass}
+                onNavigateEventsList={() => navigateToPath('/events')}
+                onNavigateEventDetail={(eventId) =>
+                  navigateToPath(`/events/${encodeURIComponent(eventId)}`)
+                }
+                onNavigateEventPass={(eventId) =>
+                  navigateToPath(`/events/${encodeURIComponent(eventId)}/pass`)
+                }
+                onNavigateArticle={(slug) => navigateToPath(`/news/${encodeURIComponent(slug)}`)}
+                onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
+              />
+            )}
+
+            {/* System 2 & 3 (Org Manage): CMS Multi-ORG Workspace (/hub | /hub/events) */}
+            {route.section === 'hub' && (
+              <section className="mx-auto max-w-7xl px-3 py-5 sm:px-6">
+                {!currentUser ? (
+                  <div className="mx-auto max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 text-center dark:border-slate-800 dark:bg-slate-900">
+                    <Hash className="mx-auto h-10 w-10 text-blue-600" />
+                    <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                      พื้นที่ทำงานองค์กร Change makers (CMS)
+                    </h1>
+                    <p className="text-sm text-slate-600 dark:text-slate-300">
+                      กรุณาเข้าสู่ระบบเพื่อเข้าถึงกระดานพูดคุย (Boards) การเขียนบทความ และการจัดการอีเวนต์ขององค์กร
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleRequireLogin('/hub')}
+                      className="min-h-[44px] rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
+                    >
+                      เข้าสู่ระบบ
+                    </button>
+                  </div>
+                ) : !isActiveOrgStaff || !activeOrg || !activeOrgRole ? (
+                  <div className="mx-auto max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 text-center dark:border-slate-800 dark:bg-slate-900">
+                    <Building2 className="mx-auto h-10 w-10 text-blue-600" />
+                    <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                      คุณยังไม่ได้สังกัดองค์กรภายใน
+                    </h1>
+                    <p className="text-sm text-slate-600 dark:text-slate-300">
+                      บัญชีปัจจุบันของคุณเป็นสมาชิกเว็บทั่วไป (web_member) คุณสามารถสร้างองค์กรหลักของตัวเอง (1 บัญชีต่อ 1 แห่ง) หรือกดลิงก์เชิญจากหัวหน้าองค์กรเพื่อเข้าร่วมทีม
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {!primaryOrgId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreateOrgError('');
+                            setShowCreateOrgModal(true);
+                          }}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                        >
+                          <Plus className="h-4 w-4" />
+                          สร้างองค์กรหลักของฉัน
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => navigateToPath('/news')}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                      >
+                        <Home className="h-4 w-4" />
+                        กลับเว็บข่าว
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Org Context Header & 5-Tab Workspace Navigation */}
+                    <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5 dark:border-slate-800 dark:bg-slate-900">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h1 className="truncate text-base font-bold text-slate-900 sm:text-lg dark:text-slate-100">
+                            {activeOrg.name}
+                          </h1>
+                          <span className="shrink-0 rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            {activeOrgRole}
+                          </span>
+                        </div>
+                        {activeOrg.description && (
+                          <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                            {activeOrg.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+                        {[
+                          { id: 'boards' as HubTabKey, label: 'กระดานพูดคุย', icon: Hash, path: '/hub?tab=boards' },
+                          { id: 'posts' as HubTabKey, label: 'บทความ & แท็ก', icon: FileText, path: '/hub?tab=posts' },
+                          { id: 'events' as HubTabKey, label: 'จัดการอีเวนต์', icon: Calendar, path: '/hub/events' },
+                          { id: 'projects' as HubTabKey, label: 'โปรเจกต์', icon: FolderKanban, path: '/hub?tab=projects' },
+                          { id: 'team' as HubTabKey, label: 'ทีม & เชิญ', icon: Users, path: '/hub?tab=team' },
+                        ].map((tab) => {
+                          const Icon = tab.icon;
+                          const active = route.hubTab === tab.id;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => navigateToPath(tab.path)}
+                              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
+                                active
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <Icon className="h-3.5 w-3.5 shrink-0" />
+                              {tab.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {route.hubTab === 'boards' && (
+                      <CmsBoardsView
+                        activeOrg={activeOrg}
+                        orgRole={activeOrgRole}
+                        currentUid={currentUser.uid}
+                        currentDisplayName={currentUser.displayName}
+                        currentPhotoURL={currentUser.photoURL}
+                        orgPosts={orgPosts}
+                        orgEvents={orgEvents}
+                        orgTasks={orgTasks}
+                        onNavigateLinkedPost={(slug) =>
+                          navigateToPath(`/news/${encodeURIComponent(slug)}`)
+                        }
+                        onNavigateLinkedEvent={(eventId) =>
+                          navigateToPath(`/events/${encodeURIComponent(eventId)}`)
+                        }
+                      />
+                    )}
+
+                    {route.hubTab === 'posts' && (
+                      <CmsPostsView
+                        activeOrg={activeOrg}
+                        orgRole={activeOrgRole}
+                        currentUid={currentUser.uid}
+                        currentDisplayName={currentUser.displayName}
+                        posts={allPosts}
+                        orgTags={effectiveTags}
+                        orgEvents={orgEvents}
+                      />
+                    )}
+
+                    {route.hubTab === 'events' && (
+                      <MiceWorkspace
+                        mode="manage"
+                        events={allEvents}
+                        posts={allPosts}
+                        currentUid={currentUser.uid}
+                        currentDisplayName={currentUser.displayName}
+                        orgRoleMap={orgRoleMap}
+                        activeOrg={activeOrg}
+                        activeOrgRole={activeOrgRole}
+                        activeOrgMembers={orgMembers}
+                        selectedEventId={null}
+                        isPassView={false}
+                        onNavigateEventsList={() => navigateToPath('/events')}
+                        onNavigateEventDetail={(eventId) =>
+                          navigateToPath(`/events/${encodeURIComponent(eventId)}`)
+                        }
+                        onNavigateEventPass={(eventId) =>
+                          navigateToPath(`/events/${encodeURIComponent(eventId)}/pass`)
+                        }
+                        onNavigateArticle={(slug) =>
+                          navigateToPath(`/news/${encodeURIComponent(slug)}`)
+                        }
+                        onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
+                      />
+                    )}
+
+                    {(route.hubTab === 'projects' || route.hubTab === 'team') && (
+                      <HubProjectsView
+                        section={route.hubTab}
+                        activeOrg={activeOrg}
+                        orgRole={activeOrgRole}
+                        currentUid={currentUser.uid}
+                        currentDisplayName={currentUser.displayName}
+                        projects={orgProjects}
+                        tasks={orgTasks}
+                        orgMembers={orgMembers}
+                        orgInvites={orgInvites}
+                      />
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* System 4: Vault (/vault) */}
+            {route.section === 'vault' && (
+              <VaultWorkspace
+                currentUid={currentUser?.uid || null}
+                currentDisplayName={currentUser?.displayName || ''}
+                activeOrg={activeOrg}
+                orgRole={activeOrgRole}
+                activeOrgMembers={orgMembers}
+                onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
+                onRequireReauth={handleRequireReauth}
+                onAutoIdleSignOut={() => void handleSignOut()}
               />
             )}
           </main>
         )}
 
-        {/* Mobile Bottom Nav Bar (56px / h-14) — 4 Tabs */}
+        {/* Mobile Fixed Bottom Navigation (56px / h-14, 4 items <= max 4) */}
         <nav
           aria-label="แถบนำทางล่าง"
-          className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 px-1"
+          className="fixed inset-x-0 bottom-0 z-30 grid h-14 grid-cols-4 border-t border-slate-200 bg-white/95 px-1 backdrop-blur-md md:hidden dark:border-slate-800 dark:bg-slate-900/95"
         >
           {[
             {
-              id: 'portal',
+              id: 'news',
               label: 'เว็บข่าว',
-              ariaLabel: 'เว็บข่าว (Portal)',
-              icon: Home,
-              active: activeApp === 'portal' && !joinInviteCode,
-              onClick: () => navigateTo('portal'),
+              icon: Newspaper,
+              active: route.section === 'news' && !route.joinInviteCode,
+              path: '/news',
+            },
+            {
+              id: 'events',
+              label: 'กิจกรรม',
+              icon: Calendar,
+              active: route.section === 'events' && !route.joinInviteCode,
+              path: '/events',
             },
             {
               id: 'hub',
-              label: 'บริหารกลุ่ม',
-              ariaLabel: 'เว็บบริหารกลุ่ม (Org)',
-              icon: Kanban,
-              active: activeApp === 'hub' && hubRequestedTab !== 'registrations',
-              onClick: () => navigateTo('hub', { tab: null }),
-            },
-            {
-              id: 'checkin',
-              label: 'เช็กอิน',
-              ariaLabel: 'เช็กอินหน้างาน (Org)',
-              icon: ClipboardList,
-              active: activeApp === 'hub' && hubRequestedTab === 'registrations',
-              onClick: () => navigateTo('hub', { tab: 'registrations' }),
+              label: 'พื้นที่ทีม',
+              icon: Hash,
+              active: route.section === 'hub' && !route.joinInviteCode,
+              path: '/hub',
             },
             {
               id: 'vault',
-              label: 'แอคเคาท์',
-              ariaLabel: 'เว็บจัดเก็บแอคเคาท์ (Vault)',
+              label: 'Vault',
               icon: Lock,
-              active: activeApp === 'vault',
-              onClick: () => navigateTo('vault'),
+              active: route.section === 'vault' && !route.joinInviteCode,
+              path: '/vault',
             },
-          ].map((tab) => {
-            const Icon = tab.icon;
+          ].map((item) => {
+            const Icon = item.icon;
             return (
               <button
-                key={tab.id}
+                key={item.id}
                 type="button"
-                aria-label={tab.ariaLabel}
-                onClick={tab.onClick}
-                className={`min-h-[44px] min-w-0 px-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                  tab.active
+                onClick={() => navigateToPath(item.path)}
+                className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors ${
+                  item.active
                     ? 'text-blue-600 dark:text-blue-400'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <Icon className="w-5 h-5 shrink-0" />
-                <span className="truncate max-w-full">{tab.label}</span>
+                <Icon className="h-5 w-5 shrink-0" />
+                <span className="max-w-full truncate">{item.label}</span>
               </button>
             );
           })}
@@ -1310,31 +1749,31 @@ export default function App() {
 
         {/* Create Primary Org Modal (1 Person = 1 Primary Org) */}
         {showCreateOrgModal && (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-sm p-0 sm:p-4">
-            <div className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl p-6 space-y-4">
-              <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden" />
+          <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+            <div className="w-full space-y-4 rounded-t-3xl border border-slate-200 bg-white p-6 sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900">
+              <div className="mx-auto h-1 w-10 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" />
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                     สร้างองค์กรหลักของคุณ (1 บัญชี / 1 แห่ง)
                   </h2>
-                  <p className="text-xs text-slate-500 mt-1">
-                    คุณจะเป็น Admin ขององค์กรนี้ และสามารถสร้างลิงก์เชิญเพื่อนร่วมทีมเข้ามาทำงานร่วมกันได้
+                  <p className="mt-1 text-xs text-slate-500">
+                    คุณจะเป็น Admin ขององค์กรนี้ พร้อมกระดาน #ทั่วไป และสามารถเชิญสมาชิกได้
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowCreateOrgModal(false)}
                   aria-label="ปิด"
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <form onSubmit={handleCreatePrimaryOrg} className="space-y-3.5">
+              <form onSubmit={(e) => void handleCreatePrimaryOrg(e)} className="space-y-3.5">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                     ชื่อองค์กร / กลุ่มอาสา <span className="text-red-500">*</span>
                   </label>
                   <input
@@ -1345,11 +1784,11 @@ export default function App() {
                     value={newOrgName}
                     onChange={(e) => setNewOrgName(e.target.value)}
                     placeholder="เช่น เครือข่ายเยาวชนเพื่อเมืองสะอาด"
-                    className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                     คำอธิบายสั้นๆ (ไม่บังคับ)
                   </label>
                   <input
@@ -1358,12 +1797,12 @@ export default function App() {
                     value={newOrgDesc}
                     onChange={(e) => setNewOrgDesc(e.target.value)}
                     placeholder="บทบาทหรือพื้นที่ทำงานขององค์กร"
-                    className="w-full min-h-[44px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                   />
                 </div>
 
                 {createOrgError && (
-                  <p className="text-xs text-red-600 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-xl p-2.5">
+                  <p className="rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs text-red-600 dark:border-red-900 dark:bg-red-950/40">
                     {createOrgError}
                   </p>
                 )}
@@ -1371,7 +1810,7 @@ export default function App() {
                 <button
                   type="submit"
                   disabled={creatingOrg || Boolean(primaryOrgId)}
-                  className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+                  className="min-h-[48px] w-full rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
                   {creatingOrg ? 'กำลังสร้างองค์กร...' : 'ยืนยันสร้างองค์กรหลัก'}
                 </button>
@@ -1380,7 +1819,17 @@ export default function App() {
           </div>
         )}
 
-        <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+        <AuthModal
+          open={authModalOpen}
+          onClose={() => {
+            setAuthModalOpen(false);
+            setAuthReauthOnly(false);
+          }}
+          reauthOnly={authReauthOnly}
+          onReauthSuccess={() => {
+            setAuthReauthOnly(false);
+          }}
+        />
       </div>
     </ErrorBoundary>
   );

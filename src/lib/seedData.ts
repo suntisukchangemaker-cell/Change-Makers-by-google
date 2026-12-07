@@ -1,329 +1,444 @@
+import { doc, getDoc, runTransaction, setDoc } from 'firebase/firestore';
 import type {
-  Article,
-  Campaign,
-  DiscussionThread,
+  Board,
+  BoardMessage,
+  CivicEvent,
+  OrgTag,
   Organization,
+  Post,
   Project,
   ProjectTask,
   VaultFolder,
-  VaultItem,
 } from '../types';
+import { db, stripUndefined } from './firebase';
 
-export const HERO_CIVIC_IMG = '/src/assets/images/hero_civic_forum_1796070059994.jpg';
-export const URBAN_FOREST_IMG = '/src/assets/images/campaign_urban_forest_1796070060783.jpg';
-export const DIGITAL_RIGHTS_IMG = '/src/assets/images/campaign_digital_rights_1796070060755.jpg';
-export const CLIMATE_RECAP_IMG = '/src/assets/images/recap_climate_summit_1796070077760.jpg';
-
-export const DEFAULT_ORG_ID = 'org_civichub_main';
-
-const nowIso = new Date().toISOString();
+export const DEFAULT_ORG_ID = 'org_changemakers_main';
+export const DEFAULT_ORG_NAME = 'Change makers · เครือข่ายหลัก';
+export const DEFAULT_GENERAL_BOARD_ID = 'board_org_changemakers_main_general';
 
 export const STARTER_ORG: Organization = {
   id: DEFAULT_ORG_ID,
-  name: 'Change makers · เครือข่ายหลัก',
-  description: 'องค์กรหลักสำหรับประสานงานอาสาสมัคร แคมเปญสาธารณะ และคลังข้อมูลทีม',
-  ownerUid: 'system_seed',
-  googleCalendarId: 'primary',
-  createdAt: nowIso,
-  updatedAt: nowIso,
+  name: DEFAULT_ORG_NAME,
+  description: 'เครือข่ายกลาง Change makers สำหรับงานข่าวสาร กิจกรรมอาสา และการทำงานร่วมกัน',
+  ownerUid: 'seed_admin',
+  activeBoardCount: 1,
+  vaultKeyVersion: 1,
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-01T00:00:00.000Z',
 };
 
-export const STARTER_PROJECTS: Project[] = [
+export const STARTER_ORG_TAGS: OrgTag[] = [
   {
-    id: 'proj_green_bangkok',
+    id: 'tag_environment',
     orgId: DEFAULT_ORG_ID,
-    title: 'เครือข่ายสวนชุมชนเมืองและพื้นที่สีเขียว 2569',
-    description: 'โครงการรณรงค์เพิ่มพื้นที่สีเขียวระดับเขต ร่วมกับอาสาสมัครและชุมชนในกรุงเทพฯ',
-    category: 'สิ่งแวดล้อมเมือง',
-    status: 'active',
-    ownerId: 'system_seed',
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    name: 'สิ่งแวดล้อม',
+    normalized: 'สิ่งแวดล้อม',
+    createdAt: '2026-12-01T01:00:00Z',
+    updatedAt: '2026-12-01T01:00:00Z',
   },
   {
-    id: 'proj_digital_rights',
+    id: 'tag_green_space',
     orgId: DEFAULT_ORG_ID,
-    title: 'ค่ายอบรมความปลอดภัยดิจิทัลสำหรับนักสื่อสารชุมชน',
-    description: 'เวิร์กชอปเชิงปฏิบัติการสำหรับนักข่าวพลเมืองและผู้ดูแลเพจภาคประชาชน',
-    category: 'สิทธิพลเมืองดิจิทัล',
-    status: 'active',
-    ownerId: 'system_seed',
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    name: 'พื้นที่สีเขียว',
+    normalized: 'พื้นที่สีเขียว',
+    createdAt: '2026-12-01T01:00:00Z',
+    updatedAt: '2026-12-01T01:00:00Z',
   },
   {
-    id: 'proj_clean_air_forum',
+    id: 'tag_volunteer',
     orgId: DEFAULT_ORG_ID,
-    title: 'เวทีสาธารณะเพื่ออากาศสะอาดและการมีส่วนร่วม',
-    description: 'โครงการที่จัดกิจกรรมเสร็จสิ้นแล้ว และส่งสรุปผลขึ้นเว็บข่าวสารสาธารณะ',
-    category: 'นโยบายสาธารณะ',
-    status: 'completed',
-    ownerId: 'system_seed',
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    name: 'อาสาสมัคร',
+    normalized: 'อาสาสมัคร',
+    createdAt: '2026-12-01T01:00:00Z',
+    updatedAt: '2026-12-01T01:00:00Z',
+  },
+  {
+    id: 'tag_digital_rights',
+    orgId: DEFAULT_ORG_ID,
+    name: 'สิทธิพลเมืองดิจิทัล',
+    normalized: 'สิทธิพลเมืองดิจิทัล',
+    createdAt: '2026-12-01T01:00:00Z',
+    updatedAt: '2026-12-01T01:00:00Z',
+  },
+  {
+    id: 'tag_community',
+    orgId: DEFAULT_ORG_ID,
+    name: 'ชุมชน',
+    normalized: 'ชุมชน',
+    createdAt: '2026-12-01T01:00:00Z',
+    updatedAt: '2026-12-01T01:00:00Z',
   },
 ];
 
-export const STARTER_TASKS: ProjectTask[] = [
+export const STARTER_EVENTS: CivicEvent[] = [
   {
-    id: 'task_gf_1',
-    projectId: 'proj_green_bangkok',
-    title: 'สรุปแผนจุดปลูกกล้าไม้ 3 เขตนำร่องและประสานเจ้าของพื้นที่',
-    description: 'ตรวจสอบผังน้ำประปาและกำหนดจุดรวมพลอาสาสมัคร',
-    status: 'done',
-    priority: 'high',
-    assigneeName: 'ทีมภาคสนาม',
-    dueDate: '2026-12-05',
-    createdBy: 'system_seed',
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    id: 'ev_urban_forest',
+    orgId: DEFAULT_ORG_ID,
+    title: 'เดินสำรวจพื้นที่สีเขียวกลางเมืองและเก็บข้อมูลต้นไม้ใหญ่',
+    description:
+      'กิจกรรมลงพื้นที่ร่วมกับอาสาสมัครและเครือข่ายชุมชนเพื่อบันทึกพิกัดต้นไม้ใหญ่ ทางเดินเท้า และจุดร่มเงาในเขตเมือง สำหรับจัดทำแผนที่พื้นที่สีเขียวสาธารณะ',
+    startAt: '2026-12-20T02:00:00.000Z', // 20/12/2026 09:00 Asia/Bangkok
+    endAt: '2026-12-20T05:00:00.000Z',   // 20/12/2026 12:00 Asia/Bangkok
+    startAtMs: Date.parse('2026-12-20T02:00:00.000Z'),
+    endAtMs: Date.parse('2026-12-20T05:00:00.000Z'),
+    venueName: 'ลานกิจกรรมสวนสาธารณะกลางเมือง',
+    venueAddress: 'เขตปทุมวัน กรุงเทพมหานคร',
+    mapUrl: 'https://maps.google.com/?q=Bangkok',
+    capacity: 50,
+    activeCount: 18,
+    registrationOpenAt: '2026-12-01T00:00:00.000Z',
+    registrationCloseAt: '2026-12-19T16:59:00.000Z',
+    registrationOpenAtMs: Date.parse('2026-12-01T00:00:00.000Z'),
+    registrationCloseAtMs: Date.parse('2026-12-19T16:59:00.000Z'),
+    flowStage: 'public',
+    status: 'scheduled',
+    coverImage: '/src/assets/images/campaign_urban_forest_1796070060783.jpg',
+    staffUids: [],
+    createdByUid: 'seed_admin',
+    createdAt: '2026-12-01T02:00:00.000Z',
+    updatedAt: '2026-12-01T02:00:00.000Z',
   },
   {
-    id: 'task_gf_2',
-    projectId: 'proj_green_bangkok',
-    title: 'เผยแพร่แคมเปญรับสมัครอาสาสมัครบนเว็บข่าว (Portal) (เปิดรับไม่จำกัดจำนวน)',
-    description: 'ตรวจสอบข้อความประชาสัมพันธ์และภาพหน้าปกในแท็บ CMS ก่อนส่ง Editor อนุมัติขึ้นเว็บข่าว (Portal)',
-    status: 'in_progress',
-    priority: 'urgent',
-    assigneeName: 'ฝ่ายประชาสัมพันธ์',
-    dueDate: '2026-12-08',
-    createdBy: 'system_seed',
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    id: 'ev_photo_workshop',
+    orgId: DEFAULT_ORG_ID,
+    title: 'เวิร์กชอปถ่ายภาพเล่าเรื่องข่าวชุมชนสำหรับอาสาสมัครสื่อ',
+    description:
+      'เรียนรู้เทคนิคการถ่ายภาพสารคดีและรายงานเหตุการณ์ภาคสนามอย่างมีจริยธรรม พร้อมช่วงฝึกปฏิบัติจริงและรับคำแนะนำจากกองบรรณาธิการ',
+    startAt: '2026-12-21T03:00:00.000Z', // 21/12/2026 10:00 Asia/Bangkok
+    endAt: '2026-12-21T08:00:00.000Z',   // 21/12/2026 15:00 Asia/Bangkok
+    startAtMs: Date.parse('2026-12-21T03:00:00.000Z'),
+    endAtMs: Date.parse('2026-12-21T08:00:00.000Z'),
+    venueName: 'ห้องอบรมศูนย์ Change makers',
+    venueAddress: 'อาคารเครือข่ายพลเมือง ชั้น 3',
+    capacity: 30,
+    activeCount: 12,
+    registrationOpenAt: '2026-12-01T00:00:00.000Z',
+    registrationCloseAt: '2026-12-20T16:59:00.000Z',
+    registrationOpenAtMs: Date.parse('2026-12-01T00:00:00.000Z'),
+    registrationCloseAtMs: Date.parse('2026-12-20T16:59:00.000Z'),
+    flowStage: 'public',
+    status: 'scheduled',
+    coverImage: '/src/assets/images/hero_civic_forum_1796070059994.jpg',
+    staffUids: [],
+    createdByUid: 'seed_admin',
+    createdAt: '2026-12-01T03:00:00.000Z',
+    updatedAt: '2026-12-01T03:00:00.000Z',
   },
   {
-    id: 'task_gf_3',
-    projectId: 'proj_green_bangkok',
-    title: 'จัดเตรียมจุดเช็กอิน QR Code และอุปกรณ์ทำสวนหน้างาน',
-    status: 'todo',
-    priority: 'medium',
-    assigneeName: 'ฝ่ายพัสดุ',
-    dueDate: '2026-12-12',
-    createdBy: 'system_seed',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  },
-  {
-    id: 'task_dr_1',
-    projectId: 'proj_digital_rights',
-    title: 'ตั้งค่าจำกัดที่นั่ง 30 คนและทดสอบจุดเช็กอิน QR/รหัสตั๋วสำหรับเวิร์กชอป',
-    status: 'review',
-    priority: 'high',
-    assigneeName: 'ทีมประสานงานและเทคนิค',
-    dueDate: '2026-12-10',
-    createdBy: 'system_seed',
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    id: 'ev_welfare_qa',
+    orgId: DEFAULT_ORG_ID,
+    title: 'ตอบข้อซักถามสวัสดิการอาสาสมัครออนไลน์ (สำหรับสมาชิกเว็บ)',
+    description:
+      'เซสชันถาม-ตอบสดเรื่องประกันอุบัติเหตุอาสาสมัคร ขั้นตอนการเบิกค่าเดินทาง และแนวทางการปฏิบัติงานภาคสนามอย่างปลอดภัย',
+    startAt: '2026-12-23T12:00:00.000Z', // 23/12/2026 19:00 Asia/Bangkok
+    endAt: '2026-12-23T13:00:00.000Z',
+    startAtMs: Date.parse('2026-12-23T12:00:00.000Z'),
+    endAtMs: Date.parse('2026-12-23T13:00:00.000Z'),
+    venueName: 'ห้องประชุมออนไลน์ Change makers Live',
+    venueAddress: 'ลิงก์เข้าร่วมแสดงในบัตร QR Pass',
+    capacity: 100,
+    activeCount: 24,
+    registrationOpenAt: '2026-12-01T00:00:00.000Z',
+    registrationCloseAt: '2026-12-23T11:00:00.000Z',
+    registrationOpenAtMs: Date.parse('2026-12-01T00:00:00.000Z'),
+    registrationCloseAtMs: Date.parse('2026-12-23T11:00:00.000Z'),
+    flowStage: 'members_portal',
+    status: 'scheduled',
+    coverImage: '/src/assets/images/campaign_digital_rights_1796070060755.jpg',
+    staffUids: [],
+    createdByUid: 'seed_admin',
+    createdAt: '2026-12-01T04:00:00.000Z',
+    updatedAt: '2026-12-01T04:00:00.000Z',
   },
 ];
 
-export const STARTER_THREADS: DiscussionThread[] = [
+export const STARTER_POSTS: Post[] = [
   {
-    id: 'thread_1',
+    id: 'post_urban_forest_intro',
     orgId: DEFAULT_ORG_ID,
-    projectId: 'proj_green_bangkok',
-    title: 'แนวทางเช็กอินหน้างานและรองรับผู้เข้าร่วม Walk-in สำหรับทีมอาสาสมัคร',
-    body: 'ผู้สมัครจากเว็บข่าว (Portal) จะได้รับบัตร QR Check-in และรหัสตั๋ว CH-XXXXXX ทันที ทีมงานสามารถสแกนด้วยกล้อง ค้นหาจากชื่อ/LINE ID หรือกรอกรหัสตั๋วในเว็บบริหารกลุ่ม (Org) ได้เลย รวมถึงกดเพิ่มผู้สมัคร Walk-in หน้างานได้ทันทีครับ',
-    category: 'ปฏิบัติการหน้างาน',
-    linkedTaskId: 'task_gf_2',
-    authorId: 'system_seed',
-    authorName: 'ทีมประสานงานกลาง',
-    replyCount: 1,
-    pinned: true,
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    authorUid: 'seed_admin',
+    authorName: 'ทีมบรรณาธิการ Change makers',
+    publisherName: 'สำนักข่าวพลเมือง Change makers',
+    title: 'เปิดรับอาสาสำรวจพื้นที่สีเขียวกลางเมืองและรวบรวมข้อมูลต้นไม้ใหญ่',
+    subtitle:
+      'ร่วมเก็บข้อมูลต้นไม้ ทางเดินเท้า และพื้นที่ร่มเงาตลอดสุดสัปดาห์นี้เพื่อผลักดันเมืองเดินได้จริง',
+    category: 'กิจกรรม',
+    audienceLabel: 'ประชาชนทั่วไป',
+    coverImage: '/src/assets/images/campaign_urban_forest_1796070060783.jpg',
+    coverCaption: 'อาสาสมัครเครือข่ายเมืองร่วมสำรวจแนวต้นไม้ในพื้นที่สาธารณะ',
+    body: [
+      {
+        id: 'b1',
+        type: 'paragraph',
+        text: 'โครงการสำรวจพื้นที่สีเขียวกลางเมืองเปิดรับอาสาสมัครทั้งมือใหม่และผู้มีประสบการณ์ด้านสิ่งแวดล้อมเมือง เพื่อร่วมกันบันทึกพิกัดต้นไม้ใหญ่ สภาพทางเดินเท้า และจุดเชื่อมต่อขนส่งสาธารณะ',
+      },
+      {
+        id: 'b2',
+        type: 'heading2',
+        text: 'สิ่งที่อาสาสมัครจะได้รับจากการลงพื้นที่',
+      },
+      {
+        id: 'b3',
+        type: 'bullet_list',
+        items: [
+          'ชุดคู่มือการวัดขนาดลำต้นและการประเมินสุขภาพต้นไม้เมือง',
+          'บัตรประจำตัวอาสาสมัครและบัตร QR Pass สำหรับเช็กอินหน้างาน',
+          'ข้อมูลเปิดที่รวบรวมได้จะเผยแพร่เป็น Open Data ให้ประชาชนนำไปใช้อ้างอิงได้',
+        ],
+      },
+    ],
+    tags: ['สิ่งแวดล้อม', 'พื้นที่สีเขียว', 'อาสาสมัคร'],
+    normalizedTags: ['สิ่งแวดล้อม', 'พื้นที่สีเขียว', 'อาสาสมัคร'],
+    flowStage: 'public',
+    linkedEventId: 'ev_urban_forest',
+    slug: 'open-volunteer-urban-green-survey-01',
+    publishedAt: '2026-12-05T03:00:00.000Z',
+    createdAt: '2026-12-05T02:30:00.000Z',
+    updatedAt: '2026-12-05T03:00:00.000Z',
   },
   {
-    id: 'thread_2',
+    id: 'post_climate_summit_recap',
     orgId: DEFAULT_ORG_ID,
-    projectId: 'proj_digital_rights',
-    title: 'การเตรียมรหัสผ่านบัญชีสื่อและ Zoom/Cloud ให้ทีมวิทยากรในเว็บจัดเก็บแอคเคาท์ (Vault)',
-    body: 'รหัสผ่านทั้งหมดถูกจัดเก็บในโฟลเดอร์ทีม "PR & Media" ในเว็บจัดเก็บแอคเคาท์ (Vault) แล้ว สมาชิกทีมสามารถกดคัดลอกและดู 2FA ได้โดยระบบจะล้างคลิปบอร์ดอัตโนมัติใน 30 วินาทีและบันทึก Audit Log ไว้ทุกครั้ง',
-    category: 'ความปลอดภัยข้อมูล',
-    linkedTaskId: 'task_dr_1',
-    authorId: 'system_seed',
-    authorName: 'ฝ่ายเทคนิค',
-    replyCount: 0,
-    pinned: false,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  },
-];
-
-export const STARTER_CAMPAIGNS: Campaign[] = [
-  {
-    id: 'camp_urban_forest',
-    orgId: DEFAULT_ORG_ID,
-    sourceProjectId: 'proj_green_bangkok',
-    type: 'event',
-    title: 'วันลงแรงปลูกป่าชุมชนกลางเมือง และออกแบบสวนสาธารณะขนาดเล็ก',
-    summary: 'ชวนอาสาสมัครและคนในชุมชนร่วมปลูกไม้พื้นถิ่นและออกแบบพื้นที่สีเขียวร่วมกัน สมัครฟรีไม่มีค่าใช้จ่าย',
-    content:
-      'กิจกรรมลงพื้นที่จริงร่วมกับนักผังเมืองและเครือข่ายชุมชน เพื่อเปลี่ยนพื้นที่รกร้างขนาดเล็กให้เป็นสวนสาธารณะที่ทุกคนเข้าถึงได้ มีอุปกรณ์กล้าไม้และน้ำดื่มบริการตลอดงาน',
-    coverImage: URBAN_FOREST_IMG,
-    category: 'สิ่งแวดล้อมเมือง',
-    eventDate: '19/12/2026 · 07:30 - 12:00 น.',
-    startAt: '2026-12-19T07:30:00+07:00',
-    endAt: '2026-12-19T12:00:00+07:00',
-    eventStartAt: '2026-12-19T07:30:00+07:00',
-    eventStartAtMs: new Date('2026-12-19T07:30:00+07:00').getTime(),
-    location: 'สวนชุมชนคลองสาน กรุงเทพฯ',
-    pricingType: 'free',
-    feeAmount: 0,
-    capacityMode: 'unlimited',
-    maxParticipants: 0,
-    confirmedCount: 0,
-    checkedInCount: 0,
-    activeHoldCount: 0,
-    status: 'published',
-    calendarSyncStatus: 'pending',
-    createdBy: 'system_seed',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  },
-  {
-    id: 'camp_digital_workshop',
-    orgId: DEFAULT_ORG_ID,
-    sourceProjectId: 'proj_digital_rights',
-    type: 'event',
-    title: 'เวิร์กชอปความปลอดภัยดิจิทัลและการสื่อสารเชิงรุก (รุ่นที่ 4)',
-    summary: 'อบรมเชิงปฏิบัติการ 1 วันเต็ม สมัครฟรีไม่มีค่าใช้จ่าย รับจำนวนจำกัด 30 ที่นั่ง พร้อมบัตร QR Check-in',
-    content:
-      'เรียนรู้การปกป้องบัญชีสื่อองค์กร การจัดการรหัสผ่านทีมด้วย KeePass/Passbolt และการสื่อสารข้อมูลสาธารณะอย่างมีประสิทธิภาพ เมื่อลงทะเบียนแล้วสามารถรับบัตร QR Check-in และรหัสตั๋วในแท็บกิจกรรมของฉันได้ทันที',
-    coverImage: DIGITAL_RIGHTS_IMG,
-    category: 'สิทธิพลเมืองดิจิทัล',
-    eventDate: '27/12/2026 · 09:00 - 16:30 น.',
-    startAt: '2026-12-27T09:00:00+07:00',
-    endAt: '2026-12-27T16:30:00+07:00',
-    eventStartAt: '2026-12-27T09:00:00+07:00',
-    eventStartAtMs: new Date('2026-12-27T09:00:00+07:00').getTime(),
-    location: 'Civic Lab อาคารอนุสาวรีย์ฯ',
-    pricingType: 'free',
-    feeAmount: 0,
-    capacityMode: 'limited',
-    maxParticipants: 30,
-    confirmedCount: 0,
-    checkedInCount: 0,
-    activeHoldCount: 0,
-    status: 'published',
-    calendarSyncStatus: 'pending',
-    createdBy: 'system_seed',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  },
-];
-
-export const STARTER_ARTICLES: Article[] = [
-  {
-    id: 'art_civic_forum_hero',
-    orgId: DEFAULT_ORG_ID,
-    sourceProjectId: 'proj_green_bangkok',
-    articleType: 'news',
-    title: 'เปิดแผนเครือข่ายพลเมือง 2569: เชื่อมพลังอาสาสมัคร ข้อมูลเปิด และปฏิบัติการระดับเขต',
-    excerpt: 'สรุปทิศทางการขับเคลื่อน 3 ด้านหลักประจำปี พร้อมเปิดช่องทางรับอาสาสมัครเข้าร่วมโครงการตลอดทั้งไตรมาส',
-    content:
-      'ตลอดปีที่ผ่านมา เครือข่ายนักกิจกรรมและอาสาสมัครได้ร่วมกันผลักดันโครงการระดับพื้นที่กว่า 14 โครงการ ในปี 2569 นี้เราได้เปิดตัวระบบประสานงานกลางที่เชื่อมเว็บข่าวสารสาธารณะเข้ากับระบบบริหารโครงการภายใน เพื่อให้งานภาคสนาม การรับสมัคร และการรายงานผลกลับสู่ประชาชนเป็นไปอย่างโปร่งใสและรวดเร็ว',
-    coverImage: HERO_CIVIC_IMG,
-    category: 'ประกาศองค์กร',
-    authorId: 'system_seed',
-    authorName: 'กองบรรณาธิการ Change makers',
-    published: true,
-    status: 'published',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  },
-  {
-    id: 'art_climate_recap',
-    orgId: DEFAULT_ORG_ID,
-    sourceProjectId: 'proj_clean_air_forum',
-    articleType: 'project_recap',
-    title: 'สรุปผลเวทีสาธารณะเพื่ออากาศสะอาด: 180 ข้อเสนอจากคนในพื้นที่สู่ร่างข้อบัญญัติเมือง',
-    excerpt: 'รายงานผลหลังจบโครงการ "เวทีสาธารณะเพื่ออากาศสะอาด" ซึ่งมีผู้เข้าร่วมกว่า 180 คน และได้รวบรวมข้อมูลตรวจวัดคุณภาพอากาศชุมชนครบทุกเขต',
-    content:
-      'โครงการเวทีสาธารณะเพื่ออากาศสะอาดได้ดำเนินการเสร็จสิ้นลงอย่างสมบูรณ์ โดยมีผู้ลงทะเบียนเข้าร่วมผ่านเว็บพอร์ทัลทั้งสิ้น 184 คน ทีมงานได้รวบรวมข้อคิดเห็นจากกลุ่มย่อย 6 ประเด็น และจัดทำเป็นเอกสารข้อเสนอแนะเชิงนโยบายเพื่อยื่นต่อสภาเมืองในเดือนถัดไป',
-    coverImage: CLIMATE_RECAP_IMG,
+    authorUid: 'seed_admin',
+    authorName: 'ทีมวิเคราะห์นโยบายเมือง',
+    publisherName: 'Change makers · เครือข่ายหลัก',
+    title: 'สรุปผลเวทีสานเสวนาคุณภาพอากาศและแผนลดฝุ่น PM2.5 ระดับชุมชน',
+    subtitle:
+      'ข้อเสนอเชิงนโยบาย 5 ประเด็นจากตัวแทนชุมชน นักวิจัย และอาสาสมัครตรวจวัดอากาศทั่วกรุงเทพฯ',
     category: 'สรุปผลโครงการ',
-    authorId: 'system_seed',
-    authorName: 'ฝ่ายนโยบายสาธารณะ',
-    published: true,
-    status: 'published',
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    audienceLabel: 'ประชาชนทั่วไป',
+    coverImage: '/src/assets/images/recap_climate_summit_1796070077760.jpg',
+    coverCaption: 'บรรยากาศเวทีแลกเปลี่ยนข้อมูลคุณภาพอากาศระหว่างชุมชนและนักวิจัย',
+    body: [
+      {
+        id: 'b1',
+        type: 'paragraph',
+        text: 'ตลอด 3 เดือนที่ผ่านมา เครือข่ายอาสาสมัครตรวจวัดคุณภาพอากาศได้ติดตั้งจุดวัดมาตรฐานชุมชนจำนวน 42 จุด เพื่อติดตามค่าฝุ่นรายชั่วโมงและเปรียบเทียบกับจุดความร้อนในพื้นที่',
+      },
+      {
+        id: 'b2',
+        type: 'heading2',
+        text: 'สรุปข้อเสนอสำคัญ 3 ด้าน',
+      },
+      {
+        id: 'b3',
+        type: 'numbered_list',
+        items: [
+          'ขยายจุดแจ้งเตือนคุณภาพอากาศแบบเรียลไทม์บริเวณโรงเรียนและศูนย์เด็กเล็ก',
+          'จัดตั้งห้องสะอาดประจำชุมชนพร้อมระบบกรองอากาศมาตรฐานสูง',
+          'เปิดเผยข้อมูลแหล่งกำเนิดมลพิษภาคอุตสาหกรรมแบบโปร่งใสทุกสัปดาห์',
+        ],
+      },
+    ],
+    tags: ['สิ่งแวดล้อม', 'ชุมชน'],
+    normalizedTags: ['สิ่งแวดล้อม', 'ชุมชน'],
+    flowStage: 'public',
+    slug: 'climate-summit-pm25-recap-02',
+    publishedAt: '2026-12-04T06:00:00.000Z',
+    createdAt: '2026-12-04T05:00:00.000Z',
+    updatedAt: '2026-12-04T06:00:00.000Z',
+  },
+  {
+    id: 'post_digital_rights_forum',
+    orgId: DEFAULT_ORG_ID,
+    authorUid: 'seed_admin',
+    authorName: 'ศูนย์สื่อและสิทธิพลเมือง',
+    publisherName: 'สำนักข่าวพลเมือง Change makers',
+    title: 'แนวทางการคุ้มครองข้อมูลส่วนบุคคลสำหรับองค์กรภาคประชาสังคม (PDPA)',
+    subtitle:
+      'Checklist ปฏิบัติได้จริงสำหรับการจัดเก็บรายชื่อผู้เข้าร่วมกิจกรรมและการบริหารรหัสผ่านทีมอย่างปลอดภัย',
+    category: 'ข่าวสาร',
+    audienceLabel: 'ประชาชนทั่วไป',
+    coverImage: '/src/assets/images/campaign_digital_rights_1796070060755.jpg',
+    coverCaption: 'การอบรมเชิงปฏิบัติการด้านความปลอดภัยดิจิทัลสำหรับอาสาสมัครองค์กร',
+    body: [
+      {
+        id: 'b1',
+        type: 'paragraph',
+        text: 'การทำงานภาคประชาสังคมจำเป็นต้องเก็บข้อมูลอาสาสมัครและผู้เข้าร่วมกิจกรรมอย่างรัดกุม ลดการคัดลอกไฟล์สเปรดชีตที่ไม่มีการเข้ารหัส และแยกพื้นที่จัดเก็บข้อมูลส่วนบุคคลออกจากข้อมูลสาธารณะ',
+      },
+    ],
+    tags: ['สิทธิพลเมืองดิจิทัล', 'อาสาสมัคร'],
+    normalizedTags: ['สิทธิพลเมืองดิจิทัล', 'อาสาสมัคร'],
+    flowStage: 'public',
+    slug: 'pdpa-security-checklist-civic-03',
+    publishedAt: '2026-12-03T04:00:00.000Z',
+    createdAt: '2026-12-03T03:00:00.000Z',
+    updatedAt: '2026-12-03T04:00:00.000Z',
+  },
+  {
+    id: 'post_volunteer_welfare_portal',
+    orgId: DEFAULT_ORG_ID,
+    authorUid: 'seed_admin',
+    authorName: 'ฝ่ายประสานงานอาสาสมัคร',
+    publisherName: 'Change makers · เครือข่ายหลัก',
+    title: 'คู่มือสิทธิและสวัสดิการอาสาสมัครประจำปีสำหรับสมาชิกเว็บ Change makers',
+    subtitle:
+      'สรุปแนวทางการเบิกค่าเดินทาง ประกันอุบัติเหตุภาคสนาม และสิทธิการเข้าอบรมพิเศษเฉพาะสมาชิกที่เข้าสู่ระบบ',
+    category: 'ประกาศ',
+    audienceLabel: 'อาสาสมัคร',
+    coverImage: '/src/assets/images/hero_civic_forum_1796070059994.jpg',
+    coverCaption: 'คู่มือสำหรับสมาชิกเว็บที่เข้าสู่ระบบ Change makers',
+    body: [
+      {
+        id: 'b1',
+        type: 'paragraph',
+        text: 'เนื้อหานี้เผยแพร่เฉพาะสมาชิกเว็บที่เข้าสู่ระบบ (members_portal) เพื่อรวบรวมขั้นตอนการขอรับสวัสดิการและแบบฟอร์มสนับสนุนการลงพื้นที่อย่างเป็นทางการ',
+      },
+    ],
+    tags: ['อาสาสมัคร', 'ชุมชน'],
+    normalizedTags: ['อาสาสมัคร', 'ชุมชน'],
+    flowStage: 'members_portal',
+    linkedEventId: 'ev_welfare_qa',
+    slug: 'volunteer-welfare-handbook-2026',
+    publishedAt: '2026-12-02T05:00:00.000Z',
+    createdAt: '2026-12-02T04:00:00.000Z',
+    updatedAt: '2026-12-02T05:00:00.000Z',
   },
 ];
 
-export const STARTER_VAULT_FOLDERS: VaultFolder[] = [
-  {
-    id: 'vf_team_pr',
-    orgId: DEFAULT_ORG_ID,
-    name: 'PR & Social Media Team',
-    scope: 'team',
-    ownerId: 'system_seed',
-    sharedWithUids: [],
-    description: 'บัญชีสื่อประชาสัมพันธ์ เพจ และเครื่องมือเผยแพร่ข่าวสารขององค์กร',
-    createdAt: nowIso,
-  },
-  {
-    id: 'vf_team_infra',
-    orgId: DEFAULT_ORG_ID,
-    name: 'Infrastructure & Domain',
-    scope: 'team',
-    ownerId: 'system_seed',
-    sharedWithUids: [],
-    description: 'โดเมนเนม คลาวด์โฮสติ้ง และระบบกลาง',
-    createdAt: nowIso,
-  },
-];
+let seededOnce = false;
 
-export const STARTER_VAULT_ITEMS: VaultItem[] = [
-  {
-    id: 'vi_fb_page',
-    orgId: DEFAULT_ORG_ID,
-    folderId: 'vf_team_pr',
-    scope: 'team',
-    sharedWithUids: [],
-    title: 'Facebook Page — Change makers Official',
-    username: 'pr-admin@changemakers.org',
-    url: 'https://business.facebook.com',
-    notes: 'ใช้สำหรับยิงโปรโมตกิจกรรมและตอบข้อความผู้สนับสนุน (2FA เปิดใช้งานอยู่)',
-    encryptedPassword: 'CivicHub#PR2026!Strong',
-    totpSecret: 'JBSWY3DPEHPK3PXP',
-    ownerId: 'system_seed',
-    passwordStrength: 'strong',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  },
-  {
-    id: 'vi_line_oa',
-    orgId: DEFAULT_ORG_ID,
-    folderId: 'vf_team_pr',
-    scope: 'team',
-    sharedWithUids: [],
-    title: 'LINE Official Account Manager',
-    username: 'line-ops@changemakers.org',
-    url: 'https://manager.line.biz',
-    notes: 'ใช้สำหรับ Broadcast ข่าวสารจากเว็บข่าว (Portal) และตั้งค่า LINE Login Channel',
-    encryptedPassword: 'LineOA!Civic2026@Secure',
-    totpSecret: 'KRSXG5CTMVRXEZLU',
-    ownerId: 'system_seed',
-    passwordStrength: 'strong',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  },
-  {
-    id: 'vi_cloudflare',
-    orgId: DEFAULT_ORG_ID,
-    folderId: 'vf_team_infra',
-    scope: 'team',
-    sharedWithUids: [],
-    title: 'Cloudflare DNS & Routing',
-    username: 'infra@changemakers.org',
-    url: 'https://dash.cloudflare.com',
-    notes: 'จัดการโดเมนหลักและใบรับรอง SSL ของเว็บไซต์องค์กร',
-    encryptedPassword: 'Cf!Infra#2026Civic',
-    ownerId: 'system_seed',
-    passwordStrength: 'strong',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  },
-];
+/**
+ * Ensures the baseline Change makers starter organization, #ทั่วไป board,
+ * starter posts/events/project/tasks exist safely without overwriting user edits.
+ */
+export async function ensureStarterPlatformData(currentUid: string, displayName: string): Promise<void> {
+  if (seededOnce) return;
+  seededOnce = true;
+
+  try {
+    const orgRef = doc(db, 'organizations', DEFAULT_ORG_ID);
+    const orgSnap = await getDoc(orgRef);
+    const now = new Date().toISOString();
+
+    if (!orgSnap.exists()) {
+      const orgDoc: Organization = {
+        id: DEFAULT_ORG_ID,
+        name: DEFAULT_ORG_NAME,
+        description: 'เครือข่ายกลาง Change makers สำหรับงานข่าวสาร กิจกรรมอาสา และการทำงานร่วมกัน',
+        ownerUid: currentUid,
+        activeBoardCount: 1,
+        vaultKeyVersion: 1,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: now,
+      };
+      await runTransaction(db, async (tx) => {
+        const check = await tx.get(orgRef);
+        if (check.exists()) return;
+        tx.set(orgRef, orgDoc);
+        const generalBoard: Board = {
+          id: DEFAULT_GENERAL_BOARD_ID,
+          orgId: DEFAULT_ORG_ID,
+          name: '#ทั่วไป',
+          normalizedName: 'ทั่วไป',
+          description: 'ห้องพูดคุยและประกาศข่าวสารกลางของทุกคนในองค์กร',
+          isDefault: true,
+          status: 'active',
+          createdByUid: currentUid,
+          createdAt: '2026-12-01T00:00:00.000Z',
+        };
+        tx.set(doc(db, 'boards', DEFAULT_GENERAL_BOARD_ID), stripUndefined(generalBoard as unknown as Record<string, unknown>));
+      }).catch(() => undefined);
+    }
+
+    // Ensure starter events exist (only writes if doc does not exist yet)
+    for (const ev of STARTER_EVENTS) {
+      const evRef = doc(db, 'events', ev.id);
+      const snap = await getDoc(evRef);
+      if (!snap.exists()) {
+        await setDoc(evRef, stripUndefined({ ...ev, createdByUid: currentUid })).catch(() => undefined);
+      }
+    }
+
+    for (const post of STARTER_POSTS) {
+      const postRef = doc(db, 'posts', post.id);
+      const snap = await getDoc(postRef);
+      if (!snap.exists()) {
+        await setDoc(postRef, stripUndefined({ ...post, authorUid: currentUid })).catch(() => undefined);
+      }
+    }
+
+    for (const tag of STARTER_ORG_TAGS) {
+      const tagRef = doc(db, 'org_tags', tag.id);
+      const snap = await getDoc(tagRef);
+      if (!snap.exists()) {
+        await setDoc(tagRef, stripUndefined({ ...tag, createdByUid: currentUid })).catch(() => undefined);
+      }
+    }
+
+    const projRef = doc(db, 'projects', 'proj_civic_2026');
+    const projSnap = await getDoc(projRef);
+    if (!projSnap.exists()) {
+      const proj: Project = {
+        id: 'proj_civic_2026',
+        orgId: DEFAULT_ORG_ID,
+        title: 'โครงการเมืองเดินได้และพื้นที่สีเขียว 2026',
+        description: 'ประสานงานสำรวจพื้นที่สีเขียวและสื่อสารข่าวพลเมืองประจำไตรมาส',
+        category: 'สิ่งแวดล้อมเมือง',
+        status: 'active',
+        ownerId: currentUid,
+        createdAt: '2026-12-01T01:00:00.000Z',
+        updatedAt: now,
+      };
+      await setDoc(projRef, stripUndefined(proj as unknown as Record<string, unknown>)).catch(() => undefined);
+
+      const starterTask: ProjectTask = {
+        id: 'task_survey_kit',
+        projectId: 'proj_civic_2026',
+        orgId: DEFAULT_ORG_ID,
+        title: 'จัดเตรียมชุดอุปกรณ์และแบบฟอร์มสำรวจต้นไม้ใหญ่',
+        description: 'เตรียมสายวัด เทปทำเครื่องหมาย และชุดปฐมพยาบาลสำหรับทีมอาสา 50 คน',
+        status: 'in_progress',
+        priority: 'high',
+        assigneeIds: [currentUid],
+        assigneeNames: [displayName || 'ทีมงานหลัก'],
+        startDate: '2026-12-10',
+        endDate: '2026-12-18',
+        createdBy: currentUid,
+        createdAt: '2026-12-02T01:00:00.000Z',
+        updatedAt: now,
+      };
+      await setDoc(
+        doc(db, 'projects', 'proj_civic_2026', 'tasks', starterTask.id),
+        stripUndefined(starterTask as unknown as Record<string, unknown>)
+      ).catch(() => undefined);
+    }
+
+    // Ensure welcome board message in #ทั่วไป if empty
+    const welcomeMsgRef = doc(db, 'boards', DEFAULT_GENERAL_BOARD_ID, 'messages', 'msg_welcome_01');
+    const welcomeSnap = await getDoc(welcomeMsgRef);
+    if (!welcomeSnap.exists()) {
+      const msg: BoardMessage = {
+        id: 'msg_welcome_01',
+        orgId: DEFAULT_ORG_ID,
+        boardId: DEFAULT_GENERAL_BOARD_ID,
+        parentId: null,
+        authorUid: currentUid,
+        authorName: displayName || 'ผู้ดูแลระบบ',
+        authorRole: 'admin',
+        body: 'ยินดีต้อนรับเข้าสู่กระดาน #ทั่วไป ของเครือข่าย Change makers สามารถติดตามประกาศ แนบลิงก์บทความ อีเวนต์ หรือพูดคุยต่อใน Thread ได้เลยครับ',
+        links: [
+          {
+            type: 'post',
+            refId: 'post_urban_forest_intro',
+            title: 'เปิดรับอาสาสำรวจพื้นที่สีเขียวกลางเมืองและรวบรวมข้อมูลต้นไม้ใหญ่',
+          },
+          {
+            type: 'event',
+            refId: 'ev_urban_forest',
+            title: 'เดินสำรวจพื้นที่สีเขียวกลางเมืองและเก็บข้อมูลต้นไม้ใหญ่',
+          },
+        ],
+        replyCount: 0,
+        createdAt: '2026-12-05T03:15:00.000Z',
+      };
+      await setDoc(welcomeMsgRef, stripUndefined(msg as unknown as Record<string, unknown>)).catch(() => undefined);
+    }
+
+    // Unused helper type check kept clean
+    void (0 as unknown as VaultFolder);
+  } catch {
+    // Non-blocking starter seed check
+  }
+}

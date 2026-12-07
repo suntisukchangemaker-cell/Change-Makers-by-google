@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
@@ -6,6 +5,11 @@ import { getAuth } from 'firebase-admin/auth';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  decryptVaultField,
+  encryptVaultField,
+  SlidingWindowRateLimiter,
+} from './serverCrypto.ts';
 
 dotenv.config();
 
@@ -25,17 +29,18 @@ const adminApp = getApps().length
 const adminAuth = getAuth(adminApp);
 
 const ADMIN_EMAIL = 'suntisuk.changemaker@gmail.com';
+const REAUTH_MAX_AGE_SECONDS = 300; // 5 minutes per FR-VAULT-06
 
-function getVaultAesKey(): Buffer {
-  const raw =
-    process.env.VAULT_ENCRYPTION_KEY ||
-    `civichub-vault-dev-${firebaseConfig.projectId || 'local'}`;
-  return crypto.createHash('sha256').update(raw).digest();
-}
+// Rate limiters per SRS: Vault reveal = 10/min, Board message = 20/min
+const vaultRevealLimiter = new SlidingWindowRateLimiter(10, 60_000);
+const boardMessageLimiter = new SlidingWindowRateLimiter(20, 60_000);
 
-async function verifyBearerUser(
-  req: express.Request
-): Promise<{ uid: string; email?: string; emailVerified?: boolean } | null> {
+async function verifyBearerUser(req: express.Request): Promise<{
+  uid: string;
+  email?: string;
+  emailVerified?: boolean;
+  authTime?: number;
+} | null> {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return null;
   const token = header.slice('Bearer '.length).trim();
@@ -47,35 +52,16 @@ async function verifyBearerUser(
       uid: decoded.uid,
       email: decoded.email,
       emailVerified: Boolean(decoded.email_verified),
+      authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : undefined,
     };
   } catch {
     return null;
   }
 }
 
-function encryptSecret(plaintext: string): string {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', getVaultAesKey(), iv);
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
-}
-
-function decryptSecret(payload: string): string {
-  if (!payload.startsWith('v1:')) {
-    return payload;
-  }
-  const parts = payload.split(':');
-  if (parts.length !== 4) {
-    throw new Error('Invalid ciphertext envelope');
-  }
-  const iv = Buffer.from(parts[1], 'base64');
-  const tag = Buffer.from(parts[2], 'base64');
-  const data = Buffer.from(parts[3], 'base64');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', getVaultAesKey(), iv);
-  decipher.setAuthTag(tag);
-  const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
-  return decrypted.toString('utf8');
+function setNoStoreHeaders(res: express.Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
 }
 
 async function createServer() {
@@ -94,210 +80,158 @@ async function createServer() {
     });
   });
 
-  // Step 4: Auto Google Calendar Sync Relay (insert / patch / delete)
-  app.post('/api/calendar/sync', async (req, res) => {
+  // Vault: Per-org AES-256-GCM encryption (unique 12-byte IV per field)
+  app.post('/api/vault/encrypt', async (req, res) => {
+    setNoStoreHeaders(res);
     const user = await verifyBearerUser(req);
     if (!user) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
 
-    const googleTokenHeader = req.headers['x-google-access-token'];
-    const googleAccessToken =
-      typeof googleTokenHeader === 'string' ? googleTokenHeader.trim() : '';
-
-    if (!googleAccessToken) {
-      res.status(401).json({
-        error: 'GOOGLE_TOKEN_MISSING',
-        calendarSyncStatus: 'failed',
-      });
-      return;
-    }
-
-    const body = req.body as {
-      action?: 'upsert' | 'delete';
-      calendarId?: string;
-      eventId?: string;
-      campaign?: {
-        id?: string;
-        title?: string;
-        summary?: string;
-        content?: string;
-        location?: string;
-        startAt?: string;
-        endAt?: string;
-      };
+    const { orgId, password, note, keyVersion } = req.body as {
+      orgId?: string;
+      password?: string;
+      note?: string;
+      keyVersion?: number;
     };
 
-    const action = body.action === 'delete' ? 'delete' : 'upsert';
-    const calendarId = (body.calendarId || 'primary').trim() || 'primary';
-    const existingEventId = body.eventId?.trim() || '';
+    if (!orgId || typeof orgId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(orgId)) {
+      res.status(400).json({ error: 'Valid orgId is required' });
+      return;
+    }
+    if (typeof password !== 'string' || password.length < 1 || password.length > 1000) {
+      res.status(400).json({ error: 'Password must be 1-1000 characters' });
+      return;
+    }
+    if (note !== undefined && (typeof note !== 'string' || note.length > 1000)) {
+      res.status(400).json({ error: 'Note must not exceed 1000 characters' });
+      return;
+    }
+
+    const version =
+      typeof keyVersion === 'number' && Number.isInteger(keyVersion) && keyVersion >= 1
+        ? keyVersion
+        : 1;
 
     try {
-      if (action === 'delete') {
-        if (!existingEventId) {
-          res.json({ ok: true, deleted: false, calendarSyncStatus: 'pending' });
-          return;
-        }
-        const delUrl = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
-          calendarId
-        )}/events/${encodeURIComponent(existingEventId)}`;
-        const delRes = await fetch(delUrl, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${googleAccessToken}` },
-        });
-        if (delRes.status === 401) {
-          res.status(401).json({ error: 'GOOGLE_SESSION_EXPIRED', calendarSyncStatus: 'failed' });
-          return;
-        }
-        if (!delRes.ok && delRes.status !== 404 && delRes.status !== 410) {
-          const errText = await delRes.text();
-          res.status(502).json({
-            error: `Calendar delete failed (${delRes.status}): ${errText.slice(0, 200)}`,
-            calendarSyncStatus: 'failed',
-          });
-          return;
-        }
-        res.json({ ok: true, deleted: true, googleCalendarEventId: null, calendarSyncStatus: 'pending' });
-        return;
-      }
+      const pwEnc = encryptVaultField(password, orgId, version);
+      const noteEnc =
+        note && note.length > 0 ? encryptVaultField(note, orgId, version) : undefined;
 
-      const camp = body.campaign;
-      if (!camp?.title || !camp.startAt || !camp.endAt) {
-        res.status(400).json({
-          error: 'Campaign title, startAt, and endAt are required for Calendar sync',
-          calendarSyncStatus: 'failed',
-        });
-        return;
-      }
-
-      const eventPayload = {
-        summary: camp.title.trim().slice(0, 200),
-        description: [camp.summary?.trim(), camp.content?.trim()].filter(Boolean).join('\n\n'),
-        location: camp.location?.trim() || undefined,
-        start: {
-          dateTime: camp.startAt,
-          timeZone: 'Asia/Bangkok',
-        },
-        end: {
-          dateTime: camp.endAt,
-          timeZone: 'Asia/Bangkok',
-        },
-      };
-
-      const baseCalUrl = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
-        calendarId
-      )}/events`;
-
-      let calRes: globalThis.Response;
-      if (existingEventId) {
-        calRes = await fetch(`${baseCalUrl}/${encodeURIComponent(existingEventId)}`, {
-          method: 'PATCH',
-          headers: {
-            Authorization: `Bearer ${googleAccessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(eventPayload),
-        });
-        if (calRes.status === 404 || calRes.status === 410) {
-          calRes = await fetch(baseCalUrl, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${googleAccessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(eventPayload),
-          });
-        }
-      } else {
-        calRes = await fetch(baseCalUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${googleAccessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(eventPayload),
-        });
-      }
-
-      if (calRes.status === 401) {
-        res.status(401).json({ error: 'GOOGLE_SESSION_EXPIRED', calendarSyncStatus: 'failed' });
-        return;
-      }
-
-      if (!calRes.ok) {
-        const errText = await calRes.text();
-        res.status(502).json({
-          error: `Google Calendar API (${calRes.status}): ${errText.slice(0, 200)}`,
-          calendarSyncStatus: 'failed',
-        });
-        return;
-      }
-
-      const eventData = (await calRes.json()) as { id?: string; htmlLink?: string };
       res.json({
-        ok: true,
-        googleCalendarEventId: eventData.id || existingEventId,
-        htmlLink: eventData.htmlLink || null,
-        calendarSyncStatus: 'synced',
+        encryptedPassword: pwEnc.ciphertext,
+        iv: pwEnc.iv,
+        keyVersion: version,
+        ...(noteEnc ? { encryptedNote: noteEnc.ciphertext, noteIv: noteEnc.iv } : {}),
       });
-    } catch (error) {
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Calendar sync failed',
-        calendarSyncStatus: 'failed',
+    } catch {
+      res.status(500).json({ error: 'Encryption failed' });
+    }
+  });
+
+  // Vault: Reveal secret (Re-auth <= 5 min, 10/min rate limit, Cache-Control: no-store)
+  app.post('/api/vault/reveal', async (req, res) => {
+    setNoStoreHeaders(res);
+    const user = await verifyBearerUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const {
+      orgId,
+      itemId,
+      auditLogId,
+      encryptedPassword,
+      iv,
+      keyVersion,
+      encryptedNote,
+      noteIv,
+    } = req.body as {
+      orgId?: string;
+      itemId?: string;
+      auditLogId?: string;
+      encryptedPassword?: string;
+      iv?: string;
+      keyVersion?: number;
+      encryptedNote?: string;
+      noteIv?: string;
+    };
+
+    if (!auditLogId || typeof auditLogId !== 'string') {
+      res.status(400).json({ error: 'AUDIT_LOG_REQUIRED' });
+      return;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof user.authTime !== 'number' || nowSec - user.authTime > REAUTH_MAX_AGE_SECONDS) {
+      res.status(403).json({
+        error: 'REAUTH_REQUIRED',
+        message: 'กรุณายืนยันตัวตนซ้ำก่อนเปิดดูรหัสผ่าน (เซสชันเกิน 5 นาที)',
       });
+      return;
     }
-  });
 
-  // Step 5: Vault AES-256-GCM Server Encryption & Decryption
-  app.post('/api/vault/encrypt', async (req, res) => {
-    const user = await verifyBearerUser(req);
-    if (!user) {
-      res.status(401).json({ error: 'Unauthorized' });
+    const limitResult = vaultRevealLimiter.consume(user.uid);
+    if (!limitResult.allowed) {
+      res.status(429).json({
+        error: 'RATE_LIMITED',
+        retryAfterSec: limitResult.retryAfterSec,
+        message: `เปิดดูรหัสผ่านเกิน 10 ครั้งต่อนาที กรุณารอ ${limitResult.retryAfterSec} วินาที`,
+      });
       return;
     }
-    const { plaintext } = req.body as { plaintext?: string };
-    if (typeof plaintext !== 'string' || !plaintext.length) {
-      res.status(400).json({ error: 'Plaintext required' });
-      return;
-    }
-    res.json({ ciphertext: encryptSecret(plaintext) });
-  });
 
-  app.post('/api/vault/decrypt', async (req, res) => {
-    const user = await verifyBearerUser(req);
-    if (!user) {
-      res.status(401).json({ error: 'Unauthorized' });
+    if (
+      !orgId ||
+      !itemId ||
+      typeof encryptedPassword !== 'string' ||
+      typeof iv !== 'string'
+    ) {
+      res.status(400).json({ error: 'Missing required Vault reveal parameters' });
       return;
     }
-    const { ciphertext } = req.body as { ciphertext?: string };
-    if (typeof ciphertext !== 'string' || !ciphertext.length) {
-      res.status(400).json({ error: 'Ciphertext required' });
-      return;
-    }
+
+    const version =
+      typeof keyVersion === 'number' && Number.isInteger(keyVersion) && keyVersion >= 1
+        ? keyVersion
+        : 1;
+
     try {
-      res.json({ plaintext: decryptSecret(ciphertext) });
+      const password = decryptVaultField(encryptedPassword, iv, orgId, version);
+      const note =
+        encryptedNote && noteIv
+          ? decryptVaultField(encryptedNote, noteIv, orgId, version)
+          : undefined;
+      res.json({
+        itemId,
+        password,
+        ...(note !== undefined ? { note } : {}),
+        remainingInWindow: limitResult.remaining,
+      });
     } catch {
-      res.status(400).json({ error: 'Failed to decrypt payload' });
+      res.status(400).json({ error: 'DECRYPT_FAILED' });
     }
   });
 
-  app.post('/api/vault/items/:id/access', async (req, res) => {
+  // CMS Board: Message rate limiter (20 messages / min / user per FR-BOARD-15)
+  app.post('/api/rate-limit/board-message', async (req, res) => {
     const user = await verifyBearerUser(req);
     if (!user) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
-    const { ciphertext } = req.body as { ciphertext?: string };
-    if (typeof ciphertext !== 'string' || !ciphertext.length) {
-      res.status(400).json({ error: 'Ciphertext required' });
+    const result = boardMessageLimiter.consume(user.uid);
+    if (!result.allowed) {
+      res.status(429).json({
+        error: 'RATE_LIMITED',
+        retryAfterSec: result.retryAfterSec,
+        message: `ส่งข้อความเกิน 20 ข้อความต่อนาที กรุณารอ ${result.retryAfterSec} วินาที`,
+      });
       return;
     }
-    try {
-      res.json({ itemId: req.params.id, plaintext: decryptSecret(ciphertext) });
-    } catch {
-      res.status(400).json({ error: 'Failed to decrypt payload' });
-    }
+    res.json({ ok: true, remaining: result.remaining });
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -365,7 +299,7 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Change makers server running on http://localhost:${PORT}`);
   });

@@ -1,0 +1,730 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { CivicEvent, OrgMember, Organization, Post } from '../types';
+
+vi.mock('../lib/firebase', () => ({
+  auth: { currentUser: null },
+  db: {},
+  OperationType: {
+    CREATE: 'create',
+    UPDATE: 'update',
+    DELETE: 'delete',
+    LIST: 'list',
+    GET: 'get',
+    WRITE: 'write',
+  },
+  stripUndefined: (x: unknown) => x,
+  getFirebaseIdToken: async () => null,
+}));
+
+const { setDocMock, updateDocMock, deleteDocMock, snapshotDocsState } = vi.hoisted(() => ({
+  setDocMock: vi.fn(async (..._args: unknown[]) => {}),
+  updateDocMock: vi.fn(async (..._args: unknown[]) => {}),
+  deleteDocMock: vi.fn(async (..._args: unknown[]) => {}),
+  snapshotDocsState: {
+    vault_folders: [] as Array<{ data: () => Record<string, unknown> }>,
+    vault_items: [] as Array<{ data: () => Record<string, unknown> }>,
+  },
+}));
+
+vi.mock('firebase/firestore', () => ({
+  collection: (_db: unknown, name: string) => ({ __collection: name }),
+  doc: (_db: unknown, col: string, id: string) => ({ __doc: `${col}/${id}` }),
+  query: (target: { __collection?: string }) => target,
+  where: () => ({}),
+  onSnapshot: (
+    q: { __collection?: string },
+    onNext?: (snap: { docs: unknown[]; exists: () => boolean; data: () => Record<string, unknown> }) => void
+  ) => {
+    const col = q?.__collection;
+    const docs =
+      col === 'vault_folders'
+        ? snapshotDocsState.vault_folders
+        : col === 'vault_items'
+        ? snapshotDocsState.vault_items
+        : [];
+    if (onNext) onNext({ docs, exists: () => false, data: () => ({}) });
+    return () => {};
+  },
+  getDoc: async () => ({ exists: () => false, data: () => ({}) }),
+  setDoc: (...args: unknown[]) => setDocMock(...args),
+  updateDoc: (...args: unknown[]) => updateDocMock(...args),
+  deleteDoc: (...args: unknown[]) => deleteDocMock(...args),
+  runTransaction: async () => {},
+  writeBatch: () => ({ set: () => {}, update: () => {}, commit: async () => {} }),
+}));
+
+vi.mock('qrcode', () => ({
+  default: { toDataURL: async () => 'data:image/png;base64,MOCKQR' },
+}));
+
+vi.mock('jsqr', () => ({
+  default: () => null,
+}));
+
+import { NewsWeb } from './NewsWeb';
+import { VaultWorkspace } from './VaultWorkspace';
+import { MiceWorkspace } from './MiceWorkspace';
+import { CmsPostsView } from './CmsPostsView';
+
+afterEach(() => {
+  cleanup();
+});
+
+function makePublicPost(index: number, overrides: Partial<Post> = {}): Post {
+  const day = String(Math.min(28, index)).padStart(2, '0');
+  return {
+    id: `post_${index}`,
+    orgId: 'org_alpha',
+    authorUid: 'usr_01',
+    authorName: 'ทีมข่าว Change makers',
+    publisherName: 'สำนักข่าวพลเมือง',
+    title: `ข่าวอาสาสมัครฉบับที่ ${index}`,
+    subtitle: `รายละเอียดฉบับที่ ${index}`,
+    category: 'กิจกรรม',
+    body: [{ id: 'b1', type: 'paragraph', text: `เนื้อหาข่าว ${index}` }],
+    tags: ['สิ่งแวดล้อม'],
+    normalizedTags: ['สิ่งแวดล้อม'],
+    flowStage: 'public',
+    slug: `news-post-${index}`,
+    publishedAt: `2026-12-${day}T03:00:00Z`,
+    createdAt: `2026-12-${day}T02:00:00Z`,
+    updatedAt: `2026-12-${day}T03:00:00Z`,
+    ...overrides,
+  };
+}
+
+const sampleOrg: Organization = {
+  id: 'org_alpha',
+  name: 'Change makers Alpha',
+  ownerUid: 'usr_01',
+  activeBoardCount: 3,
+  vaultKeyVersion: 1,
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+};
+
+const sampleMembers: OrgMember[] = [
+  { uid: 'usr_02', orgId: 'org_alpha', role: 'lead', displayName: 'Lead Alpha', joinedVia: 'direct_add', joinedAt: '2026-12-01T00:00:00Z' },
+  { uid: 'usr_03', orgId: 'org_alpha', role: 'editor', displayName: 'Editor Alpha', joinedVia: 'direct_add', joinedAt: '2026-12-01T00:00:00Z' },
+  { uid: 'usr_04', orgId: 'org_alpha', role: 'member', displayName: 'Member Alpha', joinedVia: 'direct_add', joinedAt: '2026-12-01T00:00:00Z' },
+];
+
+describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
+  it('TC-NEWS-01 & 02 & 03: NewsWeb paginates 12 -> Load More 13th, enforces FlowStage, and filters AND(cat, tag)', () => {
+    const posts: Post[] = [
+      ...Array.from({ length: 13 }, (_, i) => makePublicPost(i + 1)),
+      makePublicPost(99, {
+        id: 'post_portal_only',
+        title: 'สิทธิสมาชิกเว็บเท่านั้น',
+        flowStage: 'members_portal',
+        slug: 'portal-only',
+      }),
+      makePublicPost(100, {
+        id: 'post_org_only',
+        title: 'ภายในองค์กรเท่านั้น',
+        flowStage: 'org_members',
+        slug: 'org-only',
+      }),
+    ];
+
+    const events: CivicEvent[] = Array.from({ length: 4 }, (_, i) => ({
+      id: `ev_${i + 1}`,
+      orgId: 'org_alpha',
+      title: `กิจกรรมที่กำลังจะมาถึง ${i + 1}`,
+      startAt: `2026-12-${20 + i}T02:00:00.000Z`,
+      endAt: `2026-12-${20 + i}T05:00:00.000Z`,
+      startAtMs: Date.parse(`2026-12-${20 + i}T02:00:00.000Z`),
+      endAtMs: Date.parse(`2026-12-${20 + i}T05:00:00.000Z`),
+      venueName: 'ศูนย์ Change makers',
+      capacity: 50,
+      activeCount: 10,
+      registrationOpenAt: '2026-12-01T00:00:00.000Z',
+      registrationCloseAt: `2026-12-${19 + i}T00:00:00.000Z`,
+      flowStage: 'public',
+      status: 'scheduled',
+      staffUids: [],
+      createdByUid: 'usr_01',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    }));
+
+    const { rerender } = render(
+      <NewsWeb
+        posts={posts}
+        events={events}
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        currentUid={null}
+        orgRoleMap={{}}
+        activeSlug={null}
+        onNavigateNewsFeed={() => {}}
+        onNavigateArticle={() => {}}
+        onNavigateEvents={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    // Guest sees 12 public posts first, NOT portal-only or org-only
+    expect(screen.queryByText('สิทธิสมาชิกเว็บเท่านั้น')).toBeNull();
+    expect(screen.queryByText('ภายในองค์กรเท่านั้น')).toBeNull();
+    expect(screen.queryByText('ข่าวอาสาสมัครฉบับที่ 1')).toBeNull(); // oldest is 13th
+    fireEvent.click(screen.getByRole('button', { name: /โหลดเพิ่ม/ }));
+    expect(screen.getByText('ข่าวอาสาสมัครฉบับที่ 1')).toBeTruthy();
+
+    // Unauthorized slug renders 404
+    rerender(
+      <NewsWeb
+        posts={posts}
+        events={events}
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        currentUid={null}
+        orgRoleMap={{}}
+        activeSlug="org-only"
+        onNavigateNewsFeed={() => {}}
+        onNavigateArticle={() => {}}
+        onNavigateEvents={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+    expect(screen.getByText(/ไม่พบบทความ/)).toBeTruthy();
+  });
+
+  it('TC-VAULT-01: denies editor & web_member cleanly on VaultWorkspace UI', () => {
+    const { rerender } = render(
+      <VaultWorkspace
+        currentUid="usr_03"
+        currentDisplayName="Editor User"
+        activeOrg={sampleOrg}
+        orgRole="editor"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+    expect(screen.getByText(/ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่าน/)).toBeTruthy();
+
+    rerender(
+      <VaultWorkspace
+        currentUid="usr_05"
+        currentDisplayName="Web Member"
+        activeOrg={sampleOrg}
+        orgRole="web_member"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+    expect(screen.getByText(/ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่าน/)).toBeTruthy();
+  });
+
+  it('TC-MICE-02 & 03: MiceWorkspace displays remaining seats and disables registration when full', () => {
+    const fullEvent: CivicEvent = {
+      id: 'ev_full',
+      orgId: 'org_alpha',
+      title: 'เวิร์กชอปเต็มโควตา',
+      startAt: '2099-12-20T02:00:00.000Z',
+      endAt: '2099-12-20T05:00:00.000Z',
+      startAtMs: Date.parse('2099-12-20T02:00:00.000Z'),
+      endAtMs: Date.parse('2099-12-20T05:00:00.000Z'),
+      venueName: 'ศูนย์ Change makers',
+      capacity: 1,
+      activeCount: 1,
+      registrationOpenAt: '2026-01-01T00:00:00.000Z',
+      registrationCloseAt: '2099-12-19T00:00:00.000Z',
+      flowStage: 'public',
+      status: 'scheduled',
+      staffUids: [],
+      createdByUid: 'usr_02',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+
+    render(
+      <MiceWorkspace
+        mode="public"
+        events={[fullEvent]}
+        posts={[]}
+        currentUid="usr_05"
+        currentDisplayName="Web Member"
+        orgRoleMap={{}}
+        activeOrg={null}
+        activeOrgRole={null}
+        activeOrgMembers={[]}
+        selectedEventId="ev_full"
+        isPassView={false}
+        onNavigateEventsList={() => {}}
+        onNavigateEventDetail={() => {}}
+        onNavigateEventPass={() => {}}
+        onNavigateArticle={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    expect(screen.getAllByText(/เหลือ\s*0\s*\/\s*1/).length).toBeGreaterThan(0);
+    const fullBtns = screen.getAllByRole('button', {
+      name: /ที่นั่งเต็ม/,
+    }) as HTMLButtonElement[];
+    expect(fullBtns.length).toBeGreaterThan(0);
+    expect(fullBtns.every((b) => b.disabled)).toBe(true);
+  });
+
+  it('copies canonical post & event share links from NewsWeb and MiceWorkspace', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'share', { value: undefined, configurable: true });
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const post = makePublicPost(1, {
+      slug: 'open-volunteer-urban-green-survey-01',
+    });
+
+    const { rerender } = render(
+      <NewsWeb
+        posts={[post]}
+        events={[]}
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        currentUid={null}
+        orgRoleMap={{}}
+        activeSlug={null}
+        onNavigateNewsFeed={() => {}}
+        onNavigateArticle={() => {}}
+        onNavigateEvents={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /แชร์ลิงก์ข่าว: ข่าวอาสาสมัครฉบับที่ 1/ }));
+    expect(writeText).toHaveBeenCalledWith(
+      'https://change-makers.ai.studio/news/open-volunteer-urban-green-survey-01'
+    );
+    expect(await screen.findByText('คัดลอกแล้ว')).toBeTruthy();
+
+    rerender(
+      <NewsWeb
+        posts={[post]}
+        events={[]}
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        currentUid={null}
+        orgRoleMap={{}}
+        activeSlug="open-volunteer-urban-green-survey-01"
+        onNavigateNewsFeed={() => {}}
+        onNavigateArticle={() => {}}
+        onNavigateEvents={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /แชร์ลิงก์ข่าว: ข่าวอาสาสมัครฉบับที่ 1/ }));
+    expect(writeText).toHaveBeenLastCalledWith(
+      'https://change-makers.ai.studio/news/open-volunteer-urban-green-survey-01'
+    );
+    expect(await screen.findByText('คัดลอกลิงก์แล้ว')).toBeTruthy();
+
+    const publicEvent: CivicEvent = {
+      id: 'ev_01',
+      orgId: 'org_alpha',
+      title: 'อาสาเก็บขยะชุมชน',
+      startAt: '2099-12-20T02:00:00.000Z',
+      endAt: '2099-12-20T05:00:00.000Z',
+      startAtMs: Date.parse('2099-12-20T02:00:00.000Z'),
+      endAtMs: Date.parse('2099-12-20T05:00:00.000Z'),
+      venueName: 'สวนลุมพินี',
+      capacity: 10,
+      activeCount: 2,
+      registrationOpenAt: '2026-01-01T00:00:00.000Z',
+      registrationCloseAt: '2099-12-19T00:00:00.000Z',
+      flowStage: 'public',
+      status: 'scheduled',
+      staffUids: [],
+      createdByUid: 'usr_02',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+
+    rerender(
+      <MiceWorkspace
+        mode="public"
+        events={[publicEvent]}
+        posts={[]}
+        currentUid={null}
+        currentDisplayName="Guest"
+        orgRoleMap={{}}
+        activeOrg={null}
+        activeOrgRole={null}
+        activeOrgMembers={[]}
+        selectedEventId={null}
+        isPassView={false}
+        onNavigateEventsList={() => {}}
+        onNavigateEventDetail={() => {}}
+        onNavigateEventPass={() => {}}
+        onNavigateArticle={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /แชร์ลิงก์กิจกรรม: อาสาเก็บขยะชุมชน/ }));
+    expect(writeText).toHaveBeenLastCalledWith('https://change-makers.ai.studio/events/ev_01');
+    expect(await screen.findByText('คัดลอกแล้ว')).toBeTruthy();
+
+    // Event detail page share buttons
+    rerender(
+      <MiceWorkspace
+        mode="public"
+        events={[publicEvent]}
+        posts={[]}
+        currentUid={null}
+        currentDisplayName="Guest"
+        orgRoleMap={{}}
+        activeOrg={null}
+        activeOrgRole={null}
+        activeOrgMembers={[]}
+        selectedEventId="ev_01"
+        isPassView={false}
+        onNavigateEventsList={() => {}}
+        onNavigateEventDetail={() => {}}
+        onNavigateEventPass={() => {}}
+        onNavigateArticle={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    const detailShareBtn = screen.getByRole('button', {
+      name: /แชร์ลิงก์กิจกรรม: อาสาเก็บขยะชุมชน/,
+    });
+    fireEvent.click(detailShareBtn);
+    expect(writeText).toHaveBeenLastCalledWith('https://change-makers.ai.studio/events/ev_01');
+    expect((await screen.findAllByText('คัดลอกลิงก์แล้ว')).length).toBeGreaterThan(0);
+
+    // Management views only expose share buttons for public / members_portal items
+    const draftEvent: CivicEvent = {
+      ...publicEvent,
+      id: 'ev_draft',
+      title: 'กิจกรรมร่างภายใน',
+      flowStage: 'draft',
+    };
+    rerender(
+      <MiceWorkspace
+        mode="manage"
+        events={[publicEvent, draftEvent]}
+        posts={[]}
+        currentUid="usr_02"
+        currentDisplayName="Lead Alpha"
+        orgRoleMap={{ org_alpha: 'lead' }}
+        activeOrg={sampleOrg}
+        activeOrgRole="lead"
+        activeOrgMembers={sampleMembers}
+        selectedEventId={null}
+        isPassView={false}
+        onNavigateEventsList={() => {}}
+        onNavigateEventDetail={() => {}}
+        onNavigateEventPass={() => {}}
+        onNavigateArticle={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: /แชร์ลิงก์กิจกรรม: กิจกรรมร่างภายใน/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /แชร์ลิงก์กิจกรรม: อาสาเก็บขยะชุมชน/ }));
+    expect(writeText).toHaveBeenLastCalledWith('https://change-makers.ai.studio/events/ev_01');
+
+    const draftPost = makePublicPost(2, {
+      id: 'post_draft',
+      title: 'ข่าวฉบับร่าง',
+      slug: 'draft-post',
+      flowStage: 'draft',
+    });
+    rerender(
+      <CmsPostsView
+        activeOrg={sampleOrg}
+        orgRole="lead"
+        currentUid="usr_02"
+        currentDisplayName="Lead Alpha"
+        posts={[post, draftPost]}
+        orgTags={[]}
+        orgEvents={[]}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: /แชร์ลิงก์ข่าว: ข่าวฉบับร่าง/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /แชร์ลิงก์ข่าว: ข่าวอาสาสมัครฉบับที่ 1/ }));
+    expect(writeText).toHaveBeenLastCalledWith(
+      'https://change-makers.ai.studio/news/open-volunteer-urban-green-survey-01'
+    );
+    expect(await screen.findByText('คัดลอกแล้ว')).toBeTruthy();
+  });
+
+  it('QA regression: VaultWorkspace transitions guest -> eligible member -> editor without React hook-order errors', () => {
+    const { rerender } = render(
+      <VaultWorkspace
+        currentUid={null}
+        currentDisplayName="Guest"
+        activeOrg={null}
+        orgRole={null}
+        activeOrgMembers={[]}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'เข้าสู่ระบบ' })).toBeTruthy();
+
+    rerender(
+      <VaultWorkspace
+        currentUid="usr_04"
+        currentDisplayName="Member Alpha"
+        activeOrg={sampleOrg}
+        orgRole="member"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+    expect(screen.getByText(/คลังบัญชีและรหัสผ่านทีม/)).toBeTruthy();
+
+    rerender(
+      <VaultWorkspace
+        currentUid="usr_03"
+        currentDisplayName="Editor Alpha"
+        activeOrg={sampleOrg}
+        orgRole="editor"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+    expect(screen.getByText(/บทบาท editor ไม่ได้รับอนุญาตให้เข้าถึงคลังรหัสผ่าน/)).toBeTruthy();
+  });
+
+  it('QA regression: MiceWorkspace guest visiting QR pass redirects cleanly via effect without render error', () => {
+    const onRequireLogin = vi.fn();
+    const passEvent: CivicEvent = {
+      id: 'ev_pass_check',
+      orgId: 'org_alpha',
+      title: 'งานเปิดบ้านอาสาสมัคร',
+      startAt: '2099-12-20T02:00:00.000Z',
+      endAt: '2099-12-20T05:00:00.000Z',
+      startAtMs: Date.parse('2099-12-20T02:00:00.000Z'),
+      endAtMs: Date.parse('2099-12-20T05:00:00.000Z'),
+      venueName: 'ศูนย์ Change makers',
+      capacity: 50,
+      activeCount: 2,
+      registrationOpenAt: '2026-01-01T00:00:00.000Z',
+      registrationCloseAt: '2099-12-19T00:00:00.000Z',
+      flowStage: 'public',
+      status: 'scheduled',
+      staffUids: [],
+      createdByUid: 'usr_02',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+
+    render(
+      <MiceWorkspace
+        mode="public"
+        events={[passEvent]}
+        posts={[]}
+        currentUid={null}
+        currentDisplayName="Guest"
+        orgRoleMap={{}}
+        activeOrg={null}
+        activeOrgRole={null}
+        activeOrgMembers={[]}
+        selectedEventId="ev_pass_check"
+        isPassView={true}
+        onNavigateEventsList={() => {}}
+        onNavigateEventDetail={() => {}}
+        onNavigateEventPass={() => {}}
+        onNavigateArticle={() => {}}
+        onRequireLogin={onRequireLogin}
+      />
+    );
+
+    expect(onRequireLogin).toHaveBeenCalledWith('/events/ev_pass_check/pass');
+  });
+
+  it('QA regression: VaultWorkspace admin creates folder and surfaces inline modal errors if setDoc fails', async () => {
+    setDocMock.mockClear();
+    setDocMock.mockRejectedValueOnce(
+      Object.assign(new Error('Missing or insufficient permissions'), { code: 'permission-denied' })
+    );
+
+    render(
+      <VaultWorkspace
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /สร้างโฟลเดอร์/ }));
+    const nameInput = screen.getByRole('textbox');
+    fireEvent.change(nameInput, { target: { value: 'บัญชีกลางทีม' } });
+    fireEvent.click(screen.getByRole('button', { name: 'สร้าง' }));
+
+    expect(await screen.findByText(/ไม่มีสิทธิ์สร้างโฟลเดอร์ในองค์กรนี้/)).toBeTruthy();
+
+    setDocMock.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'สร้าง' }));
+    expect(await screen.findByText(/สร้างโฟลเดอร์ "บัญชีกลางทีม" แล้ว/)).toBeTruthy();
+    expect(setDocMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('VaultWorkspace requires confirmation before editing or deleting folders and items', async () => {
+    setDocMock.mockClear();
+    updateDocMock.mockClear();
+    deleteDocMock.mockClear();
+
+    snapshotDocsState.vault_folders = [
+      {
+        data: () => ({
+          id: 'vf_existing',
+          orgId: 'org_alpha',
+          type: 'personal',
+          name: 'โฟลเดอร์เดิม',
+          ownerUid: 'usr_admin',
+          sharedWithUids: [],
+          sharePermissions: {},
+          createdAt: '2026-12-01T00:00:00Z',
+        }),
+      },
+    ];
+    snapshotDocsState.vault_items = [
+      {
+        data: () => ({
+          id: 'vi_existing',
+          folderId: 'vf_existing',
+          orgId: 'org_alpha',
+          title: 'บัญชีโซเชียลหลัก',
+          username: 'admin@changemakers',
+          keyVersion: 1,
+          createdByUid: 'usr_admin',
+          updatedAt: '2026-12-01T00:00:00Z',
+          updatedByUid: 'usr_admin',
+        }),
+      },
+    ];
+
+    render(
+      <VaultWorkspace
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        activeOrgMembers={sampleMembers}
+        onRequireLogin={() => {}}
+        onRequireReauth={() => {}}
+        onAutoIdleSignOut={() => {}}
+      />
+    );
+
+    // 1) Folder edit asks confirmation before calling updateDoc
+    fireEvent.click(screen.getByRole('button', { name: /แก้ไขชื่อโฟลเดอร์: โฟลเดอร์เดิม/ }));
+    const folderInput = screen.getByDisplayValue('โฟลเดอร์เดิม');
+    fireEvent.change(folderInput, { target: { value: 'โฟลเดอร์ใหม่' } });
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึกการแก้ไข' }));
+    expect(updateDocMock).not.toHaveBeenCalled();
+    expect(screen.getByText(/ยืนยันการแก้ไขชื่อโฟลเดอร์จาก/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันการแก้ไขโฟลเดอร์' }));
+    expect(await screen.findByText(/แก้ไขชื่อโฟลเดอร์เป็น "โฟลเดอร์ใหม่" แล้ว/)).toBeTruthy();
+    expect(updateDocMock).toHaveBeenCalledTimes(1);
+
+    // 2) Item edit asks confirmation before calling setDoc
+    fireEvent.click(screen.getByText('บัญชีโซเชียลหลัก'));
+    fireEvent.click(screen.getByRole('button', { name: /แก้ไข$/ }));
+    const titleInput = screen.getByDisplayValue('บัญชีโซเชียลหลัก');
+    fireEvent.change(titleInput, { target: { value: 'บัญชีโซเชียลใหม่' } });
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึก' }));
+    expect(setDocMock).not.toHaveBeenCalled();
+    expect(screen.getByText(/คุณต้องการยืนยันการแก้ไขข้อมูลรายการนี้ใช่หรือไม่/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันการแก้ไข' }));
+    expect(await screen.findByText(/อัปเดตรายการใน Vault แล้ว/)).toBeTruthy();
+    expect(setDocMock).toHaveBeenCalled();
+
+    // 3) Folder delete asks confirmation before calling deleteDoc
+    fireEvent.click(screen.getByRole('button', { name: /ลบโฟลเดอร์: โฟลเดอร์เดิม/ }));
+    expect(deleteDocMock).not.toHaveBeenCalled();
+    expect(screen.getByText('ยืนยันการลบโฟลเดอร์')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันลบโฟลเดอร์' }));
+    expect(await screen.findByText(/ลบโฟลเดอร์ "โฟลเดอร์เดิม" แล้ว/)).toBeTruthy();
+    expect(deleteDocMock).toHaveBeenCalledTimes(1);
+
+    snapshotDocsState.vault_folders = [];
+    snapshotDocsState.vault_items = [];
+  });
+
+  it('CmsPostsView mobile-first Facebook-style editor creates structured blocks via single box + toolbar', async () => {
+    setDocMock.mockClear();
+
+    render(
+      <CmsPostsView
+        activeOrg={sampleOrg}
+        orgRole="lead"
+        currentUid="usr_02"
+        currentDisplayName="Lead Alpha"
+        posts={[]}
+        orgTags={[]}
+        orgEvents={[]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /เขียนโพสต์ใหม่/ }));
+
+    const titleInput = screen.getByPlaceholderText(/เปิดรับอาสาสำรวจพื้นที่สีเขียว/);
+    fireEvent.change(titleInput, { target: { value: 'กิจกรรมปลูกต้นไม้ในเมือง 2569' } });
+
+    const bodyArea = screen.getByLabelText('เนื้อหาบทความ') as HTMLTextAreaElement;
+    fireEvent.change(bodyArea, {
+      target: {
+        value: '## รายละเอียดงาน\n\nพบกัน **วันเสาร์** นี้\n\n• นำขวดน้ำมาด้วย\n\n',
+      },
+    });
+    bodyArea.setSelectionRange(bodyArea.value.length, bodyArea.value.length);
+
+    // Insert link via mobile-friendly drawer
+    fireEvent.click(screen.getByRole('button', { name: /ใส่ลิงก์/ }));
+    fireEvent.change(screen.getByPlaceholderText('วางลิงก์ https://...'), {
+      target: { value: 'https://change-makers.ai.studio/events' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('ข้อความที่แสดง (ไม่บังคับ)'), {
+      target: { value: 'หน้าลงทะเบียน' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'แทรกลิงก์' }));
+
+    // Live Preview renders heading, bold text, bullet item, and clickable link
+    expect(screen.getByRole('heading', { name: 'รายละเอียดงาน' })).toBeTruthy();
+    expect(screen.getByText('วันเสาร์').tagName).toBe('STRONG');
+    expect(screen.getByText('นำขวดน้ำมาด้วย')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'หน้าลงทะเบียน' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /บันทึกร่าง/ }));
+    expect(await screen.findByText(/บันทึกโพสต์เรียบร้อยแล้ว/)).toBeTruthy();
+    expect(setDocMock).toHaveBeenCalledTimes(1);
+    const savedPayload = setDocMock.mock.calls[0]?.[1] as { body: Array<{ type: string }> };
+    expect(savedPayload.body.some((b) => b.type === 'heading2')).toBe(true);
+    expect(savedPayload.body.some((b) => b.type === 'bullet_list')).toBe(true);
+    expect(savedPayload.body.some((b) => b.type === 'link')).toBe(true);
+  });
+});
+
+
