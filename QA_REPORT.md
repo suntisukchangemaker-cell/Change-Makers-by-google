@@ -1,0 +1,392 @@
+# QA Report — Change makers (CivicHub Unified Platform)
+
+- **วันที่ตรวจ:** 08/12/2026
+- **Production:** **https://change-makers.ai.studio**
+- **ผู้ตรวจ:** QA Lead (SubQ Savant)
+- **Repo:** `/home/sun/projects/Change-Makers-by-google`
+- **เอกสารตั้งต้น:** `.aistudio/artifacts/brain/af41d65f-.../spec_requirement.md` (ตามที่ผู้ใช้กำหนด), `.aistudio/chat-log.md`, `security_spec.md`, SRS 4 ระบบใน `public/assets/aistudio/`
+
+---
+
+## 1. สรุปผู้บริหาร (Executive Summary)
+
+โปรเจกต์คือแพลตฟอร์ม **4 ระบบ** บน React 19 + Vite + Tailwind v4 + Firebase (Auth/Firestore) และ Express server สำหรับ Vault crypto/rate-limit:
+
+| ระบบ | Route | บทบาท |
+| :-- | :-- | :-- |
+| เว็บข่าว (News) | `/`, `/news`, `/news/{slug}` | อ่านข่าว/กิจกรรมสาธารณะ |
+| กิจกรรม MICE | `/events`, `/events/{id}`, `/events/{id}/pass` | ลงทะเบียน, QR Pass, เช็กอิน |
+| พื้นที่ทีม CMS | `/hub` | โพสต์, บอร์ด/Thread, โปรเจกต์, จัดการอีเวนต์, ทีม |
+| Vault | `/vault` | คลังรหัสผ่านทีม เข้ารหัส AES-256-GCM |
+
+**ผลโดยรวม:** production เปิดให้บริการปกติและ flow สาธารณะทำงานได้จริง แต่พบ **ข้อบกพร่องระดับ P1 จำนวน 7 รายการ** ส่วนใหญ่อยู่ที่ช่องว่างการบังคับสิทธิ์ของ Firestore Rules และ Vault API, ความถูกต้องของยอดผู้เข้าร่วมอีเวนต์ และความพร้อมของ build/test บนเครื่องใหม่
+
+**จุดที่น่ากังวลที่สุด 3 อันดับแรก:**
+
+1. **ผู้ใช้ที่ล็อกอินสามารถแจกแจง invite code ของทุกองค์กรได้** แล้วใช้ code นั้นเข้าร่วมองค์กรใดก็ได้ (`org_invites` list + การที่ผู้ใช้ทั่วไปตั้ง global role ของตัวเองเป็น `member` ได้)
+2. **ผู้ใช้ที่ล็อกอินคนใดก็ได้แก้ `activeCount` ของอีเวนต์สาธารณะได้โดยตรง** (±1) → ปล่อยที่นั่งเกิน / บล็อกที่นั่ง / ยอดไม่ตรงกับรายชื่อจริง
+3. **`POST /api/vault/reveal` ไม่ตรวจสมาชิกภาพองค์กรหรือสิทธิ์โฟลเดอร์เลย** ตรวจแค่ token + อายุ auth + rate limit และไม่ตรวจว่า `auditLogId` มีจริงหรือเป็นของผู้เรียก → ขัดกับ NFR-01 และข้อ 7.3 ของ SRS ที่ระบุว่า "สิทธิ์ถูกตรวจที่เซิร์ฟเวอร์ทุกคำขอ"
+
+**Quality Gates บนเครื่อง:** `vite build` ผ่าน, `eslint firestore.rules` ผ่าน, แต่ `npm install` ล้มด้วย ERESOLVE, `npm test` และ `tsc --noEmit` ล้มเพราะขาด `@testing-library/dom` (เมื่อติดตั้งเพิ่มแบบ no-save แล้ว เทสต์ผ่าน 37/37)
+
+---
+
+## 2. ระดับความรุนแรง
+
+| ระดับ | ความหมาย |
+| :-- | :-- |
+| **P1** | ความปลอดภัย/สิทธิ์/ข้อมูลสูญหาย/เพดานจำนวน หรือไม่สามารถรัน/เทสต์ได้ → ต้องแก้ก่อนปล่อย |
+| **P2** | ฟังก์ชันหลักผิด/ขัดสเปก/ข้อมูลไม่สอดคล้อง/ประสิทธิภาพ |
+| **P3** | ความสะดวกใช้งาน, คุณภาพโค้ด, a11y, SEO, เอกสาร |
+
+เครื่องหมายหลักฐาน: ✅ ตรวจแล้วผ่าน · ❌ ตรวจแล้วไม่ผ่าน · 🕵 ตรวจจากโค้ด · ⏳ ยังไม่ได้ทดสอบ (ต้องใช้บัญชี/env)
+
+---
+
+## 3. เอกสารอ้างอิงและบริบท
+
+โปรเจกต์มีเอกสารหลายรุ่นซึ่งไม่ตรงกัน:
+
+| รุ่น | ไฟล์ | เนื้อหา |
+| :-- | :-- | :-- |
+| A (3 เว็บ รวมบัญชี) | `brain/af41d65f-.../spec_requirement.md` | Portal/Org/Vault, campaigns, ProjectTask ครบทุกฟิลด์, PDPA, 24 ชม., KeePass/TOTP, Drive/Calendar workspace |
+| B (MVP blueprint) | `brain/1e42f626-.../spec_requirement.md` | 3 เว็บ + Multi-Org, US-01..08, 24 ชม., Google Calendar sync |
+| C (ประวัติคำสั่ง) | `.aistudio/chat-log.md` | คำสั่งจริงตลอดการพัฒนา รวมคำสั่งล่าสุด "เขียน web ใหม่ตาม SRS 4 ระบบ" |
+| D (4 ระบบ) | `public/assets/aistudio/SRS...Change_makers__4...md` | สเปกที่ตรงกับ production มากที่สุด: News/CMS/MICE/Vault, Flow Stage, OD-01..10 |
+| E (ความปลอดภัย) | `security_spec.md` | Data invariants, Dirty Dozen |
+| F (โค้ดจริง) | repo + production bundle | สิ่งที่ deploy อยู่จริง |
+
+**ข้อสรุปสำคัญ:** production รันโค้ดรุ่น 4 ระบบ (SRS D) ขณะที่ `spec_requirement.md` รุ่น A ซึ่งถูกระบุว่า "Current Implementation" จริง ๆ แล้วเป็นรุ่นก่อนการ rebuild และมีหลายข้อที่ถูกแทนที่แล้ว (เช่น ไม่มี payment แล้ว, ไม่มี Drive/Calendar workspace ใน MVP, ยกเลิกได้ถึงเวลาเริ่ม ไม่ใช่ 24 ชม. ก่อน). รายงานนี้จึงยึด **โค้ดจริง + SRS D** เป็นหลัก และเทียบกับ A/B/chat-log ทุกจุดที่แตกต่าง
+
+Production bundle ที่ตรวจ: `/assets/index-RD7oqZc5.js` (1,282,377 ไบต์) มีชุดฟีเจอร์ตรงกับ source ปัจจุบัน (ตรวจ string ของฟีเจอร์สำคัญ: `[[รูปที่`, `ยกเลิกการลงทะเบียน`, `staffUids`)
+
+---
+
+## 4. Quality Gates
+
+| Gate | คำสั่ง | ผล | หลักฐาน |
+| :-- | :-- | :-: | :-- |
+| ติดตั้ง dependencies | `npm install` | ❌ | `ERESOLVE`: root `esbuild@^0.25.0` ขัดกับ `vite@8.4.1` ที่ต้องการ `esbuild@^0.27||^0.28`; ต้องใช้ `--legacy-peer-deps` |
+| ติดตั้ง (workaround) | `npm install --legacy-peer-deps` | ✅ | 538 packages |
+| Test | `npm test` | ❌ | `PlatformFlows.test.tsx` ล้ม: `Cannot find module '@testing-library/dom'`; 3 ไฟล์ผ่าน 25 เคส |
+| Test (หลังติดตั้ง `@testing-library/dom` แบบ no-save) | `npm test` | ✅ | **4 ไฟล์ / 37 เคสผ่านทั้งหมด** |
+| Typecheck | `npm run lint` (`tsc --noEmit`) | ❌ → ✅ | ล้มด้วย `fireEvent`/`screen` ไม่ถูก export (root cause เดียวกัน); ผ่านหลังติดตั้ง dependency ที่ขาด |
+| Build | `npm run build` | ✅ | 1,728 modules, JS 1,282 kB (gzip 369 kB) — มีคำเตือน chunk > 500 kB |
+| Firestore Rules lint | `npx eslint firestore.rules` | ✅ | ไม่มี error |
+| Start production | `NODE_ENV=production PORT=3199 node server.ts` | ✅ | เริ่มทำงานบน Node v22.23.2 (type stripping) |
+
+> หมายเหตุ: ไม่ได้แก้ไฟล์โปรเจกต์ใด ๆ; `@testing-library/dom` ติดตั้งแบบ `--no-save` เพื่อรันเทสต์เท่านั้น และลบ `package-lock.json` ที่ npm สร้างออกแล้ว
+
+---
+
+## 5. Production Smoke Test
+
+ทดสอบ live เมื่อ 08/12/2026 บน https://change-makers.ai.studio:
+
+| หัวข้อ | ผล | หลักฐาน |
+| :-- | :-: | :-- |
+| หน้าแรก `/` และฟีดข่าว | ✅ | แสดงโพสต์, ตัวกรองหมวด/แท็ก, กิจกรรมที่กำลังจะมาถึง (หลังโหลด 2 วิ) |
+| `/events` | ✅ | แสดงการ์ดอีเวนต์และยอดที่นั่ง |
+| `/events/{id}` | ✅ | รายละเอียด, Google Calendar link (เวลา UTC ถูกต้อง `20261220T020000Z/20261220T050000Z`, `ctz=Asia/Bangkok`) |
+| `/events/{id}/pass` ตอนไม่ล็อกอิน | ✅ | เปิด Auth modal กลับไปหน้า login |
+| `/news/{slug}` deep link | ✅ | เปิดบทความ, ตั้ง `document.title`, แสดง linked event |
+| `/news/unknown` | ✅ | หน้า 404 "ไม่พบเนื้อหา" |
+| `/hub`, `/vault` ตอนไม่ล็อกอิน | ✅ | แสดงข้อความต้องล็อกอิน / ไม่มีสิทธิ์ |
+| `/join/{code}` ตอนไม่ล็อกอิน | ✅ | หน้าเชิญ + ปุ่มล็อกอิน |
+| ปุ่มแชร์ข่าว | ✅ | กดแล้วเปลี่ยนเป็น "คัดลอกลิงก์แล้ว" |
+| ปุ่ม "เพิ่มลง Google Calendar" | ✅ | เปิด URL ปฏิทินพร้อมชื่อ/เวลา/สถานที่ |
+| Mobile 360px (5 หน้า) | ✅ | `scrollWidth == clientWidth == 360` ไม่มีแนวนอนล้น |
+| Console error/warning | ✅ | 0 รายการระหว่าง smoke test |
+| axe-core WCAG 2 A/AA (หน้าแรก, events, article; guest) | ✅ | 0 violations |
+| `/api/health` | ⚠️ | 200 OK แต่เปิดเผย `projectId`, `databaseId`, `adminEmail` |
+| Security headers | ❌ | ไม่มี CSP, HSTS, X-Frame-Options/frame-ancestors, X-Content-Type-Options; มี `x-powered-by: Express` |
+| Compression | ❌ | ไม่มี gzip/br แม้ส่ง `Accept-Encoding` → JS 1.28 MB ทุกครั้ง |
+| Cache ของ hashed asset | ❌ | `cache-control: private, max-age=0` + `Expires` อดีต → โหลดซ้ำทุกครั้ง |
+| Unknown API route | ❌ | `/api/does-not-exist` → **200 text/html** (index.html) ไม่ใช่ 404 JSON |
+| `robots.txt`, `sitemap.xml` | ❌ | คืน index.html 200 (ไม่มีไฟล์จริง) |
+| `/api/vault/*` ไม่มี token | ✅ | 401 `{"error":"Unauthorized"}` |
+
+---
+
+## 6. สิ่งที่ผ่านและควรเก็บไว้ (Strengths)
+
+- Firestore Rules มี **default-deny** และแยก PII (`users_private`) ออกจากข้อมูลสาธารณะ
+- Vault แยก ciphertext ไว้ `vault_secrets` (list: false), เข้ารหัส AES-256-GCM พร้อม HKDF แยก key ต่อ org, AAD ผูก `orgId:keyVersion`, IV สุ่ม 12 ไบต์ทุกครั้ง
+- Reveal มี no-store header, ต้อง re-auth ≤ 5 นาที, rate limit 10/นาที, audit log แบบ append-only (Rules ห้าม update/delete)
+- บอร์ด `#ทั่วไป` ถูกล็อกไม่ให้เปลี่ยนชื่อ/เก็บถาวร/ลบ และมีเพดาน 10 กระดาน (ตรรกะหลัก)
+- Thread 1 ชั้นถูกบังคับทั้ง UI และ Rules (`parent.parentId == null`)
+- QR token สุ่ม 128 บิต, ลงทะเบียนแบบ transaction กันที่นั่งเกิน, เช็กอินซ้ำแจ้งเวลาเดิม
+- มาตรฐานวันที่ `dd/mm/yyyy` + `HH:mm` เขต `Asia/Bangkok` และมี unit test
+- Validation รูปภาพ 5 MiB, ตัด EXIF ด้วย canvas re-encode, sanitizer กัน XSS และมี test ครอบคลุม
+- Mobile-first 360px ไม่ล้นแนวนอนจริงบน production, touch target ส่วนใหญ่ ≥ 44px
+- ไม่มีการส่งอีเมล/ข้อความยืนยัน (ตรงตามคำสั่ง)
+
+---
+
+## 7. Defect Log
+
+### 7.1 P1 — High (7 รายการ)
+
+#### P1-01 · SEC · การแจกแจง invite code และเข้าร่วมองค์กรใดก็ได้
+- **หลักฐาน 🕵:** `firestore.rules` L56-60 (`isTeamStaffGlobal`), L472-474 (`org_roles` list), L561-563 (`org_invites` list), L577-579 (`users_public` list), L475-496 (ผู้ใช้ปรับ `org_roles/{uid}` ของตนจาก `web_member` → `member` ได้เมื่อสร้าง primary org)
+- **ผลกระทบ:** ผู้ใช้ล็อกอินคนใดก็ได้สร้างองค์กรของตัวเอง (flow ปกติใน UI) → global role กลายเป็น `member` → query `org_invites` ทั้ง collection ได้ → นำ code ที่ยัง active ไป `/join/{code}` เพื่อเข้าเป็นสมาชิกองค์กรอื่นได้ (แล้วได้สิทธิ์บอร์ด/อีเวนต์/Vault ขององค์กรนั้นตาม role member) รวมถึงอ่าน `org_roles` และ `users_public` ของทุกคน (email/displayName)
+- **คาดหวัง:** invite ต้องเข้าถึงได้เฉพาะ lead/admin ขององค์กรนั้น; list ต้องผูกกับ orgId ที่เป็นสมาชิก
+- **แก้ไข:** เปลี่ยน `org_invites` list เป็น `isOrgLeadOrAdmin(existing().orgId)`; จำกัด `org_roles` list/`users_public` list ให้แอดมินหรือสมาชิกองค์กรที่เกี่ยวข้อง; พิจารณาไม่ให้ผู้ใช้ทั่วไป อ่าน invite doc ได้เมื่อไม่ใช่สมาชิก (ใช้ server-side join ตรวจ code แทน)
+
+#### P1-02 · SEC · ใครก็ได้ที่ล็อกอินแก้ `activeCount` ของอีเวนต์ได้
+- **หลักฐาน 🕵:** `firestore.rules` L789-817 โดยเฉพาะ branch L807-816: `isSignedIn() && diff.hasOnly(['activeCount','updatedAt']) && activeCount ±1 && flowStage in ['public','members_portal'] ...`
+- **ผลกระทบ:** `web_member` ที่ไม่มีสิทธิ์ใด ๆ ก็ลด `activeCount` ของอีเวนต์สาธารณะได้เรื่อย ๆ (ปลดที่นั่ง → คนสมัครเกิน capacity) หรือเพิ่มจนเต็ม (denial of registration) โดยไม่ต้องมี registration
+- **คาดหวัง:** การเปลี่ยน `activeCount` ต้องเกิดคู่กับการสร้าง/ยกเลิก registration เท่านั้น
+- **แก้ไข:** ลบบรานช์นี้ออก แล้วพึ่ง `getAfter(...activeCount)` ในกฎของ registrations (มีอยู่แล้ว) หรือย้ายการนับที่นั่งไป server-side transaction/RPC
+
+#### P1-03 · SEC · Vault reveal API ไม่ตรวจสิทธิ์ผู้เรียก
+- **หลักฐาน 🕵:** `server.ts` L134-217: ตรวจ `verifyBearerUser` → `auth_time ≤ 300s` → rate limit → ตรวจแค่ว่ามี `orgId`, `itemId`, `encryptedPassword`, `iv`; **ไม่เคยอ่าน `vault_folders`/`vault_items` เพื่อตรวจสิทธิ์** และไม่ตรวจว่า `auditLogId` มีจริง เป็นของ org/ผู้เรียก หรือเป็น action reveal
+- **ผลกระทบ:** ขัด NFR-01 และ SRS 7.3 ("สิทธิ์ถูกตรวจที่เซิร์ฟเวอร์ทุกคำขอ") ผู้ใช้ที่ล็อกอินแต่ไม่มีสิทธิ์ org (หรือถูกถอด/ถูกลด role เป็น editor) ยังถอดรหัส ciphertext ที่ตนถืออยู่ได้; audit log ปลอมได้; client ที่ถูกแก้สามารถเรียก decrypt โดยไม่ผ่าน UI/folder ACL
+- **คาดหวัง:** เซิร์ฟเวอร์ต้องโหลด folder/item จาก Firestore (admin SDK), ตรวจ membership + `use` ขึ้นไป, บันทึก audit ที่ server, และถอดรหัสเฉพาะ ciphertext ของ item นั้น
+- **แก้ไข:** รับ `itemId` + `orgId` จาก client, อ่าน secret จาก Firestore ฝั่ง server, ตรวจ `canReadVaultFolder` ด้วยข้อมูลจริง, เขียน audit log ฝั่ง server (fail-closed), แล้วค่อยถอดรหัส
+
+#### P1-04 · SEC · Master key สำรองแบบ hardcode
+- **หลักฐาน 🕵:** `serverCrypto.ts` L3-8: `VAULT_ENCRYPTION_KEY || 'civichub-dev-vault-master-key-change-in-prod'`
+- **ผลกระทบ:** ถ้า Cloud Run ไม่ได้ตั้ง env นี้ ข้อมูล Vault ทั้งหมดจะถูกเข้ารหัสด้วย key ที่เปิดเผยใน source → ถอดรหัสได้โดยใครก็ตามที่มี ciphertext (และยังถอดข้อมูลเก่าไม่ได้ถ้าเปลี่ยน key ภายหลัง)
+- **คาดหวัง:** fail-closed เมื่อไม่มี key ใน production
+- **แก้ไข:** throw ถ้าไม่มี `VAULT_ENCRYPTION_KEY` เมื่อ `NODE_ENV === 'production'`; ตรวจ secret ใน Cloud Run; พิจารณา Secret Manager/KMS (SEC-VAULT-01)
+
+#### P1-05 · DATA · ลบโฟลเดอร์ Vault ทำให้ item/secret เข้าไม่ถึงถาวร
+- **หลักฐาน 🕵:** `VaultWorkspace.tsx` L640-667 (`deleteDoc` โฟลเดอร์เท่านั้น; modal แค่เตือน) + `firestore.rules` L986-1008 (`canReadVaultFolderById` ต้องมี folder อยู่จริง)
+- **ผลกระทบ:** เมื่อ admin ลบโฟลเดอร์ที่มีรายการอยู่ item และ ciphertext ยังอยู่ใน DB แต่ไม่มีวันเปิดได้อีก → ข้อมูลสูญหายถาวร
+- **แก้ไข:** บล็อกการลบเมื่อยังมี item (หรือ cascade ลบ/ย้ายก่อน), ทำ soft delete ของโฟลเดอร์, เพิ่ม transaction ตรวจจำนวน item
+
+#### P1-06 · BUILD · `npm install` ล้มด้วย ERESOLVE
+- **หลักฐาน ❌:** `npm error Conflicting peer dependency: esbuild@0.28.2` — root `esbuild@^0.25.0` vs `vite@8.4.1` (peer `^0.27||^0.28`)
+- **แก้ไข:** อัปเดต/ลบ direct `esbuild` dependency ให้ตรงกับ vite หรือใช้ `overrides`; commit lockfile ที่ตรงกับ package manager ที่ใช้จริง
+
+#### P1-07 · TEST · Test suite และ typecheck ล้มบน clean install
+- **หลักฐาน ❌:** `npm test` → `Cannot find module '@testing-library/dom'`; `tsc --noEmit` → `fireEvent`/`screen` ไม่ถูก export
+- **ผลกระทบ:** gate ใน CI/เครื่องใหม่ใช้ไม่ได้ และ spec อ้างว่ามีเทสต์ครบ
+- **แก้ไข:** เพิ่ม `@testing-library/dom` ใน devDependencies (หรือ pin `@testing-library/react` ให้สอดคล้อง), รันเทสต์ซ้ำใน CI
+
+---
+
+### 7.2 P2 — Medium
+
+#### P2-01 · SEC · เพดาน 10 กระดานถูกข้ามได้
+- **หลักฐาน 🕵:** `firestore.rules` L664-678: create ตรวจเพียง `getAfter(...).activeBoardCount <= 10` แต่ไม่บังคับว่าค่าเพิ่มขึ้น 1
+- **ผลกระทบ:** lead/admin สร้างกระดานใหม่โดยไม่เพิ่ม counter ได้เรื่อย ๆ (หรือ client ที่ถูกแก้) → เกิน 10
+- **แก้ไข:** บังคับ `getAfter.activeBoardCount == get.activeBoardCount + 1` (และตรวจใน board update/archive เช่นเดิม)
+
+#### P2-02 · SEC · Invite expiry ไม่ถูกบังคับใน Rules และ invite ไม่มีวันหมดอายุโดยปริยาย
+- **หลักฐาน 🕵:** `firestore.rules` L529-548 ตรวจ `isActive` แต่ไม่ตรวจ `expiresAt`; `HubProjectsView.tsx` L126-140 สร้าง invite โดยไม่มี `expiresAt`; code เป็น `inv_<orgId 10 ตัว>_<random 6 ตัว>` (~31 บิต) และไม่มี rate limit การเดา
+- **แก้ไข:** ตรวจ `expiresAt > request.time` ใน Rules; กำหนดอายุ 1/7/30 วันตาม spec; เพิ่มปุ่มปิดใช้งาน; พิจารณา UUID/token ยาวขึ้น
+
+#### P2-03 · SEC · Rate limit อยู่แค่ในหน่วยความจำ instance เดียว และ board limit บังคับฝั่ง client
+- **หลักฐาน 🕵:** `server.ts` L35-36, `serverCrypto.ts` L82-121 (Map in-memory); `CmsBoardsView.tsx` L468-481 เรียก API ก่อนส่ง แต่ Rules ไม่มีการจำกัดอัตรา → เขียน SDK ตรงได้ไม่จำกัด
+- **แก้ไข:** ใช้ shared store (Redis/Firestore) หรือ App Check/Cloud Armor; สำหรับ board ทำ server-side enforcement ถ้าต้องการจริง
+
+#### P2-04 · SEC · ไม่มี Security Headers
+- **หลักฐาน ❌ (production):** ไม่มี `Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options`/`frame-ancestors`, `X-Content-Type-Options`, `Referrer-Policy`; มี `x-powered-by: Express`
+- **ผลกระทบ:** เสี่ยง clickjacking หน้า login/Vault, XSS escalation, MIME sniffing
+- **แก้ไข:** เพิ่ม helmet หรือตั้ง header เองใน Express (และปิด `x-powered-by`), เพิ่ม CSP ที่รองรับ Firebase/Google Fonts
+
+#### P2-05 · SEC · การเปิดเผยข้อมูล/PII กว้างเกินจำเป็น
+- **หลักฐาน 🕵/❌:** `organizations` get = ทุกคนที่ล็อกอิน (rules L500-502); `org_tags` อ่านได้ทุกคน (L645-647); `org_roles` list/`users_public` list = team staff global (L472-474, L577-579); `/api/health` คืน `adminEmail`, `projectId`, `databaseId` (server.ts L72-82; เห็นจริงบน production)
+- **แก้ไข:** จำกัด get/list ตามความจำเป็นของ UI; ลบ adminEmail ออกจาก health; พิจารณา mask project metadata
+
+#### P2-06 · DATA · ยอดผู้เข้าร่วมอีเวนต์ไม่ถูก reconcile และ seed เป็นค่าสมมติ
+- **หลักฐาน 🕵/❌ (production):** `seedData.ts` L73-153 ใส่ `activeCount: 18/12/24` เป็นค่าสมมติ; production แสดง "เหลือ 32/50" ซึ่งตรงกับ 50−18 ของ seed และไม่พบกลไก reconcile `activeCount` จาก registrations จริง; admin ลบ registration ได้ (rules L908) โดยไม่ลด `activeCount`
+- **ผลกระทบ:** ที่นั่งเหลือผิด, รับเกิน/รับไม่ได้, ตัวเลขบนหน้า public ไม่จริง
+- **แก้ไข:** คำนวณจาก registrations (transaction/callable), เพิ่ม reconcile ตอนเปิดหน้า, ลบ seed counts, บังคับ delete registration ให้ปรับ count ใน transaction
+
+#### P2-07 · DATA · Seed data ล้มเงียบและขัด Rules ปัจจุบัน
+- **หลักฐาน 🕵:** `seedData.ts` L350 เขียน event ด้วย `activeCount != 0` แต่ Rules create บังคับ `activeCount == 0` (L787) → ถูกปฏิเสธ; ทุก write มี `.catch(() => undefined)` (L342,350,358,366,384,405,436) → ไม่มีสัญญาณเตือน
+- **แก้ไข:** ตั้ง seed events เป็น `activeCount: 0`, log error แทนกลืน, ทำ idempotent seed ที่ตรวจ rules
+
+#### P2-08 · FUNC · `/hub/projects` เปิดแท็บกระดานแทนโปรเจกต์
+- **หลักฐาน 🕵:** `App.tsx` L202-222: path ใด ๆ ใต้ `/hub/` ที่ไม่มี `?tab` → `boards`; `CmsBoardsView` L1054 เรียก `onNavigateToProjects()` → `navigateToPath('/hub/projects')`
+- **ผลกระทบ:** ลิงก์ "เปิดดูในหน้าโครงการ" หลังส่งข้อความเข้า Project ไปผิดแท็บ
+- **แก้ไข:** รองรับ `/hub/projects` (และ `/hub/team`, `/hub/posts`) ใน `parseLocation` หรือเปลี่ยนไปใช้ `?tab=projects`
+
+#### P2-09 · FUNC · Fallback ให้ทุกคนเป็นสมาชิก org หลักจำลอง + activeOrg ค้าง
+- **หลักฐาน 🕵:** `App.tsx` L610-642: ถ้า `globalRole !== 'web_member'` และยังไม่มี membership ของ `DEFAULT_ORG_ID` จะ unshift entry พร้อม role = globalRole; L653-657: `setActiveOrgId(prev)` ไม่รีเซ็ตเมื่อ prev ยังอยู่ใน entry → ผู้สร้าง org ของตัวเองอาจถูกพาเข้า org หลัก
+- **ผลกระทบ:** UI แสดง workspace องค์กรที่ไม่มีสิทธิ์จริง (การอ่านเขียนถูก Rules บล็อก) และสลับ org ผิด; เป็นการหลอกสิทธิ์ระดับ UI
+- **แก้ไข:** จำกัด fallback เฉพาะ platform admin (หรือลบ), เลือก active org จาก primaryOrgId เป็นค่าเริ่มต้น
+
+#### P2-10 · FUNC · member เปิดแก้ไขอีเวนต์ที่เผยแพร่ได้ แต่บันทึกถูก Rules ปฏิเสธ
+- **หลักฐาน 🕵:** `MiceWorkspace.tsx` L1525-1533 แสดงปุ่มแก้ไขเมื่อ `createdByUid == currentUid`; L548-550 บังคับ `targetStage = 'draft'` ให้ member; `firestore.rules` L801-806 อนุญาต member แก้เฉพาะ existing `draft`
+- **ผลกระทบ:** ผู้ใช้แก้ข้อมูลแล้วกดบันทึกซ้ำ ๆ ไม่สำเร็จ (งานหาย)
+- **แก้ไข:** ซ่อน/ปิดปุ่มเมื่อไม่ใช่ draft หรือให้สิทธิ์สอดคล้องกัน; แสดงข้อความชัดเจน
+
+#### P2-11 · FUNC · กล้องสแกน QR ใช้ roster เก่า (stale closure)
+- **หลักฐาน 🕵:** `MiceWorkspace.tsx` L231-280: effect deps `[cameraActive, targetManageEvent?.id]` แต่ `handleProcessQrCheckIn`/`roster` ถูกจับตอนเปิดกล้อง; ถ้า roster โหลดช้าจะขึ้น "ไม่พบบัตรลงทะเบียนนี้"
+- **แก้ไข:** ใช้ `useRef` เก็บ roster/handler ล่าสุด หรือเพิ่ม roster ใน deps อย่างระวัง (ไม่ให้กล้องรีสตาร์ท)
+
+#### P2-12 · FUNC · เธรดแสดงคำตอบไม่ครบเมื่อเกิน 50 ข้อความ
+- **หลักฐาน 🕵:** `CmsBoardsView.tsx` L84, L220-237 โหลดแค่ 50 ข้อความล่าสุด; L321-329 กรอง replies จาก messages ที่โหลดเท่านั้น
+- **ผลกระทบ:** เปิด thread แล้วไม่เห็นคำตอบเก่า ทั้งที่ตัวนับบน root สูงกว่า
+- **แก้ไข:** subscribe replies ของ root แยก (query `parentId == rootId`) หรือโหลดต่อจนครบ
+
+#### P2-13 · FUNC · HubProjectsView ขาดฟิลด์/ความสามารถหลักของ ProjectTask และไม่ตรวจช่วงวันที่
+- **หลักฐาน 🕵:** `HubProjectsView.tsx` L88-113 สร้างได้แค่ title/priority/status/วันที่; ไม่มี description, assignee 0..N, capacity checkbox, location, meetingLink, pricing, edit modal, delete, board/list view; และไม่ตรวจ `endDate >= startDate` (Rules L391-407 ก็ไม่ตรวจ)
+- **อ้างอิง:** spec_requirement 4.1 และ chat-log (คำขอ capacity/assignee 0..N)
+- **แก้ไข:** ทำฟอร์ม/โมดัลครบหรือยืนยันลด scope; เพิ่ม validation ทั้ง client และ Rules
+
+#### P2-14 · SPEC · MICE ขาดฟีเจอร์ตาม spec รุ่น 3 เว็บ
+- **หลักฐาน 🕵:** ไม่มี walk-in, undo check-in, ค้นหาด้วย email/LINE/ticket, คอลัมน์ CSV (email/phone/LINE/source/ticket), PDPA consent, บังคับกรอกชื่อ-นามสกุล/LINE ID, ดาวน์โหลด QR เป็น PNG, รหัสตั๋ว `CH-XXXXXX` (`grep` ไม่พบทั้งหมด)
+- **หมายเหตุ:** บางรายการ (walk-in/undo/PDPA/รหัส CH) ไม่ได้อยู่ใน SRS 4 ระบบ → ต้องให้ product ตัดสินว่าจะเอากลับหรือตัดจาก spec
+- **แก้ไข:** อัปเดต spec ให้ตรง version หรือทำฟีเจอร์คืน; minimum ที่ควรมีคือ CSV ตามข้อกำหนดจริงและ PDPA ถ้าเก็บ PII
+
+#### P2-15 · SPEC · Vault ขาดฟีเจอร์ตาม spec รุ่น 3 เว็บ
+- **หลักฐาน 🕵:** ไม่มี KeePass import/export (`.kdbx`/`.xml`), TOTP 2FA, password generator/strength meter, per-item permission (มีแค่ folder-level `use/edit`), admin เห็นทุกโฟลเดอร์
+- **แก้ไข:** ยืนยัน scope กับ product; ถ้าไม่ทำ ให้แก้ spec และ metadata ให้ตรง
+
+#### P2-16 · SPEC · หน้าจัดการทีมขาดฟีเจอร์
+- **หลักฐาน 🕵:** `HubProjectsView.tsx` L154-269: invite ไม่มีอายุ/ปิดใช้งาน/ลบ, ไม่มีจัดการ global role (`org_roles`), ไม่มีตั้ง `googleCalendarId`, ไม่มีปุ่มลบสมาชิก (มีแค่เปลี่ยน role)
+- **อ้างอิง:** spec 4.6
+
+#### P2-17 · SPEC · ไม่มี PDPA consent flow
+- **หลักฐาน 🕵:** `grep pdpa` พบแค่ `types.ts` และข้อความใน seed post; ไม่มี UI/การบันทึก `pdpaAccepted` ก่อนสมัคร
+- **อ้างอิง:** spec 3.3 และ chat-log (ผู้ใช้ยืนยันต้องการหน้าจอ PDPA ก่อนสมัครครั้งแรก)
+- **แก้ไข:** เพิ่ม bottom sheet ยอมรับ/ปฏิเสธก่อนลงทะเบียนครั้งแรก และบันทึก version/เวลา; ถ้าตัด scope ต้องแจ้งผู้ใช้
+
+#### P2-18 · SPEC · ความขัดแย้งระหว่างเอกสาร (ต้องตัดสิน)
+- ยกเลิกได้ถึงเวลาเริ่ม (SRS D, โค้ดจริง) vs **24 ชม. ก่อนเริ่ม** (spec A/B, chat-log)
+- **editor** เข้า Vault ได้ (spec A) vs **ถูกปฏิเสธ** (SRS D, OD-02, โค้ดจริง)
+- Google Drive/Calendar workspace (spec A) vs MVP ใช้แค่ลิงก์/`.ics` (SRS D OD-06, โค้ดจริง)
+- ระบบชำระเงิน/สลิป/Webhook (chat-log รุ่นก่อน) vs ไม่มี in-scope (SRS D)
+- **แก้ไข:** เลือกฉบับเดียวเป็น source of truth แล้วอัปเดตเอกสารอื่น (โดยเฉพาะ `spec_requirement.md` ที่ระบุว่า "Current")
+
+#### P2-19 · PERF · ขนาด bundle/การโหลด/การ query
+- **หลักฐาน ❌/🕵:** production ไม่บีบอัด (JS 1.28 MB) และไม่ cache hashed asset; ไม่มี code splitting (chunk > 500 kB เตือน); `App.tsx` subscribe posts/events/projects/tasks/members ทั้งชุดไม่มี limit; รูปหน้าปกเก็บ base64 ในเอกสาร post (ถึง ~160 KB/โพสต์) → ทุกผู้ชมโหลดทุกโพสต์
+- **ผลกระทบ:** NFR-04 LCP ≤ 2.5s บน 4G เสี่ยงสูง และค่า Firestore สูงตามจำนวนโพสต์
+- **แก้ไข:** เปิด compression + `Cache-Control: public, max-age=31536000, immutable` สำหรับ asset, ใช้ Firebase Storage แทน base64, ใส่ limit/pagination, dynamic import Vault/MICE/CMS
+
+#### P2-20 · API · Unknown API route คืน 200 HTML
+- **หลักฐาน ❌ (production):** `/api/does-not-exist` → `200 text/html`; `/api/vault/decrypt` (endpoint รุ่นเก่า) ก็คืน HTML
+- **ผลกระทบ:** client/monitoring เข้าใจผิดว่าสำเร็จ; endpoint ที่ถูกลบไม่ส่งสัญญาณ 404
+- **แก้ไข:** เพิ่ม `app.use('/api', (req,res)=>res.status(404).json({error:'Not found'}))` ก่อน SPA catch-all
+
+#### P2-21 · REL · Async handlers จำนวนมากไม่มี try/catch
+- **หลักฐาน 🕵:** เช่น `CmsBoardsView` L569-619 (edit/delete), `CmsPostsView` L619-631, L633-716 (restore/tag), `VaultWorkspace` L878-982 (share/unshare/restore/move), `HubProjectsView` L67-152 (project/task/invite/role), `MiceWorkspace` L592-606 (cancel event)
+- **ผลกระทบ:** เมื่อ Rules ปฏิเสธ/เน็ตหลุด → unhandled rejection, ไม่มีข้อความบอกผู้ใช้, UI ค้าง
+- **แก้ไข:** ครอบ try/catch + แจ้ง error (หรือย้ายเป็น helper กลาง)
+
+#### P2-22 · DOC · เอกสารอ้างผลทดสอบไม่ตรงความจริง
+- **หลักฐาน 🕵:** `spec_requirement.md` §9 อ้าง **7 ไฟล์ / 47 เคส**; จริงคือ **4 ไฟล์ / 37 เคส** (หลังแก้ dependency) และไม่มี rules/API/E2E test
+- **แก้ไข:** อัปเดตเอกสารหรือเพิ่มเทสต์ให้ครบตามที่อ้าง
+
+#### P2-23 · TEST · ช่องว่างการทดสอบระดับ security
+- **หลักฐาน 🕵:** ไม่มี `@firebase/rules-unit-testing`, ไม่มีเทสต์ `server.ts` endpoints (เฉพาะ serverCrypto), ไม่มี E2E, ไม่มี test ตาม TC-X-05 (permission sweep)
+- **ผลกระทบ:** ช่องโหว่ใน rules (P1-01, P1-02, P2-01) ตรวจไม่เจอโดยอัตโนมัติ
+- **แก้ไข:** เพิ่ม rules tests ผ่าน emulator ครอบ Dirty Dozen, supertest สำหรับ Vault API, Playwright E2E อย่างน้อย critical flow
+
+#### P2-24 · DEPLOY · `npm start` ไม่ตั้ง NODE_ENV และไม่มี engines
+- **หลักฐาน 🕵:** `package.json`: `start: node server.ts`; `server.ts` L238 ใช้ Vite dev middleware เมื่อ `NODE_ENV !== 'production'` → ถ้า Cloud Run ไม่ได้ inject NODE_ENV จะรันโหมด dev; ไม่มี `engines` (พึ่ง Node 22 type stripping)
+- **แก้ไข:** `start: NODE_ENV=production node server.ts` หรือใช้ `cross-env`; ระบุ engines ≥ 22.18
+
+#### P2-25 · DOC · Artifact ค้างจากรุ่นก่อน
+- **หลักฐาน 🕵:** `metadata.json` บรรยาย 3 แอป + campaigns + KeePass; `supabase/schema.sql` 737 บรรทัดและ `@supabase/supabase-js` ใน package.json ทั้งที่ไม่มีโค้ดใช้; `.env.example` มี Supabase/LINE/BANK ที่ server ไม่ใช้; มี spec หลายรุ่นขัดกัน
+- **แก้ไข:** ลบ/ย้ายไฟล์ที่เลิกใช้, ทำ `.env.example` ให้ตรง, เก็บ spec รุ่นเก่าไว้ใน archive
+
+---
+
+### 7.3 P3 — Low
+
+| ID | ด้าน | ปัญหา | หลักฐาน | ข้อเสนอ |
+| :-- | :-- | :-- | :-- | :-- |
+| P3-01 | UX | ปิด Auth modal บนบทความ members-only แล้วค้าง spinner ไม่มีปุ่มใด ๆ | `NewsWeb.tsx` L104-109, L254-263 | แสดงปุ่ม "เข้าสู่ระบบ" ซ้ำ หรือหยุด spinner |
+| P3-02 | UX | พิมพ์ค้นหา 1 ครั้ง = push history 1 รายการ (back ยาว) | `NewsWeb.tsx` L229-233 + `App.tsx` L377-388 | ใช้ `replaceState` สำหรับ search |
+| P3-03 | SEC/UX | Idle lock ใช้จริงไม่ได้: signOut ทำให้ currentUid เป็น null ก่อน จึงไม่เห็นหน้า lock; กดยืนยันแล้วยกเลิก reauth ก็ปลด lock | `VaultWorkspace.tsx` L190-215, L497-517 | แยก "lock" ออกจาก signOut; คง lock จน reauth สำเร็จ |
+| P3-04 | LOG | Audit log บันทึก `reveal` success ก่อนตรวจ reauth/rate limit → log ไม่ตรงความจริง; copy log เป็น best-effort | `vaultClient.ts` L242-257, `VaultWorkspace.tsx` L798-817 | ย้ายการเขียน log ไป server หลังตรวจผ่าน (เชื่อมกับ P1-03) |
+| P3-05 | DATA | บันทึก/ย้าย item ไม่ atomic (secret กับ meta แยกกันเขียน) | `VaultWorkspace.tsx` L669-763, L953-982 | ใช้ writeBatch/transaction |
+| P3-06 | UX | Admin เห็นเฉพาะโฟลเดอร์ตัวเอง/ที่แชร์ ไม่ครบทุกทีม; Audit tab แสดงเฉพาะ org-admin | `VaultWorkspace.tsx` L290-323, L997-1010; rules L103-108 | กำหนด policy ชัดเจน (admin ดูได้ทุกโฟลเดอร์หรือไม่) |
+| P3-07 | UX | รายการอีเวนต์เรียงเก่า→ใหม่รวมอีเวนต์ที่จบแล้วขึ้นก่อน | `MiceWorkspace.tsx` L1037-1039 | เรียง upcoming ก่อน หรือเพิ่มตัวกรอง |
+| P3-08 | DATA | 30 วันของถังขยะไม่ถูกบังคับจริง (โพสต์) และไม่มี purge job | `CmsPostsView.tsx` L619-631; `VaultWorkspace` `isItemRestorable` แค่ซ่อน | เพิ่ม scheduled cleanup หรือบังคับตอนกู้คืน |
+| P3-09 | DATA | ลบกระดานถาวรทิ้งข้อความลูกไว้ (orphan) | `CmsBoardsView.tsx` L453-466 | ลบ subcollection หรือเก็บ archived แทน |
+| P3-10 | UX | "คัดลอกแชท" ขึ้นสำเร็จแม้ clipboard ใช้ไม่ได้ | `CmsBoardsView.tsx` L756-772 | ตรวจ capability/ผลลัพธ์ก่อนแจ้ง |
+| P3-11 | UX | Dark mode ไม่จำค่าและไม่ตาม prefers-color-scheme | `App.tsx` L298, L355-357 | เก็บ localStorage / ใช้ media query |
+| P3-12 | ROBUST | ฟีดข่าวพังถ้า post ไม่มี `tags` (ข้อมูลเก่า) | `NewsWeb.tsx` L159-170, L634 | ใช้ `post.tags ?? []` |
+| P3-13 | SEO | Meta description/og:image/robots ไม่ถูกล้างเมื่อเปลี่ยนบทความ | `NewsWeb.tsx` L111-150 | cleanup คืนค่าเดิมครบ |
+| P3-14 | DATA | รูปแทรกที่ marker ถูกลบจากข้อความจะหายเงียบ ๆ | `postContentParser.ts` L139-153 | เตือนก่อนบันทึกเมื่อมี attachment ที่ไม่ถูกวาง |
+| P3-15 | DATA | เอกสาร post ใกล้ขีดจำกัด 1 MiB (cover 160K + 10 รูป × 70K + ข้อความ) | `sanitize.ts` L163, `postUtils.ts` L18, rules L230-233 | จำกัด byte รวมหรือย้ายรูปไป Storage |
+| P3-16 | A11Y | Modal ไม่มี `role="dialog"`, focus trap, Escape (axe ไม่จับ) | `AuthModal`, `VaultWorkspace`, `CmsPostsView` ฯลฯ | เพิ่ม dialog semantics + focus management |
+| P3-17 | UX | AuthModal เก็บ error เก่าเมื่อเปิดใหม่ | `AuthModal.tsx` L62 | reset error ตอนเปิด |
+| P3-18 | BUILD | Vite เตือน `__dirname` กับ native config loader; ไม่มี CI config | `vite.config.ts` L22 | ใช้ `import.meta.dirname`; เพิ่ม CI |
+| P3-19 | SEC | Soft-deleted public post ยังอ่านได้ผ่าน API จนกว่าจะ purge | rules L605-617 ไม่ตรวจ `deletedAt` | เพิ่มเงื่อนไข `deletedAt == null` สำหรับ non-editor |
+| P3-20 | SEC | `staffUids`, `assigneeIds`, `tags`, `links`, `sharedWithUids` ตรวจแค่ขนาด list ไม่ตรวจชนิด/สมาชิกภาพ/ความสอดคล้อง | rules L233-234, L290, L333, L400-401, L416-418 | เพิ่ม validation ระดับ element และ `sharePermissions` ⊆ `sharedWithUids` |
+
+---
+
+## 8. สรุปจำนวน Defects
+
+| ระดับ | จำนวน |
+| :-- | :--: |
+| P1 | 7 |
+| P2 | 25 |
+| P3 | 20 |
+| **รวม** | **52** |
+
+---
+
+## 9. แผนแก้ไขที่แนะนำ
+
+**Sprint 0 — Release blockers (P1):**
+1. Rules: invite/PII scoping (P1-01), event activeCount (P1-02)
+2. Server: Vault reveal authorization + server-side audit (P1-03); master key fail-closed (P1-04)
+3. Vault folder deletion guard (P1-05)
+4. Dependency/lockfile + `@testing-library/dom` ให้ `npm install && npm test && npm run lint` ผ่านบนเครื่องใหม่ (P1-06/07)
+
+**Sprint 1 — Data integrity & correctness (P2):**
+5. Board cap exact increment (P2-01), invite expiry (P2-02), rate limit/หัวข้อความปลอดภัย (P2-03/04)
+6. Event count reconcile + seed fix (P2-06/07)
+7. Routing `/hub/projects`, org fallback, member-edit event, camera stale closure, thread window (P2-08..12)
+8. Unknown API 404, compression/cache/code splitting (P2-19/20)
+
+**Sprint 2 — Spec alignment & quality:**
+9. ตัดสินใจ spec เดียว (P2-18) แล้วทำ/ตัดฟีเจอร์ที่ขาด (P2-13..17)
+10. เพิ่ม rules tests + API tests + E2E (P2-23), แก้เอกสาร (P2-22/25)
+11. เก็บ P3 ตามตาราง
+
+---
+
+## 10. ชุดทดสอบที่ควรทำต่อด้วยบัญชีจริง
+
+ยังไม่ได้ทดสอบ เพราะไม่มี test account/credential ในสภาพแวดล้อมนี้:
+
+1. Google / Email / LINE login และ authorized domain ของ production
+2. Multi-org: สร้าง primary org, เปิด invite link, สลับ org, ตารางสิทธิ์ USR-01..08 ตาม SRS ข้อ 10.1
+3. Posts: draft → reviewRequested → editor publish/unpublish, org_members visibility ข้าม org
+4. Boards: thread 1 ชั้น, เพดาน 10, archive/restore/permanent delete, rate limit 21 ข้อความ
+5. MICE: ที่นั่งสุดท้ายแบบ concurrent 2 เครื่อง, ยกเลิก, QR check-in ซ้ำ/ผิดอีเวนต์, นอกเวลา, walk-in/undo (ถ้าทำ)
+6. Vault: reveal + reauth 5 นาที + rate limit 11 ครั้ง, share/unshare, use vs edit, editor ถูกปฏิเสธ, audit log append-only, clipboard 30 วินาที
+7. Rules sweep ด้วย SDK ตรง (TC-X-05) ตาม Dirty Dozen ใน `security_spec.md`
+8. Google Calendar/.ics, PDPA, LINE, และ (ถ้าเปิดอีกครั้ง) payment/webhook/slip
+
+---
+
+## 11. ข้อจำกัด
+
+- ไม่มีบัญชีทดสอบ จึงตรวจได้เฉพาะหน้า public และการวิเคราะห์โค้ด/Rules แบบ static
+- ไม่ได้ตรวจว่า `firestore.rules` ที่ deploy บน production ตรงกับ repo หรือไม่ (ต้องมี Firebase access)
+- ไม่ได้ตรวจ secrets/env ของ Cloud Run (โดยเฉพาะ `VAULT_ENCRYPTION_KEY`) — P1-04 เป็นความเสี่ยงแบบมีเงื่อนไข
+- ไม่ได้ทดสอบ Google OAuth/LINE OAuth, Google Calendar/Drive จริง, การส่งอีเมล (ระบบไม่มี), และ performance แบบ lab (Lighthouse)
+- การทดสอบ axe ครอบเฉพาะหน้า guest; หน้าใน Vault/Hub ที่ต้องล็อกอินยังไม่ได้ตรวจ a11y
+- ระดับที่นั่ง/ยอดผู้สมัครบน production เป็นข้อมูล seed ไม่ใช่ข้อมูลจริงจากผู้ใช้
+
+---
+
+## 12. ภาคผนวก: คำสั่งที่ใช้
+
+```bash
+npm install                            # ❌ ERESOLVE
+npm install --legacy-peer-deps          # ✅ workaround
+npm test                               # ❌ missing @testing-library/dom
+npm install -D @testing-library/dom --no-save --legacy-peer-deps
+npm test                               # ✅ 37 passed
+npm run lint                           # ❌ → ✅ หลังติดตั้ง dependency
+npm run build                          # ✅
+npx eslint firestore.rules              # ✅
+NODE_ENV=production PORT=3199 node server.ts   # ✅
+curl -sI https://change-makers.ai.studio        # ตรวจ headers/cache
+curl -s  https://change-makers.ai.studio/api/health
+```
+
+Live checks ใช้ Playwright MCP: navigate 5 routes ที่ 360px, วัด `scrollWidth/clientWidth`, รัน axe-core, กดปุ่มแชร์, ตรวจ href ของ Google Calendar, เปิด `/events/{id}/pass` และ `/join/{code}` แบบ guest
