@@ -1,5 +1,5 @@
 import type { Board, BoardMessage } from '../types';
-import { formatDateTimeDDMMYYYY } from './dateFormat';
+import { formatDateTimeDDMMYYYY, toBangkokDayKey } from './dateFormat';
 import { sanitizePlainText } from './sanitize';
 
 export const MAX_PROJECT_TITLE_LEN = 140;
@@ -148,6 +148,11 @@ export function formatBoardTranscriptExport(params: {
   }
 
   return lines.join('\n').trimEnd();
+}
+
+export function buildBoardExportFilename(exportedAtIso?: string): string {
+  const dayKey = toBangkokDayKey(exportedAtIso || new Date().toISOString()) || 'export';
+  return `chat-${dayKey}.md`;
 }
 
 export interface ChatExportValidationInput {

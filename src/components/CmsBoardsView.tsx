@@ -59,6 +59,7 @@ import {
 } from '../lib/boardUtils';
 import {
   MAX_TASK_DESC_LEN,
+  buildBoardExportFilename,
   formatBoardTranscriptExport,
   formatChatMessageForProjectTask,
   validateChatExportTarget,
@@ -772,24 +773,25 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
 
   const handleDownloadBoardTranscript = () => {
     if (!selectedBoard) return;
+    const nowIso = new Date().toISOString();
     const content = formatBoardTranscriptExport({
       orgName: activeOrg.name,
       board: selectedBoard,
       messages,
+      exportedAtIso: nowIso,
     });
+    const filename = buildBoardExportFilename(nowIso);
     const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const safeBoardSlug =
-      selectedBoard.normalizedName.replace(/[^a-zA-Z0-9ก-๙_-]+/g, '_') || 'board';
     const a = document.createElement('a');
     a.href = url;
-    a.download = `chat-${safeBoardSlug}.md`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
     setExportNotice({
-      message: `ดาวน์โหลดบันทึกแชทจาก ${selectedBoard.name} เรียบร้อยแล้ว`,
+      message: `ดาวน์โหลดไฟล์ ${filename} จาก ${selectedBoard.name} เรียบร้อยแล้ว`,
       showProjectsLink: false,
     });
   };

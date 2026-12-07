@@ -992,6 +992,16 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     fireEvent.click(screen.getByRole('button', { name: /เปิดดูในหน้าโครงการ/ }));
     expect(onNavigateToProjects).toHaveBeenCalledTimes(1);
 
+    // Test Export .md filename format (chat-YYYY-MM-DD.md)
+    const createObjUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock');
+    const revokeObjUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    fireEvent.click(screen.getByRole('button', { name: /Export \.md/ }));
+    expect(screen.getByText(/ดาวน์โหลดไฟล์ chat-\d{4}-\d{2}-\d{2}\.md/)).toBeTruthy();
+    createObjUrlSpy.mockRestore();
+    revokeObjUrlSpy.mockRestore();
+    anchorClickSpy.mockRestore();
+
     // Verify HubProjectsView displays exported task description clearly
     cleanup();
     render(

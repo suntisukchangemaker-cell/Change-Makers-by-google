@@ -71,6 +71,7 @@ import {
 import {
   MAX_TASK_DESC_LEN,
   MAX_TASK_TITLE_LEN,
+  buildBoardExportFilename,
   deriveTaskTitleFromMessage,
   formatBoardTranscriptExport,
   formatChatMessageForProjectTask,
@@ -615,6 +616,7 @@ describe('Canonical Share Links (change-makers.ai.studio)', () => {
     });
     expect(transcript).toContain('# บันทึกการสนทนา: #ทั่วไป');
     expect(transcript).toContain('↳ **Lead Alpha**');
+    expect(buildBoardExportFilename('2026-12-07T08:41:56.000Z')).toBe('chat-2026-12-07.md');
 
     expect(
       validateChatExportTarget({
