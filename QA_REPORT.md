@@ -282,7 +282,17 @@ Production bundle ที่ตรวจ: `/assets/index-RD7oqZc5.js` (1,282,377 
 - **หลักฐาน 🕵:** `package.json`: `start: node server.ts`; `server.ts` L238 ใช้ Vite dev middleware เมื่อ `NODE_ENV !== 'production'` → ถ้า Cloud Run ไม่ได้ inject NODE_ENV จะรันโหมด dev; ไม่มี `engines` (พึ่ง Node 22 type stripping)
 - **แก้ไข:** `start: NODE_ENV=production node server.ts` หรือใช้ `cross-env`; ระบุ engines ≥ 22.18
 
-#### P2-25 · DOC · Artifact ค้างจากรุ่นก่อน
+#### P2-25 · DATA/UX · Production แสดง STARTER content ปลอมเมื่อ Firestore ว่าง
+- **หลักฐาน ❌/🕵:** query Firestore REST แบบ guest (08/12/2026) พบ `posts` ที่ `flowStage == public` = **0 รายการ** และ `events` public = **0 รายการ**; แต่หน้าเว็บแสดงโพสต์/อีเวนต์ที่เหมือนจริง เพราะ `App.tsx` L969-979 คืน `STARTER_POSTS`/`STARTER_EVENTS` เมื่อ query สำเร็จแต่ว่าง
+- **ผลกระทบ:** ผู้ชมเข้าใจว่ามีเนื้อหาจริง กดเข้าไปแล้วเป็นข้อมูล demo ที่ไม่มีในฐานข้อมูล (เช่น ลงทะเบียนอีเวนต์ demo จะล้มเหลว) และทำให้ปัญหาข้อมูลจริงว่างถูกกลบ
+- **แก้ไข:** ปิด fallback ใน production หรือติดป้าย “ตัวอย่าง” ชัดเจน; แสดง empty state จริง
+
+#### P2-26 · FUNC · `members_portal` URL ตอน guest ได้ 404 แทนการพาไปล็อกอิน
+- **หลักฐาน 🕵:** `postUtils.ts` L212-237 มี `requires_login` แต่สำหรับ guest `App.tsx` subscribe เฉพาะ `flowStage == public` (L732-733) และ Rules ไม่อนุญาตอ่าน `members_portal` โดยไม่ล็อกอิน → `activeArticle` เป็น undefined และจบที่ `not_found` (404) เสมอ; เส้นทาง login-redirect ใน `NewsWeb.tsx` L104-109 จึงเป็น dead path ในทางปฏิบัติ (อีเวนต์ `members_portal` ก็เช่นกัน)
+- **คาดหวัง (FR-NEWS-06):** guest เปิด URL ของ `members_portal` → ไปหน้าล็อกอินแล้วกลับมา
+- **แก้ไข:** ตรวจสิทธิ์จาก slug/id ผ่าน callable/server หรือแสดงหน้า “ต้องล็อกอิน” เมื่อ path เป็น `/news/{slug}` และยังไม่ล็อกอิน ก่อนตัดสิน 404; หลีกเลี่ยงการเปิดเผยว่ามีโพสต์อยู่หรือไม่สำหรับ `org_members`/`draft`
+
+#### P2-27 · DOC · Artifact ค้างจากรุ่นก่อน
 - **หลักฐาน 🕵:** `metadata.json` บรรยาย 3 แอป + campaigns + KeePass; `supabase/schema.sql` 737 บรรทัดและ `@supabase/supabase-js` ใน package.json ทั้งที่ไม่มีโค้ดใช้; `.env.example` มี Supabase/LINE/BANK ที่ server ไม่ใช้; มี spec หลายรุ่นขัดกัน
 - **แก้ไข:** ลบ/ย้ายไฟล์ที่เลิกใช้, ทำ `.env.example` ให้ตรง, เก็บ spec รุ่นเก่าไว้ใน archive
 
@@ -320,9 +330,9 @@ Production bundle ที่ตรวจ: `/assets/index-RD7oqZc5.js` (1,282,377 
 | ระดับ | จำนวน |
 | :-- | :--: |
 | P1 | 7 |
-| P2 | 25 |
+| P2 | 27 |
 | P3 | 20 |
-| **รวม** | **52** |
+| **รวม** | **54** |
 
 ---
 
@@ -390,3 +400,39 @@ curl -s  https://change-makers.ai.studio/api/health
 ```
 
 Live checks ใช้ Playwright MCP: navigate 5 routes ที่ 360px, วัด `scrollWidth/clientWidth`, รัน axe-core, กดปุ่มแชร์, ตรวจ href ของ Google Calendar, เปิด `/events/{id}/pass` และ `/join/{code}` แบบ guest
+
+---
+
+## 13. กรณีตรวจสอบเฉพาะ: "อัปโหลดรูปภาพแล้วไม่เห็นภาพจริง"
+
+**URL ที่แจ้ง:** `https://change-makers.ai.studio/news/คู่มือ-การตั้งค่าและแก้ไขสัญญาณกันขโมยเครือข่ายสมาชิกพรรคประชาชน-_rxbau`
+(slug ถอดรหัส: `คู่มือ-การตั้งค่าและแก้ไขสัญญาณกันขโมยเครือข่ายสมาชิกพรรคประชาชน-_rxbau`; suffix `-_rxbau` ตรงกับรูปแบบ `generatePostSlug(title, postId.slice(-6))` ของ CMS รุ่นปัจจุบัน)
+
+### 13.1 สิ่งที่ตรวจพบ
+
+| # | การตรวจ | ผล | หลักฐาน |
+| :-: | :-- | :-- | :-- |
+| 1 | เปิด URL ด้วย guest (Playwright 1280px) | ❌ **404 "ไม่พบเนื้อหา"** ไม่มี `<img>` บนหน้าเลย | snapshot ของหน้า |
+| 2 | Query Firestore REST แบบ guest: `posts` ที่ `flowStage == public` | **0 รายการ** | `documents:runQuery` คืนเฉพาะ `readTime` |
+| 3 | Query Firestore REST แบบ guest: `events` ที่ `flowStage == public` | **0 รายการ** | เช่นกัน |
+| 4 | หน้าแรก guest แสดงโพสต์/อีเวนต์ | แสดงจริง แต่เป็น `STARTER_POSTS`/`STARTER_EVENTS` จากโค้ด | `App.tsx` L969-979 |
+| 5 | Pipeline รูป (parse → sanitize → render) ด้วยรูป data URL | ✅ ทำงานถูกต้องเมื่อมี marker | `parseArticleTextToBlocks('...[[รูปที่ 1]]...')` → `["paragraph","image","paragraph"]`, sanitize คง `data:image/jpeg;base64,...`, round-trip ได้ 1 รูป |
+| 6 | Pipeline เมื่อ marker หายจากข้อความ | ❌ รูปถูกทิ้งเงียบ ๆ | `parseArticleTextToBlocks(... ไม่มี marker ..., [img])` → `["paragraph","paragraph"]` (ไม่มี image block, ไม่มี error) |
+
+### 13.2 ข้อสรุปและสาเหตุที่เป็นไปได้
+
+- **สาเหตุที่ยืนยันได้:** โพสต์นี้ยังไม่ถูกมองเห็นจากสาธารณะ (ไม่ใช่ `public`) หรือยังเป็น `draft`/`members_portal`/`org_members`; guest จึงได้ 404 และไม่มีรูปให้เห็น. Production ปัจจุบันไม่มีโพสต์/อีเวนต์ `public` เลย จึงมั่นใจได้ว่าไม่ใช่ปัญหา slug ซ้ำ.
+- **ถ้าผู้ใช้ที่ล็อกอิน (admin) ยังไม่เห็นรูปในหน้าโพสต์:** เรียงตามความน่าจะเป็น
+  1. รูปแทรกถูกอัปโหลดแล้ว แต่ marker `[[รูปที่ N]]` ถูกตัดออกจากกล่องข้อความ → รูปหายเงียบตอนบันทึก (พิสูจน์แล้วในข้อ 6)
+  2. ยังไม่ได้กดบันทึก/อัปเดตสถานะ (autosave ทำงานเฉพาะ `draft` และไม่มีการแก้ที่ยังไม่บันทึก)
+  3. ฟอร์มไม่ให้บันทึกเพราะรูปแทรกยังไม่มี alt text และไม่ได้ติ๊ก “ภาพตกแต่ง” (`postUtils.ts` L148-157)
+  4. เอกสาร post ใหญ่เกิน 1 MiB (cover ~160 KB + รูปแทรกสูงสุด 10 × ~70 KB + ข้อความ) ทำให้ write ล้มทั้งก้อน
+  5. รูปใหญ่เกิน 5 MiB หรือเป็นชนิดที่ไม่รองรับ → ถูกปฏิเสธตั้งแต่ `validateImageFileMetadata`
+
+### 13.3 สิ่งที่ควรทำต่อ (ต้องใช้บัญชี admin)
+
+1. เปิดโพสต์ใน CMS `/hub?tab=posts` ตรวจ **Flow Stage** (ต้องเป็น `public` ถ้าต้องการให้คนนอกเห็น) และตรวจว่ากดบันทึกสำเร็จ.
+2. ในกล่องเนื้อหา ตรวจว่ามี marker `[[รูปที่ N]]` ตรงกับรูปในรายการ “รูปแทรกในบทความ”.
+3. เปิด DevTools → Console/Network แล้วดูว่ามี error ตอน save หรือรูป `data:image/...` ถูกโหลดหรือไม่.
+4. ถ้าต้องการให้ guest เห็น: เผยแพร่เป็น `public` แล้วเปิด URL ซ้ำ; หากยัง 404 ให้ตรวจว่า slug ใน URL ตรงกับ `slug` ในเอกสาร (`-_rxbau`).
+5. พิจารณาย้ายรูปไป Firebase Storage และเพิ่ม validation “มีรูปที่ยังไม่ถูกวางในข้อความ” ก่อนบันทึก (แก้ P3-14/P3-15).

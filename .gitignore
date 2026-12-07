@@ -7,3 +7,10 @@ coverage/
 .env*
 !.env.example
 .playwright-mcp
+
+# AI Studio Secrets (ignore these files, they are managed by AI Studio)
+.claude/
+.devin/
+.kiro/
+.openhands/
+.zcode/
