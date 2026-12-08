@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   EmailAuthProvider,
   OAuthProvider,
@@ -41,6 +41,9 @@ function mapFirebaseAuthError(err: unknown): string {
   if (code === 'auth/email-already-in-use') {
     return 'อีเมลนี้ถูกใช้งานแล้ว กรุณาเข้าสู่ระบบแทน';
   }
+  if (code === 'auth/invalid-email') {
+    return 'รูปแบบอีเมลไม่ถูกต้อง';
+  }
   if (code === 'auth/weak-password') {
     return 'รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร';
   }
@@ -60,6 +63,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialogRef.current) return;
+      const focusable = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select, textarea, [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -148,11 +180,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
-      <div className="max-h-[90vh] w-full space-y-5 overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="auth-modal-title"
+        className="max-h-[90vh] w-full space-y-5 overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-6 sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900"
+      >
         <div className="mx-auto h-1 w-10 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" />
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+            <h2 id="auth-modal-title" className="text-lg font-semibold text-slate-900 dark:text-slate-100">
               {title ||
                 (reauthOnly
                   ? 'ยืนยันตัวตนซ้ำเพื่อความปลอดภัย (Vault)'
@@ -232,10 +270,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-3">
           {!reauthOnly && mode === 'signup' && (
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+              <label htmlFor="auth-display-name" className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                 ชื่อ-นามสกุล
               </label>
               <input
+                id="auth-display-name"
                 type="text"
                 required
                 value={displayName}
@@ -247,10 +286,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label htmlFor="auth-email" className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
               อีเมล
             </label>
             <input
+              id="auth-email"
               type="email"
               required
               readOnly={reauthOnly && Boolean(auth.currentUser?.email)}
@@ -262,10 +302,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label htmlFor="auth-password" className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
               รหัสผ่าน
             </label>
             <input
+              id="auth-password"
               type="password"
               required
               minLength={6}

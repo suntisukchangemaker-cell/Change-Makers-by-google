@@ -10,11 +10,23 @@ export type EventPhase =
   | 'cancelled'
   | 'ended';
 
+/** Current PDPA consent text version. Bump when the consent text changes. */
+export const PDPA_CONSENT_VERSION = '2026-12-v1';
+
 export interface EventPhaseInfo {
   phase: EventPhase;
   canRegister: boolean;
   badgeText: string;
   reason?: string;
+}
+
+/**
+ * activeCount comes from Firestore and can be missing or corrupt; never let a
+ * NaN seat count pass a capacity check.
+ */
+export function getSafeActiveCount(event: Pick<CivicEvent, 'activeCount'>): number {
+  const value = Number(event.activeCount);
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 }
 
 export function getEventPhase(event: CivicEvent, nowMs = Date.now()): EventPhaseInfo {
@@ -55,7 +67,7 @@ export function getEventPhase(event: CivicEvent, nowMs = Date.now()): EventPhase
       reason: `ปิดรับลงทะเบียนเมื่อ ${formatDateTimeDDMMYYYY(event.registrationCloseAt)}`,
     };
   }
-  if (event.activeCount >= event.capacity) {
+  if (getSafeActiveCount(event) >= event.capacity) {
     return {
       phase: 'full',
       canRegister: false,
@@ -108,6 +120,7 @@ export function validateEventInput(params: {
     errors.capacity = 'จำนวนที่นั่งต้องเป็นจำนวนเต็มบวก 1–5,000';
   } else if (
     typeof params.existingActiveCount === 'number' &&
+    Number.isFinite(params.existingActiveCount) &&
     params.capacity < params.existingActiveCount
   ) {
     errors.capacity = `ห้ามลดโควตาต่ำกว่าผู้ลงทะเบียนปัจจุบัน (${params.existingActiveCount} คน)`;

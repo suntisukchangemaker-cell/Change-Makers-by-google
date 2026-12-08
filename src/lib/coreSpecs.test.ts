@@ -311,6 +311,7 @@ describe('System 3: MICE Events, Check-in Window, QR & Calendar (SRS TC-MICE)', 
     expect(getEventPhase(baseEvent, Date.parse('2026-11-25T00:00:00Z')).phase).toBe('upcoming_open');
     expect(getEventPhase(baseEvent, Date.parse('2026-12-10T00:00:00Z')).phase).toBe('open');
     expect(getEventPhase({ ...baseEvent, activeCount: 2 }, Date.parse('2026-12-10T00:00:00Z')).phase).toBe('full');
+    expect(getEventPhase({ ...baseEvent, activeCount: Number.NaN }, Date.parse('2026-12-10T00:00:00Z')).phase).toBe('open');
     expect(getEventPhase(baseEvent, Date.parse('2026-12-20T00:00:00Z')).phase).toBe('closed');
     expect(getEventPhase(baseEvent, Date.parse('2026-12-21T00:00:00Z')).phase).toBe('ended');
     expect(getEventPhase({ ...baseEvent, status: 'cancelled' }).phase).toBe('cancelled');
@@ -751,5 +752,6 @@ describe('News full-text search & 30-minute board chat delete window', () => {
     expect('parentId' in payload).toBe(true);
     expect(payload.parentId).toBeNull();
     expect('authorPhotoURL' in payload).toBe(false);
+    expect(payload.createdAtMs).toBe(Date.parse(msg.createdAt));
   });
 });

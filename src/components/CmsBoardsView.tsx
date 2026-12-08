@@ -25,6 +25,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -32,6 +33,7 @@ import {
   runTransaction,
   setDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import type {
   Board,
@@ -518,7 +520,22 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
     if (permDeleteConfirmName.trim() !== permDeleteBoard.name) return;
     setBoardBusy(true);
     try {
-      await deleteDoc(doc(db, 'boards', permDeleteBoard.id));
+      const boardId = permDeleteBoard.id;
+      // Purge subcollections first: deleting only the board document would
+      // leave messages and read cursors orphaned forever.
+      const messageDocs = (
+        await getDocs(collection(db, 'boards', boardId, 'messages'))
+      ).docs.map((d) => d.ref);
+      const readDocs = (
+        await getDocs(query(collection(db, 'board_reads'), where('boardId', '==', boardId)))
+      ).docs.map((d) => d.ref);
+      const refs = [...messageDocs, ...readDocs];
+      for (let i = 0; i < refs.length; i += 400) {
+        const batch = writeBatch(db);
+        refs.slice(i, i + 400).forEach((ref) => batch.delete(ref));
+        await batch.commit();
+      }
+      await deleteDoc(doc(db, 'boards', boardId));
       setPermDeleteBoard(null);
       setPermDeleteConfirmName('');
     } catch (err) {

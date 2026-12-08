@@ -23,6 +23,7 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDocs,
   limit,
@@ -73,6 +74,10 @@ interface VaultWorkspaceProps {
   onRequireLogin: (returnPath: string) => void;
   onRequireReauth: () => void;
   onAutoIdleSignOut: () => void;
+  /** True while the user's organization memberships are still loading. */
+  orgsLoading?: boolean;
+  /** Increments only after a reauthentication succeeds; used to release the idle lock. */
+  reauthSuccessNonce?: number;
 }
 
 export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
@@ -84,6 +89,8 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
   onRequireLogin,
   onRequireReauth,
   onAutoIdleSignOut,
+  orgsLoading = false,
+  reauthSuccessNonce = 0,
 }) => {
   const isEligible = Boolean(currentUid && activeOrg && isRoleEligibleForVault(orgRole));
   const isLeadOrAdmin = orgRole === 'lead' || orgRole === 'admin';
@@ -112,6 +119,14 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
 
   // Idle lock state (15 minutes per SEC-VAULT-09)
   const [idleLocked, setIdleLocked] = useState(false);
+  // Only a successful reauthentication may release the idle lock: closing the
+  // reauth modal must leave the Vault locked.
+  const reauthBaselineRef = useRef(reauthSuccessNonce);
+  useEffect(() => {
+    if (reauthSuccessNonce === reauthBaselineRef.current) return;
+    reauthBaselineRef.current = reauthSuccessNonce;
+    setIdleLocked(false);
+  }, [reauthSuccessNonce]);
 
   // Modals & forms
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -440,6 +455,16 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     return filterVaultItems(base, searchQuery).sort((a, b) => a.title.localeCompare(b.title));
   }, [items, activeFolder, showTrash, searchQuery]);
 
+  // Never carry a selection or the trash view across folders/tabs: the
+  // selected item may belong to another folder with different permissions.
+  useEffect(() => {
+    setSelectedItemId(null);
+  }, [folderTab, selectedFolderId, showTrash]);
+
+  useEffect(() => {
+    setShowTrash(false);
+  }, [folderTab, selectedFolderId]);
+
   // Filtered Audit Logs for Admin (FR-VAULT-13)
   const filteredAuditLogs = useMemo(() => {
     return auditLogs.filter((l) => {
@@ -479,6 +504,14 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     );
   }
 
+  if (orgsLoading && !isEligible) {
+    return (
+      <div className="mx-auto max-w-lg px-4 py-16 text-center text-sm text-slate-500">
+        กำลังโหลดข้อมูลองค์กรและสิทธิ์ผู้ใช้...
+      </div>
+    );
+  }
+
   if (!isEligible || !activeOrg) {
     return (
       <div className="mx-auto max-w-lg px-4 py-16 text-center">
@@ -504,7 +537,6 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         <button
           type="button"
           onClick={() => {
-            setIdleLocked(false);
             onRequireReauth();
           }}
           className="mt-5 min-h-[44px] rounded-lg bg-blue-600 px-5 text-sm font-semibold text-white"
@@ -960,13 +992,17 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
 
   const handleRestoreItem = async (item: VaultItemMeta) => {
     setErrorMsg(null);
+    if (!isItemRestorable(item)) {
+      setErrorMsg('รายการนี้อยู่ในถังขยะเกิน 30 วันแล้ว จึงกู้คืนไม่ได้');
+      return;
+    }
     try {
       const now = new Date().toISOString();
-      const { deletedAt: _omit, ...rest } = item;
-      await setDoc(
-        doc(db, 'vault_items', item.id),
-        stripUndefined({ ...rest, updatedAt: now, updatedByUid: currentUid })
-      );
+      await updateDoc(doc(db, 'vault_items', item.id), {
+        deletedAt: deleteField(),
+        updatedAt: now,
+        updatedByUid: currentUid,
+      });
       await writeVaultAuditLog({
         orgId: activeOrg.id,
         actorUid: currentUid,
@@ -1732,10 +1768,13 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
           <form
             onSubmit={(e) => void handleSaveItem(e)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="vault-item-modal-title"
             className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold">
+              <h3 id="vault-item-modal-title" className="text-base font-bold">
                 {itemModalMode === 'create'
                   ? 'เพิ่มรายการรหัสผ่าน'
                   : editItemConfirmPending
@@ -1768,8 +1807,9 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             ) : (
               <>
                 <div>
-                  <label className="block text-xs font-semibold">ชื่อรายการ (2–100 ตัวอักษร) *</label>
+                  <label htmlFor="vault-item-title" className="block text-xs font-semibold">ชื่อรายการ (2–100 ตัวอักษร) *</label>
                   <input
+                    id="vault-item-title"
                     type="text"
                     value={itemTitle}
                     onChange={(e) => setItemTitle(e.target.value)}
@@ -1781,8 +1821,9 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">ชื่อผู้ใช้ (Username)</label>
+                  <label htmlFor="vault-item-username" className="block text-xs font-semibold">ชื่อผู้ใช้ (Username)</label>
                   <input
+                    id="vault-item-username"
                     type="text"
                     value={itemUsername}
                     onChange={(e) => setItemUsername(e.target.value)}
@@ -1791,8 +1832,9 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">URL (http:// หรือ https://)</label>
+                  <label htmlFor="vault-item-url" className="block text-xs font-semibold">URL (http:// หรือ https://)</label>
                   <input
+                    id="vault-item-url"
                     type="url"
                     value={itemUrl}
                     onChange={(e) => setItemUrl(e.target.value)}
@@ -1805,12 +1847,13 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">
+                  <label htmlFor="vault-item-password" className="block text-xs font-semibold">
                     {itemModalMode === 'create'
                       ? 'รหัสผ่าน *'
                       : 'รหัสผ่านใหม่ (เว้นว่างหากไม่เปลี่ยน)'}
                   </label>
                   <input
+                    id="vault-item-password"
                     type="password"
                     value={itemPassword}
                     onChange={(e) => setItemPassword(e.target.value)}
@@ -1822,10 +1865,11 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold">
+                  <label htmlFor="vault-item-note" className="block text-xs font-semibold">
                     บันทึกเพิ่มเติม (ไม่เกิน 1,000 ตัวอักษร, เข้ารหัสฝั่งเซิร์ฟเวอร์)
                   </label>
                   <textarea
+                    id="vault-item-note"
                     rows={2}
                     value={itemNote}
                     onChange={(e) => setItemNote(e.target.value)}

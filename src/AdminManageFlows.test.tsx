@@ -1297,6 +1297,36 @@ describe('Admin E2E · HubProjectsView (admin)', () => {
       );
     });
   });
+
+  it('PROJ-05: the last admin cannot be demoted', async () => {
+    const members: OrgMember[] = [
+      {
+        uid: 'usr_admin2',
+        orgId: 'org_alpha',
+        role: 'admin',
+        displayName: 'Admin Two',
+        joinedVia: 'direct_add',
+        joinedAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        uid: 'usr_member',
+        orgId: 'org_alpha',
+        role: 'member',
+        displayName: 'Member Alpha',
+        joinedVia: 'direct_add',
+        joinedAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+    renderProjects({ section: 'team', orgMembers: members });
+
+    const roleSelect = await screen.findByLabelText('สิทธิ์ของ Admin Two');
+    fireEvent.change(roleSelect, { target: { value: 'member' } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/admin คนสุดท้าย/)).toBeTruthy();
+    });
+    expect(fakeDb.docs.has('organizations/org_alpha/members/usr_admin2')).toBe(false);
+  });
 });
 
 describe('Admin E2E · VaultWorkspace item lifecycle', () => {

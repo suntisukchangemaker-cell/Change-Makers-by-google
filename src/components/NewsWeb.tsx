@@ -17,7 +17,7 @@ import {
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import type { CivicEvent, OrgRoleType, Post } from '../types';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, formatTimeHHMM } from '../lib/dateFormat';
-import { canViewEvent, getEventPhase } from '../lib/eventUtils';
+import { canViewEvent, getEventPhase, PDPA_CONSENT_VERSION } from '../lib/eventUtils';
 import {
   POST_CATEGORIES,
   buildPostSearchText,
@@ -115,7 +115,12 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
     setRegisterBusy(true);
     try {
       const priv = await getDoc(doc(db, 'users_private', currentUid));
-      if (!priv.exists() || priv.data()?.pdpaAccepted !== true) {
+      const consent = priv.exists() ? priv.data() : null;
+      if (
+        !consent ||
+        consent.pdpaAccepted !== true ||
+        consent.pdpaVersion !== PDPA_CONSENT_VERSION
+      ) {
         setPdpaEvent(targetEvent);
         return;
       }
@@ -138,7 +143,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
         stripUndefined({
           uid: currentUid,
           pdpaAccepted: true,
-          pdpaVersion: '2026-12-v1',
+          pdpaVersion: PDPA_CONSENT_VERSION,
           pdpaAcceptedAt: now,
           updatedAt: now,
         }),
@@ -578,7 +583,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
                 <p className="font-semibold">ต้องยินยอม PDPA ก่อนลงทะเบียน</p>
                 <p className="mt-1">
-                  ระบบจะบันทึกความยินยอมของคุณ (เวอร์ชัน 2026-12-v1) แล้วดำเนินการลงทะเบียนต่อ
+                  ระบบจะบันทึกความยินยอมของคุณ (เวอร์ชัน {PDPA_CONSENT_VERSION}) แล้วดำเนินการลงทะเบียนต่อ
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button

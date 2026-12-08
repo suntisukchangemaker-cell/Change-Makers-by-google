@@ -205,17 +205,21 @@ class FakeFirestore {
 
   write(path: string, data: FakeData, opts?: { merge?: boolean }): void {
     const resolved: FakeData = {};
+    const deletedKeys: string[] = [];
     for (const [k, v] of Object.entries(data)) {
+      if (v && typeof v === 'object' && (v as FakeData).__deleteField) {
+        deletedKeys.push(k);
+        continue;
+      }
       resolved[k] =
         v && typeof v === 'object' && (v as FakeData).__serverTimestamp
           ? new Date().toISOString()
           : v;
     }
     const existing = this.docs.get(path);
-    this.docs.set(
-      path,
-      opts?.merge && existing ? { ...existing, ...resolved } : resolved
-    );
+    const next = opts?.merge && existing ? { ...existing, ...resolved } : resolved;
+    for (const key of deletedKeys) delete next[key];
+    this.docs.set(path, next);
     this.notify(path);
   }
 

@@ -60,8 +60,10 @@ import {
   canViewEvent,
   generateOpaqueQrToken,
   getEventPhase,
+  getSafeActiveCount,
   isWithinCheckInWindow,
   parseScannedQrToken,
+  PDPA_CONSENT_VERSION,
   validateEventInput,
 } from '../lib/eventUtils';
 import { canViewPostOnNewsWeb, getAllowedFlowStagesForRole, addTagToList, normalizeTagInput, MAX_POST_TAGS } from '../lib/postUtils';
@@ -345,7 +347,12 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     setActionError(null);
     try {
       const privSnap = await getDoc(doc(db, 'users_private', currentUid));
-      if (!privSnap.exists() || privSnap.data()?.pdpaAccepted !== true) {
+      const consent = privSnap.exists() ? privSnap.data() : null;
+      if (
+        !consent ||
+        consent.pdpaAccepted !== true ||
+        consent.pdpaVersion !== PDPA_CONSENT_VERSION
+      ) {
         setPdpaError(null);
         setPdpaPromptEvent(event);
         return;
@@ -371,7 +378,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         stripUndefined({
           uid: currentUid,
           pdpaAccepted: true,
-          pdpaVersion: '2026-12-v1',
+          pdpaVersion: PDPA_CONSENT_VERSION,
           pdpaAcceptedAt: now,
           updatedAt: now,
         }),
@@ -416,7 +423,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           cancelledAt: now,
         });
         tx.update(evRef, {
-          activeCount: Math.max(0, liveEv.activeCount - 1),
+          activeCount: Math.max(0, getSafeActiveCount(liveEv) - 1),
           updatedAt: now,
         });
       });
@@ -470,15 +477,31 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
 
     const now = new Date().toISOString();
     try {
-      await setDoc(
-        doc(db, 'events', event.id, 'registrations', matchedReg.uid),
-        stripUndefined({
-          ...matchedReg,
+      // Transaction: two staff scanning the same pass at once must not both
+      // succeed from a stale roster snapshot.
+      await runTransaction(db, async (tx) => {
+        const regRef = doc(db, 'events', event.id, 'registrations', matchedReg.uid);
+        const regSnap = await tx.get(regRef);
+        if (!regSnap.exists()) {
+          throw new Error('ไม่พบบัตรลงทะเบียนนี้ในระบบ');
+        }
+        const liveReg = regSnap.data() as EventRegistration;
+        if (liveReg.status === 'cancelled') {
+          throw new Error('บัตรนี้ถูกยกเลิกแล้ว ไม่สามารถเช็กอินได้');
+        }
+        if (liveReg.status === 'checked_in') {
+          throw new Error(
+            `เช็กอินแล้วเมื่อ ${formatDateTimeDDMMYYYY(
+              liveReg.checkedInAt || liveReg.createdAt
+            )}`
+          );
+        }
+        tx.update(regRef, {
           status: 'checked_in',
           checkedInAt: now,
           checkedInByUid: currentUid,
-        })
-      );
+        });
+      });
       setManualQrInput('');
       setActionError(null);
       setActionMsg(`เช็กอินสำเร็จ: ${matchedReg.displayName} (${formatDateTimeDDMMYYYY(now)})`);
@@ -700,11 +723,19 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
 
   const handleSaveEvent = async (confirmedNotice = false) => {
     if (!activeOrg || !currentUid) return;
+    if (
+      !activeOrgRole ||
+      (activeOrgRole !== 'editor' && activeOrgRole !== 'lead' && activeOrgRole !== 'admin')
+    ) {
+      setEvFormErrors({ general: 'เฉพาะ editor ขึ้นไปเท่านั้นที่สร้างหรือแก้ไขอีเวนต์ได้' });
+      return;
+    }
     const startAt = fromBangkokDateTimeLocalInput(evStartLocal);
     const endAt = fromBangkokDateTimeLocalInput(evEndLocal);
     const registrationOpenAt = fromBangkokDateTimeLocalInput(evOpenLocal) || new Date().toISOString();
     const registrationCloseAt = fromBangkokDateTimeLocalInput(evCloseLocal) || startAt;
     const capacityNum = Number(evCapacity);
+    const existingActiveCount = editingEvent ? getSafeActiveCount(editingEvent) : undefined;
 
     const validation = validateEventInput({
       title: evTitle,
@@ -717,7 +748,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       capacity: capacityNum,
       registrationOpenAt,
       registrationCloseAt,
-      existingActiveCount: editingEvent?.activeCount,
+      existingActiveCount,
     });
 
     if (!validation.valid) {
@@ -725,12 +756,22 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       return;
     }
 
+    const sameMoment = (a?: string, b?: string) => {
+      const aMs = a ? Date.parse(a) : NaN;
+      const bMs = b ? Date.parse(b) : NaN;
+      if (Number.isFinite(aMs) && Number.isFinite(bMs)) return aMs === bMs;
+      return (a || '') === (b || '');
+    };
     const scheduleOrVenueChanged =
-      editingEvent &&
-      editingEvent.activeCount > 0 &&
-      (editingEvent.startAt !== startAt ||
-        editingEvent.endAt !== endAt ||
-        editingEvent.venueName !== sanitizePlainText(evVenueName));
+      Boolean(editingEvent) &&
+      (existingActiveCount || 0) > 0 &&
+      (!sameMoment(editingEvent!.startAt, startAt) ||
+        !sameMoment(editingEvent!.endAt, endAt) ||
+        !sameMoment(editingEvent!.registrationOpenAt, registrationOpenAt) ||
+        !sameMoment(editingEvent!.registrationCloseAt, registrationCloseAt) ||
+        sanitizePlainText(editingEvent!.venueName) !== sanitizePlainText(evVenueName) ||
+        sanitizePlainText(editingEvent!.venueAddress || '') !==
+          sanitizePlainText(evVenueAddress || ''));
 
     if (scheduleOrVenueChanged && !confirmedNotice) {
       setConfirmScheduleEditModal(true);
@@ -759,7 +800,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         venueAddress: sanitizePlainText(evVenueAddress) || undefined,
         mapUrl: evMapUrl.trim() || undefined,
         capacity: capacityNum,
-        activeCount: editingEvent?.activeCount ?? 0,
+        activeCount: existingActiveCount ?? 0,
         registrationOpenAt,
         registrationCloseAt,
         registrationOpenAtMs: Date.parse(registrationOpenAt),
@@ -775,7 +816,27 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         updatedAt: now,
       };
 
-      await setDoc(doc(db, 'events', id), stripUndefined(payload as unknown as Record<string, unknown>));
+      if (editingEvent) {
+        // Update only editable fields: a full setDoc from an old snapshot
+        // would overwrite remote changes such as activeCount or status.
+        const {
+          activeCount: _activeCount,
+          status: _status,
+          createdAt: _createdAt,
+          createdByUid: _createdByUid,
+          cancelReason: _cancelReason,
+          ...editablePayload
+        } = payload;
+        await updateDoc(
+          doc(db, 'events', id),
+          stripUndefined(editablePayload as unknown as Record<string, unknown>)
+        );
+      } else {
+        await setDoc(
+          doc(db, 'events', id),
+          stripUndefined(payload as unknown as Record<string, unknown>)
+        );
+      }
       setIsCreatingEvent(false);
       setEditingEvent(null);
       setConfirmScheduleEditModal(false);
@@ -990,7 +1051,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       }
 
       const phase = getEventPhase(selectedEvent);
-      const remaining = Math.max(0, selectedEvent.capacity - selectedEvent.activeCount);
+      const remaining = Math.max(0, selectedEvent.capacity - getSafeActiveCount(selectedEvent));
       const isAlreadyRegistered =
         myRegistration && myRegistration.status !== 'cancelled';
       const linkedPosts = posts.filter(
@@ -1266,7 +1327,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   ความยินยอมคุ้มครองข้อมูลส่วนบุคคล (PDPA)
                 </h2>
                 <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  Change makers จะบันทึกชื่อแสดงผลและข้อมูลการเข้าร่วมกิจกรรมของคุณเพื่อออกบัตร QR Pass และตรวจสอบสิทธิ์หน้างานตามนโยบาย PDPA เวอร์ชัน 2026-12-v1 (สามารถยกเลิกการลงทะเบียนได้ก่อนเวลาเริ่มงาน)
+                  Change makers จะบันทึกชื่อแสดงผลและข้อมูลการเข้าร่วมกิจกรรมของคุณเพื่อออกบัตร QR Pass และตรวจสอบสิทธิ์หน้างานตามนโยบาย PDPA เวอร์ชัน {PDPA_CONSENT_VERSION} (สามารถยกเลิกการลงทะเบียนได้ก่อนเวลาเริ่มงาน)
                 </p>
                 {pdpaError && (
                   <p className="rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
@@ -1400,7 +1461,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {visibleEvents.map((ev) => {
               const phase = getEventPhase(ev);
-              const remaining = Math.max(0, ev.capacity - ev.activeCount);
+              const remaining = Math.max(0, ev.capacity - getSafeActiveCount(ev));
               return (
                 <article
                   key={ev.id}
@@ -1502,14 +1563,16 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           </h2>
           <p className="text-xs text-slate-500">องค์กร: {activeOrg.name}</p>
         </div>
-        <button
-          type="button"
-          onClick={openCreateEventForm}
-          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" />
-          สร้างอีเวนต์ใหม่
-        </button>
+        {canPublishEvent && (
+          <button
+            type="button"
+            onClick={openCreateEventForm}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" />
+            สร้างอีเวนต์ใหม่
+          </button>
+        )}
       </div>
 
       {/* Create / Edit Event Form */}
@@ -1533,8 +1596,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold">ชื่อกิจกรรม (5–140 ตัวอักษร) *</label>
+              <label htmlFor="ev-title" className="block text-xs font-semibold">ชื่อกิจกรรม (5–140 ตัวอักษร) *</label>
               <input
+                id="ev-title"
                 type="text"
                 value={evTitle}
                 onChange={(e) => setEvTitle(e.target.value)}
@@ -1544,8 +1608,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold">จำนวนที่นั่งสูงสุด (1–5,000) *</label>
+              <label htmlFor="ev-capacity" className="block text-xs font-semibold">จำนวนที่นั่งสูงสุด (1–5,000) *</label>
               <input
+                id="ev-capacity"
                 type="number"
                 value={evCapacity}
                 onChange={(e) => setEvCapacity(e.target.value)}
@@ -1557,8 +1622,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold">เวลาเริ่มกิจกรรม (เวลาไทย) *</label>
+              <label htmlFor="ev-start" className="block text-xs font-semibold">เวลาเริ่มกิจกรรม (เวลาไทย) *</label>
               <input
+                id="ev-start"
                 type="datetime-local"
                 value={evStartLocal}
                 onChange={(e) => setEvStartLocal(e.target.value)}
@@ -1567,8 +1633,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold">เวลาสิ้นสุดกิจกรรม *</label>
+              <label htmlFor="ev-end" className="block text-xs font-semibold">เวลาสิ้นสุดกิจกรรม *</label>
               <input
+                id="ev-end"
                 type="datetime-local"
                 value={evEndLocal}
                 onChange={(e) => setEvEndLocal(e.target.value)}
@@ -1580,8 +1647,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold">เปิดรับลงทะเบียนตั้งแต่</label>
+              <label htmlFor="ev-open" className="block text-xs font-semibold">เปิดรับลงทะเบียนตั้งแต่</label>
               <input
+                id="ev-open"
                 type="datetime-local"
                 value={evOpenLocal}
                 onChange={(e) => setEvOpenLocal(e.target.value)}
@@ -1590,8 +1658,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold">ปิดรับลงทะเบียนภายใน (ไม่เกินเวลาเริ่ม)</label>
+              <label htmlFor="ev-close" className="block text-xs font-semibold">ปิดรับลงทะเบียนภายใน (ไม่เกินเวลาเริ่ม)</label>
               <input
+                id="ev-close"
                 type="datetime-local"
                 value={evCloseLocal}
                 onChange={(e) => setEvCloseLocal(e.target.value)}
@@ -1603,8 +1672,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold">สถานที่ *</label>
+              <label htmlFor="ev-venue" className="block text-xs font-semibold">สถานที่ *</label>
               <input
+                id="ev-venue"
                 type="text"
                 value={evVenueName}
                 onChange={(e) => setEvVenueName(e.target.value)}
@@ -1616,8 +1686,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold">ลิงก์แผนที่ (https://...)</label>
+              <label htmlFor="ev-map" className="block text-xs font-semibold">ลิงก์แผนที่ (https://...)</label>
               <input
+                id="ev-map"
                 type="url"
                 value={evMapUrl}
                 onChange={(e) => setEvMapUrl(e.target.value)}
@@ -1922,7 +1993,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         const actualActiveCount = roster.filter(
           (r) => r.status === 'registered' || r.status === 'checked_in'
         ).length;
-        const countMismatch = actualActiveCount !== targetManageEvent.activeCount;
+        const countMismatch = actualActiveCount !== getSafeActiveCount(targetManageEvent);
         return (
         <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
@@ -1931,7 +2002,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                 รายชื่อผู้ลงทะเบียน & เช็กอิน: {targetManageEvent.title}
               </h3>
               <p className="text-xs text-slate-500">
-                ลงทะเบียน {targetManageEvent.activeCount}/{targetManageEvent.capacity} คน · รายชื่อใช้งานจริง {actualActiveCount} คน
+                ลงทะเบียน {getSafeActiveCount(targetManageEvent)}/{targetManageEvent.capacity} คน · รายชื่อใช้งานจริง {actualActiveCount} คน
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1968,7 +2039,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
           </div>
 
-          {canUserStaffCheckIn(targetManageEvent, currentUid, activeOrgRole) && (
+          {canUserStaffCheckIn(targetManageEvent, currentUid, orgRoleMap[targetManageEvent.orgId] || null) && (
             <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/60 p-4 dark:border-blue-900/50 dark:bg-blue-950/20">
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -2040,7 +2111,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                           สถานะ: {r.status} · ลงทะเบียน {formatDateTimeDDMMYYYY(r.createdAt)}
                         </p>
                       </div>
-                      {canUserStaffCheckIn(targetManageEvent, currentUid, activeOrgRole) &&
+                      {canUserStaffCheckIn(targetManageEvent, currentUid, orgRoleMap[targetManageEvent.orgId] || null) &&
                         r.status === 'registered' && (
                           <button
                             type="button"
@@ -2076,7 +2147,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                 <span>{ev.status === 'cancelled' ? 'ยกเลิกแล้ว' : 'ตามกำหนด'}</span>
                 <span>·</span>
                 <span className="tabular-nums">
-                  {ev.activeCount}/{ev.capacity} ที่นั่ง
+                  {getSafeActiveCount(ev)}/{ev.capacity} ที่นั่ง
                 </span>
               </div>
               <h3 className="mt-1 truncate text-base font-bold text-slate-900 dark:text-slate-100">

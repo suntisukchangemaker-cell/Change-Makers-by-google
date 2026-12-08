@@ -15,7 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { deleteDoc, doc, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteDoc, deleteField, doc, setDoc, updateDoc } from 'firebase/firestore';
 import type {
   OrgInvite,
   OrgMember,
@@ -79,6 +79,8 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
 }) => {
   const isLeadOrAdmin = orgRole === 'lead' || orgRole === 'admin';
   const isAdmin = orgRole === 'admin';
+  const isOrgTeamStaff = orgRole !== 'web_member';
+  const adminCount = orgMembers.filter((m) => m.role === 'admin').length;
 
   // Project & Task creation state
   const [projTitle, setProjTitle] = useState('');
@@ -136,6 +138,10 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     e.preventDefault();
     setProjErr(null);
     setProjMsg(null);
+    if (!isOrgTeamStaff) {
+      setProjErr('เฉพาะสมาชิกองค์กรขึ้นไปเท่านั้นที่สร้างโครงการได้');
+      return;
+    }
     const clean = sanitizePlainText(projTitle);
     if (clean.length < 2) {
       setProjErr('ชื่อโครงการต้องมีความยาวอย่างน้อย 2 ตัวอักษร');
@@ -176,12 +182,22 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     if (!activeProjectId) return;
     setProjErr(null);
     setProjMsg(null);
+    if (!isOrgTeamStaff) {
+      setProjErr('เฉพาะสมาชิกองค์กรขึ้นไปเท่านั้นที่สร้างงานย่อยได้');
+      return;
+    }
     const clean = sanitizePlainText(taskTitle);
     if (!clean) {
       setProjErr('กรุณาระบุชื่องานย่อย');
       return;
     }
-    if (taskStart && taskEnd && taskEnd < taskStart) {
+    const taskStartMs = taskStart ? Date.parse(taskStart) : NaN;
+    const taskEndMs = taskEnd ? Date.parse(taskEnd) : NaN;
+    if (
+      Number.isFinite(taskStartMs) &&
+      Number.isFinite(taskEndMs) &&
+      taskEndMs < taskStartMs
+    ) {
       setProjErr('วันสิ้นสุดต้องไม่มาก่อนวันเริ่ม');
       return;
     }
@@ -228,15 +244,15 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
 
   const handleToggleTaskStatus = async (task: ProjectTask, nextStatus: ProjectTask['status']) => {
     setProjErr(null);
+    if (!isOrgTeamStaff) {
+      setProjErr('ไม่มีสิทธิ์แก้ไขสถานะงาน');
+      return;
+    }
     try {
-      await setDoc(
-        doc(db, 'projects', task.projectId, 'tasks', task.id),
-        stripUndefined({
-          ...task,
-          status: nextStatus,
-          updatedAt: new Date().toISOString(),
-        })
-      );
+      await updateDoc(doc(db, 'projects', task.projectId, 'tasks', task.id), {
+        status: nextStatus,
+        updatedAt: new Date().toISOString(),
+      });
     } catch (err) {
       setProjErr(err instanceof Error ? err.message : 'ไม่สามารถอัปเดตสถานะงานได้');
     }
@@ -258,12 +274,22 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     e.preventDefault();
     if (!editingTask) return;
     setEditTaskErr(null);
+    if (!isOrgTeamStaff) {
+      setEditTaskErr('ไม่มีสิทธิ์แก้ไขงาน');
+      return;
+    }
     const clean = sanitizePlainText(editTaskTitle);
     if (!clean) {
       setEditTaskErr('กรุณาระบุชื่องานย่อย');
       return;
     }
-    if (editTaskStart && editTaskEnd && editTaskEnd < editTaskStart) {
+    const editStartMs = editTaskStart ? Date.parse(editTaskStart) : NaN;
+    const editEndMs = editTaskEnd ? Date.parse(editTaskEnd) : NaN;
+    if (
+      Number.isFinite(editStartMs) &&
+      Number.isFinite(editEndMs) &&
+      editEndMs < editStartMs
+    ) {
       setEditTaskErr('วันสิ้นสุดต้องไม่มาก่อนวันเริ่ม');
       return;
     }
@@ -272,22 +298,22 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     );
     setProjBusy(true);
     try {
-      const updated: ProjectTask = {
-        ...editingTask,
-        title: clean,
-        description: sanitizePlainText(editTaskDesc) || undefined,
-        status: editTaskStatus,
-        priority: editTaskPriority,
-        assigneeIds: validAssignees.length > 0 ? validAssignees : undefined,
-        assigneeNames:
-          validAssignees.length > 0 ? resolveAssigneeNames(validAssignees) : undefined,
-        startDate: editTaskStart || undefined,
-        endDate: editTaskEnd || undefined,
-        updatedAt: new Date().toISOString(),
-      };
-      await setDoc(
+      // Update only the edited fields: a full setDoc from an old snapshot
+      // would overwrite newer changes made by other members.
+      await updateDoc(
         doc(db, 'projects', editingTask.projectId, 'tasks', editingTask.id),
-        stripUndefined(updated as unknown as Record<string, unknown>)
+        stripUndefined({
+          title: clean,
+          description: sanitizePlainText(editTaskDesc) || deleteField(),
+          status: editTaskStatus,
+          priority: editTaskPriority,
+          assigneeIds: validAssignees.length > 0 ? validAssignees : deleteField(),
+          assigneeNames:
+            validAssignees.length > 0 ? resolveAssigneeNames(validAssignees) : deleteField(),
+          startDate: editTaskStart || deleteField(),
+          endDate: editTaskEnd || deleteField(),
+          updatedAt: new Date().toISOString(),
+        })
       );
       setEditingTask(null);
       setProjMsg(`บันทึกการแก้ไขงาน "${clean}" แล้ว`);
@@ -300,6 +326,10 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
 
   const handleDeleteTask = async (task: ProjectTask) => {
     setProjErr(null);
+    if (!isOrgTeamStaff) {
+      setProjErr('ไม่มีสิทธิ์ลบงาน');
+      return;
+    }
     setProjBusy(true);
     try {
       await deleteDoc(doc(db, 'projects', task.projectId, 'tasks', task.id));
@@ -384,14 +414,22 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     if (!isAdmin) return;
     setTeamErr(null);
     setTeamMsg(null);
+    if (member.uid === activeOrg.ownerUid) {
+      setTeamErr('ไม่สามารถเปลี่ยนสิทธิ์ผู้ก่อตั้งองค์กรได้');
+      return;
+    }
+    if (member.uid === currentUid) {
+      setTeamErr('ไม่สามารถเปลี่ยนสิทธิ์ของบัญชีตนเองได้');
+      return;
+    }
+    if (member.role === 'admin' && nextRole !== 'admin' && adminCount <= 1) {
+      setTeamErr('ไม่สามารถลดสิทธิ์ admin คนสุดท้ายได้ ต้องมี admin อย่างน้อย 1 คน');
+      return;
+    }
     try {
-      await setDoc(
-        doc(db, 'organizations', activeOrg.id, 'members', member.uid),
-        stripUndefined({
-          ...member,
-          role: nextRole,
-        })
-      );
+      await updateDoc(doc(db, 'organizations', activeOrg.id, 'members', member.uid), {
+        role: nextRole,
+      });
       setTeamMsg(`อัปเดตสิทธิ์ของ ${member.displayName || member.uid} เป็น ${nextRole} แล้ว`);
     } catch (err) {
       setTeamErr(err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนสิทธิ์สมาชิกได้');
@@ -402,6 +440,11 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     if (!isAdmin) return;
     if (member.uid === currentUid || member.uid === activeOrg.ownerUid) {
       setTeamErr('ไม่สามารถลบผู้ก่อตั้งองค์กรหรือบัญชีตนเองได้');
+      setRemoveMemberTarget(null);
+      return;
+    }
+    if (member.role === 'admin' && adminCount <= 1) {
+      setTeamErr('ไม่สามารถลบ admin คนสุดท้ายได้ ต้องมี admin อย่างน้อย 1 คน');
       setRemoveMemberTarget(null);
       return;
     }
@@ -799,8 +842,9 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
         className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-900"
       >
         <div className="sm:col-span-2">
-          <label className="block text-xs font-semibold">สร้างโครงการใหม่</label>
+          <label htmlFor="project-title" className="block text-xs font-semibold">สร้างโครงการใหม่</label>
           <input
+            id="project-title"
             type="text"
             value={projTitle}
             onChange={(e) => setProjTitle(e.target.value)}
@@ -809,8 +853,9 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
           />
         </div>
         <div>
-          <label className="block text-xs font-semibold">หมวด</label>
+          <label htmlFor="project-category" className="block text-xs font-semibold">หมวด</label>
           <input
+            id="project-category"
             type="text"
             value={projCategory}
             onChange={(e) => setProjCategory(e.target.value)}
@@ -881,6 +926,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
           >
             <input
               type="text"
+              aria-label="ชื่องานย่อยใหม่"
               value={taskTitle}
               onChange={(e) => setTaskTitle(e.target.value)}
               placeholder="ชื่องานย่อย (ProjectTask)..."

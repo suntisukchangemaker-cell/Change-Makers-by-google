@@ -173,5 +173,9 @@ export function boardMessageWritePayload(msg: BoardMessage): Record<string, unkn
   for (const [key, value] of Object.entries(msg)) {
     if (value !== undefined) payload[key] = value;
   }
+  // Numeric copy of createdAt so Firestore rules can enforce the 30-minute
+  // edit/delete window server-side (rules cannot parse ISO strings).
+  const createdMs = Date.parse(msg.createdAt);
+  if (Number.isFinite(createdMs)) payload.createdAtMs = createdMs;
   return payload;
 }

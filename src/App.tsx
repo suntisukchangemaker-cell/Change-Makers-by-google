@@ -340,10 +340,12 @@ export default function App() {
   // Auth / Reauth Modal & Return-to-URL
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authReauthOnly, setAuthReauthOnly] = useState(false);
+  const [reauthSuccessNonce, setReauthSuccessNonce] = useState(0);
   const [pendingReturnPath, setPendingReturnPath] = useState<string | null>(null);
 
   // Multi-Org State
   const [joinedOrgs, setJoinedOrgs] = useState<JoinedOrgEntry[]>([]);
+  const [orgsLoaded, setOrgsLoaded] = useState(false);
   const [activeOrgId, setActiveOrgId] = useState<string>('');
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
   const orgDropdownRef = useRef<HTMLDivElement | null>(null);
@@ -603,8 +605,10 @@ export default function App() {
     if (!currentUser) {
       setJoinedOrgs([]);
       setActiveOrgId('');
+      setOrgsLoaded(true);
       return;
     }
+    setOrgsLoaded(false);
 
     const q = query(collectionGroup(db, 'members'), where('uid', '==', currentUser.uid));
     const unsub = onSnapshot(
@@ -694,8 +698,9 @@ export default function App() {
         } else {
           setActiveOrgId('');
         }
+        setOrgsLoaded(true);
       },
-      () => undefined
+      () => setOrgsLoaded(true)
     );
 
     return () => unsub();
@@ -1156,7 +1161,28 @@ export default function App() {
 
     try {
       await runTransaction(db, async (tx) => {
-        const memberRef = doc(db, 'organizations', inviteDoc.orgId, 'members', currentUser.uid);
+        // Re-read the invite inside the transaction: a link revoked or
+        // expired after the page loaded must not let anyone join.
+        const inviteRef = doc(db, 'org_invites', code);
+        const inviteSnap = await tx.get(inviteRef);
+        if (!inviteSnap.exists()) {
+          throw new Error('ลิงก์เชิญไม่ถูกต้องหรือถูกลบแล้ว');
+        }
+        const liveInvite = inviteSnap.data() as OrgInvite;
+        if (!liveInvite.isActive) {
+          throw new Error('ลิงก์เชิญนี้ถูกปิดใช้งานแล้ว');
+        }
+        const expiresAtMs =
+          typeof liveInvite.expiresAtMs === 'number'
+            ? liveInvite.expiresAtMs
+            : liveInvite.expiresAt
+            ? Date.parse(liveInvite.expiresAt)
+            : NaN;
+        if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
+          throw new Error('ลิงก์เชิญนี้หมดอายุแล้ว');
+        }
+
+        const memberRef = doc(db, 'organizations', liveInvite.orgId, 'members', currentUser.uid);
         const existingMember = await tx.get(memberRef);
         const roleRef = doc(db, 'org_roles', currentUser.uid);
         const roleSnap = await tx.get(roleRef);
@@ -1166,9 +1192,9 @@ export default function App() {
             memberRef,
             stripUndefined({
               uid: currentUser.uid,
-              orgId: inviteDoc.orgId,
-              orgName: inviteDoc.orgName,
-              role: inviteDoc.defaultRole || 'member',
+              orgId: liveInvite.orgId,
+              orgName: liveInvite.orgName,
+              role: liveInvite.defaultRole || 'member',
               displayName: currentUser.displayName,
               email: userEmail || undefined,
               joinedVia: 'invite_link',
@@ -1763,6 +1789,8 @@ export default function App() {
                   onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
                   onRequireReauth={handleRequireReauth}
                   onAutoIdleSignOut={() => void handleSignOut()}
+                  orgsLoading={!orgsLoaded}
+                  reauthSuccessNonce={reauthSuccessNonce}
                 />
               </Suspense>
             )}
@@ -1904,6 +1932,7 @@ export default function App() {
           reauthOnly={authReauthOnly}
           onReauthSuccess={() => {
             setAuthReauthOnly(false);
+            setReauthSuccessNonce((n) => n + 1);
           }}
         />
       </div>

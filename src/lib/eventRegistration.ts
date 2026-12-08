@@ -1,7 +1,7 @@
 import { doc, runTransaction } from 'firebase/firestore';
 import type { CivicEvent, EventRegistration } from '../types';
 import { db } from './firebase';
-import { generateOpaqueQrToken, getEventPhase } from './eventUtils';
+import { generateOpaqueQrToken, getEventPhase, getSafeActiveCount } from './eventUtils';
 
 /**
  * Atomic public registration (FR-MICE-04/05): re-checks the live event phase,
@@ -35,7 +35,7 @@ export async function registerForEvent(params: {
         throw new Error('คุณได้ลงทะเบียนกิจกรรมนี้แล้ว (1 คนต่อ 1 อีเวนต์)');
       }
     }
-    if (liveEv.activeCount >= liveEv.capacity) {
+    if (getSafeActiveCount(liveEv) >= liveEv.capacity) {
       throw new Error('ที่นั่งเต็มแล้ว');
     }
 
@@ -50,7 +50,7 @@ export async function registerForEvent(params: {
     };
     tx.set(regRef, nextReg);
     tx.update(evRef, {
-      activeCount: liveEv.activeCount + 1,
+      activeCount: getSafeActiveCount(liveEv) + 1,
       updatedAt: now,
     });
   });

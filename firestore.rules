@@ -291,7 +291,7 @@ service cloud.firestore {
 
     function isValidBoardMessage(data, messageId, boardId) {
       return data.keys().hasAll(['id', 'orgId', 'boardId', 'parentId', 'authorUid', 'authorName', 'authorRole', 'body', 'replyCount', 'createdAt'])
-        && data.keys().hasOnly(['id', 'orgId', 'boardId', 'parentId', 'authorUid', 'authorName', 'authorPhotoURL', 'authorRole', 'body', 'links', 'replyCount', 'lastReplyAt', 'createdAt', 'editedAt', 'deletedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'boardId', 'parentId', 'authorUid', 'authorName', 'authorPhotoURL', 'authorRole', 'body', 'links', 'replyCount', 'lastReplyAt', 'createdAt', 'createdAtMs', 'editedAt', 'deletedAt'])
         && data.id == messageId && data.boardId == boardId
         && isValidId(data.id) && isValidId(data.boardId) && isValidId(data.orgId)
         && (data.parentId == null || isValidId(data.parentId))
@@ -304,6 +304,7 @@ service cloud.firestore {
         && data.replyCount is int && data.replyCount >= 0
         && (!('lastReplyAt' in data) || (data.lastReplyAt is string && data.lastReplyAt.size() <= 60))
         && data.createdAt is string && data.createdAt.size() <= 60
+        && (!('createdAtMs' in data) || (data.createdAtMs is int && data.createdAtMs >= 0))
         && (!('editedAt' in data) || (data.editedAt is string && data.editedAt.size() <= 60))
         && (!('deletedAt' in data) || (data.deletedAt is string && data.deletedAt.size() <= 60));
     }
@@ -796,7 +797,11 @@ service cloud.firestore {
           && (
             (
               existing().authorUid == request.auth.uid &&
-              get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'active'
+              get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'active' &&
+              (
+                !('createdAtMs' in existing()) ||
+                request.time.toMillis() <= existing().createdAtMs + 1800000
+              )
             ) ||
             (
               isOrgLeadOrAdmin(existing().orgId) &&
@@ -810,11 +815,25 @@ service cloud.firestore {
           );
         allow delete: if isValidId(boardId) && isValidId(messageId)
           && isOrgTeamStaff(existing().orgId)
-          && get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'active'
-          && existing().replyCount == 0
           && (
-            existing().authorUid == request.auth.uid ||
-            isOrgLeadOrAdmin(existing().orgId)
+            (
+              get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'active'
+              && existing().replyCount == 0
+              && (
+                (
+                  existing().authorUid == request.auth.uid &&
+                  (
+                    !('createdAtMs' in existing()) ||
+                    request.time.toMillis() <= existing().createdAtMs + 1800000
+                  )
+                ) ||
+                isOrgLeadOrAdmin(existing().orgId)
+              )
+            ) ||
+            (
+              get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'archived' &&
+              isOrgAdmin(existing().orgId)
+            )
           );
       }
     }
@@ -826,7 +845,8 @@ service cloud.firestore {
         && isValidBoardRead(incoming(), readId)
         && incoming().uid == request.auth.uid
         && isOrgTeamStaff(incoming().orgId);
-      allow delete: if isValidLongId(readId) && isSignedIn() && existing().uid == request.auth.uid;
+      allow delete: if isValidLongId(readId) && isSignedIn()
+        && (existing().uid == request.auth.uid || isOrgAdmin(existing().orgId));
     }
 
     // 7. System 3: MICE Events & Registrations

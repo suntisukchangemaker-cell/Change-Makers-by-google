@@ -103,7 +103,11 @@ afterEach(() => {
 
 describe('News post → linked event registration', () => {
   it('registers the reader for the linked event from the post page', async () => {
-    fakeDb.seed('users_private/usr_admin', { uid: 'usr_admin', pdpaAccepted: true });
+    fakeDb.seed('users_private/usr_admin', {
+      uid: 'usr_admin',
+      pdpaAccepted: true,
+      pdpaVersion: '2026-12-v1',
+    });
 
     renderArticle();
     fireEvent.click(await screen.findByRole('button', { name: 'ลงทะเบียนเข้าร่วมฟรี' }));
