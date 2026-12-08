@@ -1,5 +1,5 @@
-import React from 'react';
-import { ExternalLink } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ExternalLink, ImageOff } from 'lucide-react';
 import type { PostBlock } from '../types';
 import { tokenizeInlineRichText } from '../lib/postContentParser';
 import { isSafeHttpUrl, isSafeImageUrl, sanitizePlainText } from '../lib/sanitize';
@@ -36,6 +36,135 @@ const InlineRichText: React.FC<{ text?: string }> = ({ text }) => {
     </>
   );
 };
+
+function resolveImageSrc(raw?: string | null): string {
+  const value = (raw || '').trim();
+  if (!value) return '';
+  if (value.startsWith('/') || value.startsWith('data:') || /^https?:\/\//i.test(value)) {
+    return value;
+  }
+  // Only bare filenames / relative paths become public news-images; anything with
+  // a scheme, protocol-relative prefix, or traversal is left for the safety check.
+  if (value.includes(':') || value.startsWith('//') || value.includes('..') || value.includes('\\')) {
+    return value;
+  }
+  return `/news-images/${value.replace(/^\.?\//, '')}`;
+}
+
+const ImageBlock: React.FC<{ block: PostBlock }> = ({ block }) => {
+  const [failed, setFailed] = useState(false);
+  const imageUrl = resolveImageSrc(block.imageUrl);
+  // A replaced image keeps the same block id: retry when its URL changes.
+  useEffect(() => setFailed(false), [imageUrl]);
+  const safe = isSafeImageUrl(imageUrl);
+  const alt = block.isDecorative ? '' : sanitizePlainText(block.altText);
+  const showImage = safe && !failed;
+
+  return (
+    <figure className="my-5 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
+      {showImage ? (
+        <img
+          src={imageUrl}
+          alt={alt}
+          className="h-auto w-full object-cover"
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <div
+          className="flex items-center justify-center gap-2 bg-slate-100 px-4 py-10 text-sm text-slate-500 dark:bg-slate-900 dark:text-slate-400"
+          role={block.isDecorative ? undefined : 'img'}
+          aria-label={block.isDecorative ? undefined : alt || 'รูปภาพไม่สามารถแสดงผลได้'}
+        >
+          <ImageOff className="h-5 w-5 shrink-0" />
+          <span>ไม่สามารถแสดงรูปภาพได้</span>
+        </div>
+      )}
+      {!block.isDecorative && block.altText && (
+        <figcaption className="bg-slate-50 px-4 py-2 text-xs text-slate-500 dark:bg-slate-900 dark:text-slate-400">
+          {sanitizePlainText(block.altText)}
+        </figcaption>
+      )}
+    </figure>
+  );
+};
+
+const MD_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+
+function renderParagraphWithImages(block: PostBlock) {
+  const text = block.text || '';
+  MD_IMAGE_RE.lastIndex = 0;
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let imgIndex = 0;
+  while ((match = MD_IMAGE_RE.exec(text)) !== null) {
+    const before = text.slice(last, match.index);
+    if (before.trim()) {
+      parts.push(
+        <p
+          key={`${block.id}_t${imgIndex}`}
+          className="my-4 whitespace-pre-line text-base leading-[1.8] text-slate-700 dark:text-slate-300"
+        >
+          <InlineRichText text={before} />
+        </p>
+      );
+    }
+    const altText = match[1].trim();
+    const imageUrl = match[2].trim();
+    if (isSafeImageUrl(resolveImageSrc(imageUrl)) || isSafeImageUrl(imageUrl)) {
+      parts.push(
+        <ImageBlock
+          key={`${block.id}_img${imgIndex}`}
+          block={{
+            id: `${block.id}_img${imgIndex}`,
+            type: 'image',
+            imageUrl,
+            altText,
+            isDecorative: altText.length === 0,
+          }}
+        />
+      );
+    } else {
+      parts.push(
+        <p
+          key={`${block.id}_raw${imgIndex}`}
+          className="my-4 whitespace-pre-line text-base leading-[1.8] text-slate-700 dark:text-slate-300"
+        >
+          <InlineRichText text={match[0]} />
+        </p>
+      );
+    }
+    last = match.index + match[0].length;
+    imgIndex += 1;
+  }
+
+  if (imgIndex === 0) {
+    return (
+      <p
+        key={block.id}
+        className="my-4 whitespace-pre-line text-base leading-[1.8] text-slate-700 dark:text-slate-300"
+      >
+        <InlineRichText text={block.text} />
+      </p>
+    );
+  }
+
+  const tail = text.slice(last);
+  if (tail.trim()) {
+    parts.push(
+      <p
+        key={`${block.id}_tail`}
+        className="my-4 whitespace-pre-line text-base leading-[1.8] text-slate-700 dark:text-slate-300"
+      >
+        <InlineRichText text={tail} />
+      </p>
+    );
+  }
+
+  return <React.Fragment key={block.id}>{parts}</React.Fragment>;
+}
 
 export function renderSafePostBlock(block: PostBlock) {
   if (block.type === 'heading2') {
@@ -103,34 +232,9 @@ export function renderSafePostBlock(block: PostBlock) {
     );
   }
   if (block.type === 'image') {
-    if (!isSafeImageUrl(block.imageUrl)) return null;
-    return (
-      <figure
-        key={block.id}
-        className="my-5 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800"
-      >
-        <img
-          src={block.imageUrl}
-          alt={block.isDecorative ? '' : sanitizePlainText(block.altText)}
-          className="h-auto w-full object-cover"
-          loading="lazy"
-        />
-        {!block.isDecorative && block.altText && (
-          <figcaption className="bg-slate-50 px-4 py-2 text-xs text-slate-500 dark:bg-slate-900 dark:text-slate-400">
-            {sanitizePlainText(block.altText)}
-          </figcaption>
-        )}
-      </figure>
-    );
+    return <ImageBlock key={block.id} block={block} />;
   }
-  return (
-    <p
-      key={block.id}
-      className="my-4 whitespace-pre-line text-base leading-[1.8] text-slate-700 dark:text-slate-300"
-    >
-      <InlineRichText text={block.text} />
-    </p>
-  );
+  return renderParagraphWithImages(block);
 }
 
 export const PostBodyRenderer: React.FC<{ blocks: PostBlock[] }> = ({ blocks }) => {

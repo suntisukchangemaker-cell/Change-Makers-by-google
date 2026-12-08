@@ -53,6 +53,25 @@
   display: none;
 }
 
+@keyframes save-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.9);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(0) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-save-pop {
+  animation: save-pop 0.25s ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

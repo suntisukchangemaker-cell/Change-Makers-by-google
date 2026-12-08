@@ -103,6 +103,8 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
   const [audienceLabel, setAudienceLabel] = useState(AUDIENCE_LABELS[0]);
   const [coverImage, setCoverImage] = useState('');
   const [coverCaption, setCoverCaption] = useState('');
+  const [coverUploading, setCoverUploading] = useState(false);
+  const [inlineUploading, setInlineUploading] = useState(false);
   const [bodyText, setBodyText] = useState('');
   const [inlineImages, setInlineImages] = useState<InlineImageAttachment[]>([]);
   const [showLinkInserter, setShowLinkInserter] = useState(false);
@@ -111,6 +113,11 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
   const [linkInsertError, setLinkInsertError] = useState<string | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+  // Monotonic slot allocator: assigned synchronously so overlapping uploads can
+  // never produce two images with the same `[[รูปที่ N]]` marker.
+  const nextInlineSlotRef = useRef(1);
+  const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
+  const [replacingInlineId, setReplacingInlineId] = useState<string | null>(null);
   const body = useMemo(
     () => parseArticleTextToBlocks(bodyText, inlineImages),
     [bodyText, inlineImages]
@@ -124,6 +131,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [saveFlashAt, setSaveFlashAt] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [confirmLeaveModal, setConfirmLeaveModal] = useState(false);
@@ -180,6 +188,8 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     setCoverCaption('');
     setBodyText('');
     setInlineImages([]);
+    nextInlineSlotRef.current = 1;
+    setReplacingInlineId(null);
     setShowLinkInserter(false);
     setLinkInsertUrl('');
     setLinkInsertLabel('');
@@ -207,6 +217,9 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     const hydrated = postBlocksToEditorState(post.body || []);
     setBodyText(hydrated.bodyText);
     setInlineImages(hydrated.inlineImages);
+    nextInlineSlotRef.current =
+      hydrated.inlineImages.reduce((max, img) => Math.max(max, img.slot), 0) + 1;
+    setReplacingInlineId(null);
     setShowLinkInserter(false);
     setLinkInsertUrl('');
     setLinkInsertLabel('');
@@ -402,6 +415,9 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
           ? `บันทึกร่างอัตโนมัติแล้ว (${formatDateTimeDDMMYYYY(now)})`
           : 'บันทึกโพสต์เรียบร้อยแล้ว'
       );
+      if (!options.isAutoSave) {
+        setSaveFlashAt(Date.now());
+      }
       return true;
     } catch (err) {
       setFieldErrors({
@@ -428,11 +444,29 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     return () => window.clearInterval(timer);
   }, [isCreating, editingPostId, dirty, flowStage, reviewRequested]);
 
+  // Auto-dismiss the save banner and the button-side "saved" flash so stale
+  // success messages never linger while the user keeps editing.
+  useEffect(() => {
+    if (!statusMessage) return;
+    const timer = window.setTimeout(() => setStatusMessage(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [statusMessage]);
+
+  useEffect(() => {
+    if (saveFlashAt === null) return;
+    const timer = window.setTimeout(() => setSaveFlashAt(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [saveFlashAt]);
+
   const handleCoverUpload = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || coverUploading) return;
+    setCoverUploading(true);
     setFieldErrors((prev) => ({ ...prev, coverImage: '' }));
     try {
       const url = await uploadMediaImage({ orgId: activeOrg.id, file, mode: 'cover' });
+      if (typeof url !== 'string' || !url.startsWith('https://')) {
+        throw new Error('ระบบอัปโหลดส่ง URL รูปภาพไม่ถูกต้อง');
+      }
       setCoverImage(url);
       setDirty(true);
     } catch (err) {
@@ -441,6 +475,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
         coverImage: err instanceof Error ? err.message : 'อัปโหลดรูปไม่สำเร็จ',
       }));
     } finally {
+      setCoverUploading(false);
       if (coverInputRef.current) coverInputRef.current.value = '';
     }
   };
@@ -453,23 +488,45 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     setDirty(true);
   };
 
+  /**
+   * Inserts text at the current selection using a functional state update, so
+   * async callers (e.g. after an image upload finishes) never overwrite text the
+   * user typed while the upload was in flight.
+   */
   const insertTextAtCursor = (
     snippet: string,
     selectRangeWithinSnippet?: { start: number; end: number }
   ) => {
     const el = bodyTextareaRef.current;
-    const start = el ? el.selectionStart ?? bodyText.length : bodyText.length;
-    const end = el ? el.selectionEnd ?? bodyText.length : bodyText.length;
-    const nextText = `${bodyText.slice(0, start)}${snippet}${bodyText.slice(end)}`;
-    setBodyText(nextText);
+    const start = el ? el.selectionStart ?? 0 : 0;
+    const end = el ? el.selectionEnd ?? 0 : 0;
+
+    setBodyText((prev) => {
+      const safeStart = Math.min(start, prev.length);
+      const safeEnd = Math.min(Math.max(end, safeStart), prev.length);
+      pendingSelectionRef.current = selectRangeWithinSnippet
+        ? {
+            start: safeStart + selectRangeWithinSnippet.start,
+            end: safeStart + selectRangeWithinSnippet.end,
+          }
+        : {
+            start: safeStart + snippet.length,
+            end: safeStart + snippet.length,
+          };
+      return `${prev.slice(0, safeStart)}${snippet}${prev.slice(safeEnd)}`;
+    });
     setDirty(true);
 
     window.requestAnimationFrame(() => {
-      if (!bodyTextareaRef.current) return;
+      const sel = pendingSelectionRef.current;
+      if (!bodyTextareaRef.current || !sel) return;
+      pendingSelectionRef.current = null;
       bodyTextareaRef.current.focus();
-      const selStart = selectRangeWithinSnippet ? start + selectRangeWithinSnippet.start : start + snippet.length;
-      const selEnd = selectRangeWithinSnippet ? start + selectRangeWithinSnippet.end : start + snippet.length;
-      bodyTextareaRef.current.setSelectionRange(selStart, selEnd);
+      const max = bodyTextareaRef.current.value.length;
+      bodyTextareaRef.current.setSelectionRange(
+        Math.min(sel.start, max),
+        Math.min(sel.end, max)
+      );
     });
   };
 
@@ -592,8 +649,16 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     setLinkInsertError(null);
   };
 
+  const uploadInlineFile = async (file: File): Promise<string> => {
+    const url = await uploadMediaImage({ orgId: activeOrg.id, file, mode: 'inline' });
+    if (typeof url !== 'string' || !/^https:\/\//.test(url)) {
+      throw new Error('ระบบอัปโหลดส่ง URL รูปภาพไม่ถูกต้อง');
+    }
+    return url;
+  };
+
   const handleUploadInlineImage = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || inlineUploading) return;
     if (inlineImages.length >= MAX_INLINE_IMAGES) {
       setFieldErrors((prev) => ({
         ...prev,
@@ -601,30 +666,55 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
       }));
       return;
     }
+    // Reserve the slot synchronously, before awaiting the upload.
+    const slot = nextInlineSlotRef.current;
+    nextInlineSlotRef.current += 1;
+    setInlineUploading(true);
     setFieldErrors((prev) => ({ ...prev, body: '' }));
     try {
-      const url = await uploadMediaImage({ orgId: activeOrg.id, file, mode: 'inline' });
-      const nextSlot = inlineImages.reduce((max, img) => Math.max(max, img.slot), 0) + 1;
+      const url = await uploadInlineFile(file);
       const newImage: InlineImageAttachment = {
-        slot: nextSlot,
-        id: `img_${Date.now()}_${nextSlot}`,
+        slot,
+        id: `img_${Date.now()}_${slot}`,
         imageUrl: url,
         altText: '',
         isDecorative: false,
       };
       setInlineImages((prev) => [...prev, newImage]);
-      const prefix = bodyText.length > 0 && !bodyText.endsWith('\n') ? '\n\n' : '';
-      insertTextAtCursor(`${prefix}[[รูปที่ ${nextSlot}]]\n\n`);
+      insertTextAtCursor(`\n\n[[รูปที่ ${slot}]]\n\n`);
     } catch (err) {
       setFieldErrors((prev) => ({
         ...prev,
         body: err instanceof Error ? err.message : 'อัปโหลดรูปแทรกไม่สำเร็จ',
       }));
+    } finally {
+      setInlineUploading(false);
     }
   };
 
-  const handleRemoveInlineImage = (slot: number) => {
-    setInlineImages((prev) => prev.filter((img) => img.slot !== slot));
+  const handleReplaceInlineImage = async (id: string, file: File | undefined) => {
+    if (!file || replacingInlineId) return;
+    setReplacingInlineId(id);
+    setFieldErrors((prev) => ({ ...prev, body: '' }));
+    try {
+      const url = await uploadInlineFile(file);
+      // Same slot/id/marker: only the image behind it changes.
+      setInlineImages((prev) =>
+        prev.map((img) => (img.id === id ? { ...img, imageUrl: url } : img))
+      );
+      setDirty(true);
+    } catch (err) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        body: err instanceof Error ? err.message : 'เปลี่ยนรูปไม่สำเร็จ',
+      }));
+    } finally {
+      setReplacingInlineId(null);
+    }
+  };
+
+  const handleRemoveInlineImage = (id: string, slot: number) => {
+    setInlineImages((prev) => prev.filter((img) => img.id !== id));
     const tokenPattern = new RegExp(`\\n?\\[\\[รูปที่\\s+${slot}\\]\\]\\n?`, 'g');
     setBodyText((prev) => prev.replace(tokenPattern, '\n').replace(/\n{3,}/g, '\n\n').trim());
     setDirty(true);
@@ -950,14 +1040,14 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                   รูปหน้าปก 16:9 (jpg/png/webp ไม่เกิน 5 MB)
                 </span>
                 <div className="flex items-center gap-2">
-                  <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200">
+                  <label className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium ${coverUploading || isLockedForMember ? 'cursor-not-allowed bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500' : 'cursor-pointer bg-slate-100 text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200'}`}>
                     <ImagePlus className="h-4 w-4" />
-                    เลือกรูปหน้าปก
+                    {coverUploading ? 'กำลังอัปโหลด…' : 'เลือกรูปหน้าปก'}
                     <input
                       ref={coverInputRef}
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
-                      disabled={Boolean(isLockedForMember)}
+                      disabled={Boolean(isLockedForMember) || coverUploading}
                       onChange={(e) => void handleCoverUpload(e.target.files?.[0])}
                       className="hidden"
                     />
@@ -1072,15 +1162,15 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                 </button>
                 <label
                   className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 ${
-                    isLockedForMember ? 'pointer-events-none opacity-40' : 'cursor-pointer'
+                    isLockedForMember || inlineUploading ? 'pointer-events-none opacity-40' : 'cursor-pointer'
                   }`}
                 >
                   <ImagePlus className="h-4 w-4" />
-                  แทรกรูป
+                  {inlineUploading ? 'กำลังอัปโหลด…' : 'แทรกรูป'}
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
-                    disabled={Boolean(isLockedForMember)}
+                    disabled={Boolean(isLockedForMember) || inlineUploading}
                     onChange={(e) => {
                       void handleUploadInlineImage(e.target.files?.[0]);
                       e.target.value = '';
@@ -1165,13 +1255,27 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                         key={img.id}
                         className="flex flex-col gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 sm:flex-row dark:border-slate-800 dark:bg-slate-950/60"
                       >
-                        {img.imageUrl && (
-                          <img
-                            src={img.imageUrl}
-                            alt={img.altText || `รูปที่ ${img.slot}`}
-                            className="h-24 w-full shrink-0 rounded-lg object-cover sm:w-28"
-                          />
-                        )}
+                        <div className="relative h-24 w-full shrink-0 overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800 sm:w-28">
+                          {img.imageUrl ? (
+                            <img
+                              src={img.imageUrl}
+                              alt={img.altText || `รูปที่ ${img.slot}`}
+                              className="h-full w-full object-contain"
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                                const fallback = e.currentTarget.nextElementSibling;
+                                if (fallback instanceof HTMLElement) fallback.style.display = 'flex';
+                              }}
+                            />
+                          ) : null}
+                          <div
+                            className={`${img.imageUrl ? 'hidden' : 'flex'} absolute inset-0 items-center justify-center border border-dashed border-slate-300 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400`}
+                          >
+                            ไม่มีรูป
+                          </div>
+                        </div>
                         <div className="min-w-0 flex-1 space-y-2">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2 text-xs">
@@ -1194,16 +1298,41 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                               )}
                             </div>
                             {!isLockedForMember && (
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveInlineImage(img.slot)}
-                                className="inline-flex min-h-[36px] items-center gap-1 rounded px-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                ลบรูป
-                              </button>
+                              <div className="flex items-center gap-1">
+                                <label
+                                  className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded px-2 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950 ${replacingInlineId ? 'pointer-events-none opacity-40' : ''}`}
+                                >
+                                  <ImagePlus className="h-3.5 w-3.5" />
+                                  {replacingInlineId === img.id ? 'กำลังเปลี่ยน…' : 'เปลี่ยนรูป'}
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    disabled={Boolean(replacingInlineId)}
+                                    onChange={(e) => {
+                                      void handleReplaceInlineImage(img.id, e.target.files?.[0]);
+                                      e.target.value = '';
+                                    }}
+                                    className="hidden"
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveInlineImage(img.id, img.slot)}
+                                  className="inline-flex min-h-[36px] items-center gap-1 rounded px-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  ลบรูป
+                                </button>
+                              </div>
                             )}
                           </div>
+                          <p className="truncate text-[11px] text-slate-400" title={img.imageUrl || ''}>
+                            {img.imageUrl
+                              ? (img.imageUrl.startsWith('data:')
+                                  ? `data:image (base64) · ${img.imageUrl.length.toLocaleString()} chars`
+                                  : img.imageUrl)
+                              : 'ยังไม่มี URL รูปภาพ'}
+                          </p>
                           <input
                             type="text"
                             disabled={Boolean(isLockedForMember) || img.isDecorative}
@@ -1212,7 +1341,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                               const val = e.target.value;
                               setInlineImages((prev) =>
                                 prev.map((item) =>
-                                  item.slot === img.slot ? { ...item, altText: val } : item
+                                  item.id === img.id ? { ...item, altText: val } : item
                                 )
                               );
                               setDirty(true);
@@ -1229,7 +1358,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                                 const checked = e.target.checked;
                                 setInlineImages((prev) =>
                                   prev.map((item) =>
-                                    item.slot === img.slot
+                                    item.id === img.id
                                       ? { ...item, isDecorative: checked }
                                       : item
                                   )
@@ -1388,6 +1517,18 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                     ? 'บันทึกร่าง'
                     : 'บันทึกและอัปเดตสถานะ'}
                 </button>
+              )}
+
+              {saveFlashAt !== null && (
+                <span
+                  key={saveFlashAt}
+                  role="status"
+                  aria-live="polite"
+                  className="animate-save-pop inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  บันทึกแล้ว
+                </span>
               )}
 
               {!canPublish && flowStage === 'draft' && !reviewRequested && (

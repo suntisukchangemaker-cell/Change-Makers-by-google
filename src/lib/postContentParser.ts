@@ -21,7 +21,9 @@ const HEADING3_RE = /^###\s+(.+)$/;
 const BULLET_LINE_RE = /^(?:[•●▪‣]|[-*])\s+(.+)$/;
 const NUMBERED_LINE_RE = /^\d+[.)]\s+(.+)$/;
 const MARKDOWN_LINK_LINE_RE = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
+const MARKDOWN_IMAGE_LINE_RE = /^!\[([^\]]*)\]\(([^)\s]+)\)$/;
 const BARE_URL_LINE_RE = /^(https?:\/\/\S+)$/;
+const BARE_IMAGE_URL_RE = /^(https?:\/\/[^\s]+\.(?:jpe?g|png|webp|gif|avif)(?:\?[^\s]*)?)$/i;
 
 /**
  * Safely tokenizes inline bold (**text**), markdown links ([label](https://...)),
@@ -141,14 +143,18 @@ export function parseArticleTextToBlocks(
       flushAll();
       const slot = Number(imgMatch[1]);
       const attachment = imageBySlot.get(slot);
-      if (attachment && isSafeImageUrl(attachment.imageUrl)) {
-        blocks.push({
-          id: attachment.id || nextId('img'),
-          type: 'image',
-          imageUrl: attachment.imageUrl,
-          altText: attachment.altText || '',
-          isDecorative: Boolean(attachment.isDecorative),
-        });
+      if (attachment) {
+        const imageUrl = (attachment.imageUrl || '').trim();
+        if (isSafeImageUrl(imageUrl)) {
+          blocks.push({
+            id: attachment.id || nextId('img'),
+            type: 'image',
+            imageUrl,
+            altText: attachment.altText || '',
+            isDecorative: Boolean(attachment.isDecorative),
+          });
+        }
+        // If URL is missing/unsafe, drop the marker+block rather than persisting a broken image.
       }
       continue;
     }
@@ -185,6 +191,27 @@ export function parseArticleTextToBlocks(
       continue;
     }
 
+    const mdImgMatch = MARKDOWN_IMAGE_LINE_RE.exec(trimmed);
+    if (mdImgMatch) {
+      flushAll();
+      const altText = mdImgMatch[1].trim();
+      const imageUrl = mdImgMatch[2].trim();
+      if (isSafeImageUrl(imageUrl)) {
+        blocks.push({
+          id: nextId('img'),
+          type: 'image',
+          imageUrl,
+          altText,
+          isDecorative: altText.length === 0,
+        });
+      } else {
+        // Keep visible as text when URL is not a safe image target.
+        paragraphLines.push(rawLine.trimEnd());
+        flushParagraph();
+      }
+      continue;
+    }
+
     const mdLinkMatch = MARKDOWN_LINK_LINE_RE.exec(trimmed);
     if (mdLinkMatch && isSafeHttpUrl(mdLinkMatch[2])) {
       flushAll();
@@ -193,6 +220,19 @@ export function parseArticleTextToBlocks(
         type: 'link',
         linkLabel: mdLinkMatch[1].trim(),
         url: mdLinkMatch[2].trim(),
+      });
+      continue;
+    }
+
+    const bareImgMatch = BARE_IMAGE_URL_RE.exec(trimmed);
+    if (bareImgMatch && isSafeImageUrl(bareImgMatch[1])) {
+      flushAll();
+      blocks.push({
+        id: nextId('img'),
+        type: 'image',
+        imageUrl: bareImgMatch[1].trim(),
+        altText: '',
+        isDecorative: true,
       });
       continue;
     }
@@ -233,6 +273,7 @@ export function postBlocksToEditorState(blocks: PostBlock[]): {
 
   const inlineImages: InlineImageAttachment[] = [];
   const chunks: string[] = [];
+  const usedImageIds = new Set<string>();
 
   for (const b of blocks) {
     if (b.type === 'heading2') {
@@ -260,9 +301,14 @@ export function postBlocksToEditorState(blocks: PostBlock[]): {
       }
     } else if (b.type === 'image') {
       const slot = inlineImages.length + 1;
+      // Ids are React keys and migration lookup keys; legacy documents may
+      // contain duplicates, so make them unique while hydrating.
+      const baseId = b.id || `img_${slot}`;
+      const id = usedImageIds.has(baseId) ? `${baseId}_${slot}` : baseId;
+      usedImageIds.add(id);
       inlineImages.push({
         slot,
-        id: b.id || `img_${slot}`,
+        id,
         imageUrl: b.imageUrl || '',
         altText: b.altText || '',
         isDecorative: Boolean(b.isDecorative),

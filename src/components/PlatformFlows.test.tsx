@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { CivicEvent, OrgMember, Organization, Post } from '../types';
 
 const {
@@ -898,6 +898,111 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
       file,
       mode: 'inline',
     });
+  });
+
+  it('CmsPostsView keeps text typed during an inline upload and inserts the marker into the latest text', async () => {
+    uploadMediaImageMock.mockClear();
+    let resolveUpload!: (url: string) => void;
+    uploadMediaImageMock.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveUpload = resolve;
+        })
+    );
+
+    render(
+      <CmsPostsView
+        activeOrg={sampleOrg}
+        orgRole="lead"
+        currentUid="usr_02"
+        currentDisplayName="Lead Alpha"
+        posts={[]}
+        orgTags={[]}
+        orgEvents={[]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /เขียนโพสต์ใหม่/ }));
+    const file = new File(['fake-image-bytes'], 'photo.jpg', { type: 'image/jpeg' });
+    fireEvent.change(screen.getByLabelText(/แทรกรูป/), { target: { files: [file] } });
+
+    const textarea = screen.getByLabelText('เนื้อหาบทความ') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'ข้อความที่พิมพ์ระหว่างรออัปโหลด' } });
+
+    await act(async () => {
+      resolveUpload('https://storage.example/inline-late.jpg');
+      await Promise.resolve();
+    });
+
+    expect(textarea.value).toContain('ข้อความที่พิมพ์ระหว่างรออัปโหลด');
+    expect(textarea.value).toContain('[[รูปที่ 1]]');
+    const preview = await screen.findByAltText('รูปที่ 1');
+    expect(preview.getAttribute('src')).toBe('https://storage.example/inline-late.jpg');
+  });
+
+  it('CmsPostsView allocates a fresh slot after removing an inline image (no marker collision)', async () => {
+    uploadMediaImageMock.mockClear();
+    uploadMediaImageMock.mockResolvedValueOnce('https://storage.example/inline-1.jpg');
+    uploadMediaImageMock.mockResolvedValueOnce('https://storage.example/inline-2.jpg');
+
+    render(
+      <CmsPostsView
+        activeOrg={sampleOrg}
+        orgRole="lead"
+        currentUid="usr_02"
+        currentDisplayName="Lead Alpha"
+        posts={[]}
+        orgTags={[]}
+        orgEvents={[]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /เขียนโพสต์ใหม่/ }));
+    const file = new File(['fake-image-bytes'], 'photo.jpg', { type: 'image/jpeg' });
+    const textarea = screen.getByLabelText('เนื้อหาบทความ') as HTMLTextAreaElement;
+
+    fireEvent.change(screen.getByLabelText(/แทรกรูป/), { target: { files: [file] } });
+    await screen.findByAltText('รูปที่ 1');
+
+    fireEvent.click(screen.getByRole('button', { name: /ลบรูป/ }));
+    expect(screen.queryByAltText('รูปที่ 1')).toBeNull();
+    expect(textarea.value).not.toContain('[[รูปที่ 1]]');
+
+    fireEvent.change(screen.getByLabelText(/แทรกรูป/), { target: { files: [file] } });
+    await screen.findByAltText('รูปที่ 2');
+    expect(textarea.value).toContain('[[รูปที่ 2]]');
+  });
+
+  it('CmsPostsView replaces an inline image in place without adding a new slot or marker', async () => {
+    uploadMediaImageMock.mockClear();
+    uploadMediaImageMock.mockResolvedValueOnce('https://storage.example/inline-old.jpg');
+    uploadMediaImageMock.mockResolvedValueOnce('https://storage.example/inline-new.jpg');
+
+    render(
+      <CmsPostsView
+        activeOrg={sampleOrg}
+        orgRole="lead"
+        currentUid="usr_02"
+        currentDisplayName="Lead Alpha"
+        posts={[]}
+        orgTags={[]}
+        orgEvents={[]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /เขียนโพสต์ใหม่/ }));
+    const file = new File(['fake-image-bytes'], 'photo.jpg', { type: 'image/jpeg' });
+    const textarea = screen.getByLabelText('เนื้อหาบทความ') as HTMLTextAreaElement;
+
+    fireEvent.change(screen.getByLabelText(/แทรกรูป/), { target: { files: [file] } });
+    const before = await screen.findByAltText('รูปที่ 1');
+    expect(before.getAttribute('src')).toBe('https://storage.example/inline-old.jpg');
+
+    fireEvent.change(screen.getByLabelText(/เปลี่ยนรูป/), { target: { files: [file] } });
+    const after = await screen.findByAltText('รูปที่ 1');
+    expect(after.getAttribute('src')).toBe('https://storage.example/inline-new.jpg');
+    expect(textarea.value.match(/\[\[รูปที่ 1\]\]/g)).toHaveLength(1);
+    expect(textarea.value).not.toContain('[[รูปที่ 2]]');
   });
 
   it('CmsPostsView migrates legacy base64 cover/inline images to Storage URLs when saving', async () => {
