@@ -26,6 +26,7 @@ import {
 } from './sanitize';
 import {
   addTagToList,
+  buildPostSearchText,
   canEditPost,
   canSoftDeletePost,
   canViewPostByUrl,
@@ -34,7 +35,12 @@ import {
   validatePostInput,
 } from './postUtils';
 import {
+  BOARD_MESSAGE_DELETE_WINDOW_MS,
+  BOARD_MESSAGE_EDIT_WINDOW_MS,
+  boardMessageWritePayload,
   canCreateNewBoard,
+  canDeleteBoardMessage,
+  canEditBoardMessage,
   computeBoardUnreadCount,
   validateBoardInput,
   validateBoardMessageBody,
@@ -644,3 +650,106 @@ describe('Canonical Share Links (change-makers.ai.studio)', () => {
   });
 });
 
+
+describe('News full-text search & 30-minute board chat delete window', () => {
+  const basePost: Post = {
+    id: 'p_search',
+    orgId: 'org_alpha',
+    authorUid: 'usr_01',
+    authorName: 'ผู้เขียน',
+    publisherName: 'Org Alpha',
+    title: 'บทความทดสอบการค้นหา',
+    category: 'ข่าวสาร',
+    body: [],
+    tags: ['สิ่งแวดล้อม'],
+    normalizedTags: ['สิ่งแวดล้อม'],
+    flowStage: 'public',
+    slug: 'search-post',
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+
+  it('buildPostSearchText covers title, tags and every text-bearing block type', () => {
+    const post: Post = {
+      ...basePost,
+      body: [
+        { id: 'b1', type: 'paragraph', text: 'คำค้นในย่อหน้า' },
+        { id: 'b2', type: 'heading2', text: 'หัวข้อใหญ่' },
+        { id: 'b3', type: 'heading3', text: 'หัวข้อย่อย' },
+        { id: 'b4', type: 'bullet_list', items: ['รายการหนึ่ง', 'รายการสอง'] },
+        { id: 'b5', type: 'numbered_list', items: ['ข้อแรก'] },
+        { id: 'b6', type: 'link', linkLabel: 'ลิงก์น่าสนใจ', url: 'https://example.com/page' },
+        {
+          id: 'b7',
+          type: 'image',
+          imageUrl: 'https://example.com/img.jpg',
+          altText: 'คำอธิบายภาพ',
+        },
+      ],
+    };
+    const haystack = buildPostSearchText(post);
+    for (const needle of [
+      'บทความทดสอบการค้นหา',
+      'สิ่งแวดล้อม',
+      'คำค้นในย่อหน้า',
+      'หัวข้อใหญ่',
+      'หัวข้อย่อย',
+      'รายการสอง',
+      'ข้อแรก',
+      'ลิงก์น่าสนใจ',
+      'example.com/page',
+      'คำอธิบายภาพ',
+    ]) {
+      expect(haystack).toContain(needle.toLowerCase());
+    }
+  });
+
+  it('own messages can be deleted only within 30 minutes; lead/admin can moderate others', () => {
+    const now = Date.parse('2026-12-08T10:00:00Z');
+    const fresh = { authorUid: 'u1', createdAt: '2026-12-08T09:45:00Z' };
+    const old = { authorUid: 'u1', createdAt: '2026-12-08T09:00:00Z' };
+
+    expect(now - Date.parse(fresh.createdAt)).toBeLessThanOrEqual(BOARD_MESSAGE_DELETE_WINDOW_MS);
+    expect(canDeleteBoardMessage(fresh, 'u1', false, now)).toBe(true);
+    // The window applies to everyone's own messages, including leads/admins.
+    expect(canDeleteBoardMessage(old, 'u1', true, now)).toBe(false);
+    // But lead/admin can still moderate someone else's old message.
+    expect(canDeleteBoardMessage(old, 'u2', true, now)).toBe(true);
+    expect(canDeleteBoardMessage(old, 'u2', false, now)).toBe(false);
+    expect(canDeleteBoardMessage({ ...fresh, deletedAt: '2026-12-08T09:50:00Z' }, 'u1', false, now)).toBe(false);
+  });
+
+  it('own messages can be edited only within 30 minutes', () => {
+    const now = Date.parse('2026-12-08T10:00:00Z');
+    const fresh = { authorUid: 'u1', createdAt: '2026-12-08T09:45:00Z' };
+    const old = { authorUid: 'u1', createdAt: '2026-12-08T09:00:00Z' };
+
+    expect(now - Date.parse(fresh.createdAt)).toBeLessThanOrEqual(BOARD_MESSAGE_EDIT_WINDOW_MS);
+    expect(canEditBoardMessage(fresh, 'u1', now)).toBe(true);
+    expect(canEditBoardMessage(old, 'u1', now)).toBe(false);
+    // Only the author can edit, even within the window.
+    expect(canEditBoardMessage(fresh, 'u2', now)).toBe(false);
+    expect(canEditBoardMessage(fresh, null, now)).toBe(false);
+    expect(canEditBoardMessage({ ...fresh, deletedAt: '2026-12-08T09:50:00Z' }, 'u1', now)).toBe(false);
+    expect(canEditBoardMessage(null, 'u1', now)).toBe(false);
+  });
+
+  it('boardMessageWritePayload keeps parentId null because rules require the key', () => {
+    const msg: BoardMessage = {
+      id: 'm1',
+      orgId: 'org_alpha',
+      boardId: 'b1',
+      parentId: null,
+      authorUid: 'u1',
+      authorName: 'สมาชิก',
+      authorRole: 'member',
+      body: 'ข้อความ',
+      replyCount: 0,
+      createdAt: '2026-12-08T00:00:00Z',
+    };
+    const payload = boardMessageWritePayload(msg);
+    expect('parentId' in payload).toBe(true);
+    expect(payload.parentId).toBeNull();
+    expect('authorPhotoURL' in payload).toBe(false);
+  });
+});

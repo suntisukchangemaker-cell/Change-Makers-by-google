@@ -209,6 +209,31 @@ export function canViewPostOnNewsWeb(post: Post, isSignedIn: boolean): boolean {
   return false; // org_members & draft NEVER appear on News Web (FR-NEWS-02)
 }
 
+/**
+ * Full-text haystack for a post: title, subtitle, metadata, tags and every
+ * text-bearing block of the body (paragraph, headings, list items, links,
+ * image alt text).
+ */
+export function buildPostSearchText(post: Post): string {
+  const parts: string[] = [
+    post.title,
+    post.subtitle || '',
+    post.category,
+    post.authorName || '',
+    post.publisherName || '',
+    post.audienceLabel || '',
+    ...(post.tags || []),
+  ];
+  for (const block of post.body || []) {
+    if (block.text) parts.push(block.text);
+    if (block.items?.length) parts.push(...block.items);
+    if (block.linkLabel) parts.push(block.linkLabel);
+    if (block.url) parts.push(block.url);
+    if (block.altText) parts.push(block.altText);
+  }
+  return parts.join(' ').toLowerCase();
+}
+
 export function canViewPostByUrl(
   post: Post | undefined,
   uid: string | null,

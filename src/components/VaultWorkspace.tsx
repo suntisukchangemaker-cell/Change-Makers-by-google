@@ -732,14 +732,20 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         updatedByUid: currentUid,
       };
 
-      // Encrypt if creating or password/note updated
-      if (!isEdit || itemPassword.length > 0) {
+      // Encrypt when creating, or when the password/note fields were edited.
+      // A note-only edit must still reach the server (previously it was
+      // silently dropped because only a non-empty password triggered this).
+      const noteChanged = isEdit && itemNote.trim().length > 0;
+      if (!isEdit) {
         const enc = await encryptVaultSecretApi({
           orgId: activeOrg.id,
           password: itemPassword,
           note: itemNote || undefined,
           keyVersion,
         });
+        if (!enc.encryptedPassword || !enc.iv) {
+          throw new Error('ระบบเข้ารหัสไม่ส่งรหัสผ่านที่เข้ารหัสแล้วกลับมา');
+        }
         const secretPayload: VaultSecretPayload = {
           id: itemId,
           orgId: activeOrg.id,
@@ -754,6 +760,28 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         await setDoc(
           doc(db, 'vault_secrets', itemId),
           stripUndefined(secretPayload as unknown as Record<string, unknown>)
+        );
+      } else if (itemPassword.length > 0 || noteChanged) {
+        const enc = await encryptVaultSecretApi({
+          orgId: activeOrg.id,
+          password: itemPassword,
+          note: itemNote || undefined,
+          keyVersion,
+        });
+        // Merge only the fields that changed so an untouched password or an
+        // untouched note is never wiped by a full-document write.
+        await updateDoc(
+          doc(db, 'vault_secrets', itemId),
+          stripUndefined({
+            ...(enc.encryptedPassword && enc.iv
+              ? { encryptedPassword: enc.encryptedPassword, iv: enc.iv }
+              : {}),
+            ...(enc.encryptedNote
+              ? { encryptedNote: enc.encryptedNote, noteIv: enc.noteIv }
+              : {}),
+            keyVersion: enc.keyVersion,
+            updatedAt: now,
+          })
         );
       }
 

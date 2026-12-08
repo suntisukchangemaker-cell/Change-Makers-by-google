@@ -171,8 +171,8 @@ export async function encryptVaultSecretApi(params: {
   note?: string;
   keyVersion?: number;
 }): Promise<{
-  encryptedPassword: string;
-  iv: string;
+  encryptedPassword?: string;
+  iv?: string;
   keyVersion: number;
   encryptedNote?: string;
   noteIv?: string;
@@ -196,12 +196,16 @@ export async function encryptVaultSecretApi(params: {
     noteIv?: string;
     error?: string;
   };
-  if (!res.ok || !data.encryptedPassword || !data.iv) {
+  if (!res.ok) {
+    throw new Error(data.error || 'ไม่สามารถเข้ารหัสข้อมูลได้');
+  }
+  if (!data.encryptedPassword && !data.encryptedNote) {
     throw new Error(data.error || 'ไม่สามารถเข้ารหัสข้อมูลได้');
   }
   return {
-    encryptedPassword: data.encryptedPassword,
-    iv: data.iv,
+    ...(data.encryptedPassword && data.iv
+      ? { encryptedPassword: data.encryptedPassword, iv: data.iv }
+      : {}),
     keyVersion: data.keyVersion || params.keyVersion || 1,
     ...(data.encryptedNote ? { encryptedNote: data.encryptedNote, noteIv: data.noteIv } : {}),
   };

@@ -2,12 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Bold,
   Calendar,
   Camera,
   Check,
   CheckCircle2,
   Download,
   ExternalLink,
+  Heading2,
+  ImagePlus,
+  Link2,
+  List,
+  ListOrdered,
   MapPin,
   Plus,
   QrCode,
@@ -58,9 +64,13 @@ import {
   parseScannedQrToken,
   validateEventInput,
 } from '../lib/eventUtils';
-import { canViewPostOnNewsWeb, getAllowedFlowStagesForRole } from '../lib/postUtils';
+import { canViewPostOnNewsWeb, getAllowedFlowStagesForRole, addTagToList, normalizeTagInput, MAX_POST_TAGS } from '../lib/postUtils';
 import { isSafeHttpUrl, isSafeImageUrl, sanitizePlainText } from '../lib/sanitize';
 import { buildEventShareUrl, shareOrCopyLink } from '../lib/shareUtils';
+import { uploadMediaImage } from '../lib/mediaClient';
+import { parseArticleTextToBlocks } from '../lib/postContentParser';
+import { registerForEvent } from '../lib/eventRegistration';
+import { PostBodyRenderer } from './PostBodyRenderer';
 
 interface MiceWorkspaceProps {
   mode: 'public' | 'manage';
@@ -136,6 +146,20 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   const [evFlowStage, setEvFlowStage] = useState<FlowStage>('draft');
   const [evStaffUids, setEvStaffUids] = useState<string[]>([]);
   const [evFormErrors, setEvFormErrors] = useState<Record<string, string>>({});
+  const [evTags, setEvTags] = useState<string[]>([]);
+  const [evTagInput, setEvTagInput] = useState('');
+  const [evCoverImage, setEvCoverImage] = useState('');
+  const [evCoverUploading, setEvCoverUploading] = useState(false);
+  const [evInlineUploading, setEvInlineUploading] = useState(false);
+  const [showEvLinkInserter, setShowEvLinkInserter] = useState(false);
+  const [evLinkUrl, setEvLinkUrl] = useState('');
+  const [evLinkLabel, setEvLinkLabel] = useState('');
+  const [evLinkError, setEvLinkError] = useState<string | null>(null);
+  const [evSearch, setEvSearch] = useState('');
+  const [evTagFilter, setEvTagFilter] = useState('');
+  const evDescRef = useRef<HTMLTextAreaElement | null>(null);
+  const evCoverInputRef = useRef<HTMLInputElement | null>(null);
+  const evInlineInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmScheduleEditModal, setConfirmScheduleEditModal] = useState(false);
   const [cancelEventTarget, setCancelEventTarget] = useState<CivicEvent | null>(null);
   const [cancelReasonInput, setCancelReasonInput] = useState('');
@@ -294,46 +318,11 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     setActionError(null);
     setActionMsg(null);
     try {
-      const qrToken = generateOpaqueQrToken(event.id);
-      const now = new Date().toISOString();
-      await runTransaction(db, async (tx) => {
-        const evRef = doc(db, 'events', event.id);
-        const regRef = doc(db, 'events', event.id, 'registrations', currentUid);
-        const evSnap = await tx.get(evRef);
-        const regSnap = await tx.get(regRef);
-
-        if (!evSnap.exists()) throw new Error('ไม่พบกิจกรรมนี้');
-        const liveEv = evSnap.data() as CivicEvent;
-        const phase = getEventPhase(liveEv);
-        if (!phase.canRegister) {
-          throw new Error(phase.reason || 'ไม่สามารถลงทะเบียนได้ในขณะนี้');
-        }
-        if (regSnap.exists()) {
-          const prev = regSnap.data() as EventRegistration;
-          if (prev.status !== 'cancelled') {
-            throw new Error('คุณได้ลงทะเบียนกิจกรรมนี้แล้ว (1 คนต่อ 1 อีเวนต์)');
-          }
-        }
-        if (liveEv.activeCount >= liveEv.capacity) {
-          throw new Error('ที่นั่งเต็มแล้ว');
-        }
-
-        const nextReg: EventRegistration = {
-          eventId: liveEv.id,
-          orgId: liveEv.orgId,
-          uid: currentUid,
-          displayName: currentDisplayName,
-          status: 'registered',
-          qrToken,
-          createdAt: now,
-        };
-        tx.set(regRef, stripUndefined(nextReg as unknown as Record<string, unknown>));
-        tx.update(evRef, {
-          activeCount: liveEv.activeCount + 1,
-          updatedAt: now,
-        });
+      await registerForEvent({
+        event,
+        uid: currentUid,
+        displayName: currentDisplayName,
       });
-
       setActionMsg('ลงทะเบียนสำเร็จ! กำลังแสดงบัตร QR Pass');
       onNavigateEventPass(event.id);
     } catch (err) {
@@ -550,6 +539,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     setIsCreatingEvent(true);
     setEvTitle('');
     setEvDesc('');
+    setEvTags([]);
+    setEvTagInput('');
+    setEvCoverImage('');
     setEvStartLocal('');
     setEvEndLocal('');
     setEvVenueName('');
@@ -568,6 +560,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     setEditingEvent(ev);
     setEvTitle(ev.title);
     setEvDesc(ev.description || '');
+    setEvTags(ev.tags || []);
+    setEvTagInput('');
+    setEvCoverImage(ev.coverImage || '');
     setEvStartLocal(toBangkokDateTimeLocalInput(ev.startAt));
     setEvEndLocal(toBangkokDateTimeLocalInput(ev.endAt));
     setEvVenueName(ev.venueName);
@@ -579,6 +574,128 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     setEvFlowStage(ev.flowStage);
     setEvStaffUids(ev.staffUids || []);
     setEvFormErrors({});
+  };
+
+  // ---- Event description editor (same writing model as post content) ----
+  const insertIntoEvDesc = (snippet: string) => {
+    const el = evDescRef.current;
+    if (!el) {
+      setEvDesc((prev) => prev + snippet);
+      return;
+    }
+    const start = el.selectionStart ?? evDesc.length;
+    const end = el.selectionEnd ?? evDesc.length;
+    const next = evDesc.slice(0, start) + snippet + evDesc.slice(end);
+    setEvDesc(next);
+    window.setTimeout(() => {
+      el.focus();
+      const pos = start + snippet.length;
+      el.setSelectionRange(pos, pos);
+    }, 0);
+  };
+
+  const applyEvHeadingCycle = () => {
+    const el = evDescRef.current;
+    if (!el) return;
+    const pos = el.selectionStart ?? 0;
+    const lineStart = evDesc.lastIndexOf('\n', pos - 1) + 1;
+    const lineEndIdx = evDesc.indexOf('\n', pos);
+    const lineEnd = lineEndIdx === -1 ? evDesc.length : lineEndIdx;
+    const line = evDesc.slice(lineStart, lineEnd);
+    const stripped = line.replace(/^#{2,3}\s+/, '');
+    const prefix = line.startsWith('## ') ? '### ' : line.startsWith('### ') ? '' : '## ';
+    const nextLine = prefix + stripped;
+    setEvDesc(evDesc.slice(0, lineStart) + nextLine + evDesc.slice(lineEnd));
+  };
+
+  const applyEvBold = () => {
+    const el = evDescRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    const selected = evDesc.slice(start, end) || 'ข้อความ';
+    const next = evDesc.slice(0, start) + `**${selected}**` + evDesc.slice(end);
+    setEvDesc(next);
+  };
+
+  const applyEvListToggle = (kind: 'bullet' | 'numbered') => {
+    const el = evDescRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    const lineStart = evDesc.lastIndexOf('\n', start - 1) + 1;
+    const lineEndIdx = evDesc.indexOf('\n', end);
+    const lineEnd = lineEndIdx === -1 ? evDesc.length : lineEndIdx;
+    const lines = evDesc.slice(lineStart, lineEnd).split('\n');
+    const isApplied = lines.every((l) =>
+      kind === 'bullet' ? /^[•\-*]\s+/.test(l) : /^\d+[.)]\s+/.test(l)
+    );
+    const nextLines = lines.map((line, i) => {
+      const stripped = line.replace(/^[•\-*]\s+/, '').replace(/^\d+[.)]\s+/, '');
+      if (isApplied) return stripped;
+      return kind === 'bullet' ? `• ${stripped}` : `${i + 1}. ${stripped}`;
+    });
+    setEvDesc(evDesc.slice(0, lineStart) + nextLines.join('\n') + evDesc.slice(lineEnd));
+  };
+
+  const confirmInsertEvLink = () => {
+    const url = evLinkUrl.trim();
+    if (!isSafeHttpUrl(url)) {
+      setEvLinkError('ลิงก์ต้องขึ้นต้นด้วย http:// หรือ https://');
+      return;
+    }
+    const label = evLinkLabel.trim();
+    insertIntoEvDesc(label ? `[${label}](${url})` : url);
+    setShowEvLinkInserter(false);
+    setEvLinkUrl('');
+    setEvLinkLabel('');
+    setEvLinkError(null);
+  };
+
+  const handleEvInlineImageUpload = async (file: File | undefined) => {
+    if (!file || !activeOrg) return;
+    setEvInlineUploading(true);
+    try {
+      const url = await uploadMediaImage({ orgId: activeOrg.id, file, mode: 'inline' });
+      insertIntoEvDesc(`\n![รูปประกอบกิจกรรม](${url})\n`);
+    } catch (err) {
+      setEvFormErrors((prev) => ({
+        ...prev,
+        description: err instanceof Error ? err.message : 'อัปโหลดรูปไม่สำเร็จ',
+      }));
+    } finally {
+      setEvInlineUploading(false);
+      if (evInlineInputRef.current) evInlineInputRef.current.value = '';
+    }
+  };
+
+  const handleEvCoverUpload = async (file: File | undefined) => {
+    if (!file || !activeOrg) return;
+    setEvCoverUploading(true);
+    setEvFormErrors((prev) => ({ ...prev, coverImage: '' }));
+    try {
+      const url = await uploadMediaImage({ orgId: activeOrg.id, file, mode: 'cover' });
+      setEvCoverImage(url);
+    } catch (err) {
+      setEvFormErrors((prev) => ({
+        ...prev,
+        coverImage: err instanceof Error ? err.message : 'อัปโหลดรูปหน้าปกไม่สำเร็จ',
+      }));
+    } finally {
+      setEvCoverUploading(false);
+      if (evCoverInputRef.current) evCoverInputRef.current.value = '';
+    }
+  };
+
+  const handleAddEvTag = (raw: string) => {
+    const result = addTagToList(evTags, raw);
+    if (!result.ok) {
+      setEvFormErrors((prev) => ({ ...prev, tags: result.error || 'แท็กไม่ถูกต้อง' }));
+      return;
+    }
+    setEvTags(result.tags);
+    setEvTagInput('');
+    setEvFormErrors((prev) => ({ ...prev, tags: '' }));
   };
 
   const handleSaveEvent = async (confirmedNotice = false) => {
@@ -633,6 +750,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         orgId: activeOrg.id,
         title: sanitizePlainText(evTitle),
         description: sanitizePlainText(evDesc) || undefined,
+        tags: evTags.length > 0 ? evTags : undefined,
         startAt,
         endAt,
         startAtMs: Date.parse(startAt),
@@ -650,7 +768,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         status: editingEvent?.status || 'scheduled',
         cancelReason: editingEvent?.cancelReason,
         changedNoticeAt: scheduleOrVenueChanged ? now : editingEvent?.changedNoticeAt,
-        coverImage: editingEvent?.coverImage || '/src/assets/images/hero_civic_forum_1796070059994.jpg',
+        coverImage: evCoverImage || undefined,
         staffUids: evStaffUids,
         createdByUid: editingEvent?.createdByUid || currentUid,
         createdAt: editingEvent?.createdAt || now,
@@ -979,9 +1097,21 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               {selectedEvent.description && (
                 <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
                   <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">รายละเอียดกิจกรรม</h2>
-                  <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-700 dark:text-slate-300">
-                    {selectedEvent.description}
-                  </p>
+                  <div className="mt-2">
+                    <PostBodyRenderer blocks={parseArticleTextToBlocks(selectedEvent.description)} />
+                  </div>
+                  {(selectedEvent.tags || []).length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-3 dark:border-slate-800">
+                      {(selectedEvent.tags || []).map((t) => (
+                        <span
+                          key={t}
+                          className="rounded-lg border border-slate-200 px-2 py-0.5 text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                        >
+                          #{t}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -996,7 +1126,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                       <li key={p.id}>
                         <button
                           type="button"
-                          onClick={() => onNavigateArticle(p.slug || p.id)}
+                          onClick={() => onNavigateArticle(p.id)}
                           className="text-left text-sm font-medium text-blue-600 hover:underline dark:text-blue-400"
                         >
                           {p.title}
@@ -1169,8 +1299,37 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     }
 
     // Events List (/events)
-    const visibleEvents = events
-      .filter((e) => canViewEvent(e, currentUid, orgRoleMap[e.orgId] || null))
+    const publicEvents = events.filter((e) =>
+      canViewEvent(e, currentUid, orgRoleMap[e.orgId] || null)
+    );
+    const allEventTags = (() => {
+      const map = new Map<string, string>();
+      for (const ev of publicEvents) {
+        for (const tag of ev.tags || []) {
+          const norm = normalizeTagInput(tag).normalized;
+          if (norm && !map.has(norm)) map.set(norm, tag);
+        }
+      }
+      return Array.from(map.entries()).map(([normalized, display]) => ({ normalized, display }));
+    })();
+    const evQuery = evSearch.trim();
+    const evHashtag = evQuery.startsWith('#')
+      ? normalizeTagInput(evQuery.slice(1)).normalized
+      : '';
+    const evTextQuery = !evHashtag && evQuery.length >= 2 ? evQuery.toLowerCase() : '';
+    const visibleEvents = publicEvents
+      .filter((e) => {
+        const norms = (e.tags || []).map((t) => normalizeTagInput(t).normalized);
+        if (evTagFilter && !norms.includes(evTagFilter)) return false;
+        if (evHashtag && !norms.includes(evHashtag)) return false;
+        if (evTextQuery) {
+          const haystack = [e.title, e.description || '', e.venueName, ...norms]
+            .join(' ')
+            .toLowerCase();
+          if (!haystack.includes(evTextQuery)) return false;
+        }
+        return true;
+      })
       .sort((a, b) => a.startAt.localeCompare(b.startAt));
 
     return (
@@ -1184,9 +1343,58 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           </p>
         </div>
 
+        <div className="mb-4 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+          <label
+            htmlFor="events-search"
+            className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+          >
+            ค้นหากิจกรรมและอีเวนต์
+          </label>
+          <div className="relative mt-2">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              id="events-search"
+              type="search"
+              value={evSearch}
+              onChange={(e) => setEvSearch(e.target.value)}
+              placeholder="ค้นหาชื่อ สถานที่ รายละเอียด หรือ #แท็ก..."
+              className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+          {evQuery.length === 1 && (
+            <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400">
+              กรุณาพิมพ์อย่างน้อย 2 ตัวอักษรเพื่อค้นหา
+            </p>
+          )}
+          {allEventTags.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">แฮชแท็ก:</span>
+              {allEventTags.map((t) => {
+                const active = evTagFilter === t.normalized;
+                return (
+                  <button
+                    key={t.normalized}
+                    type="button"
+                    onClick={() => setEvTagFilter((prev) => (prev === t.normalized ? '' : t.normalized))}
+                    className={`min-h-[36px] rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                      active
+                        ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                        : 'border-slate-200 text-slate-700 hover:border-slate-400 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    #{t.display}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {visibleEvents.length === 0 ? (
           <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
-            ยังไม่มีกิจกรรมที่เปิดเผยแพร่ในขณะนี้
+            {evQuery || evTagFilter
+              ? 'ไม่พบกิจกรรมที่ตรงกับคำค้นหา'
+              : 'ยังไม่มีกิจกรรมที่เปิดเผยแพร่ในขณะนี้'}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -1420,13 +1628,238 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold">รายละเอียด</label>
+            <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  รูปหน้าปกอีเวนต์ 16:9 (jpg/png/webp ไม่เกิน 5 MB)
+                </span>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200">
+                    <ImagePlus className="h-4 w-4" />
+                    {evCoverUploading ? 'กำลังอัปโหลด…' : 'เลือกรูปหน้าปก'}
+                    <input
+                      ref={evCoverInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={evCoverUploading}
+                      onChange={(e) => void handleEvCoverUpload(e.target.files?.[0])}
+                      className="hidden"
+                    />
+                  </label>
+                  {evCoverImage && (
+                    <button
+                      type="button"
+                      onClick={() => setEvCoverImage('')}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900/60 dark:bg-slate-950 dark:text-rose-300"
+                    >
+                      เอารูปออก
+                    </button>
+                  )}
+                </div>
+              </div>
+              {evFormErrors.coverImage && (
+                <p className="mt-1.5 text-xs text-rose-600">{evFormErrors.coverImage}</p>
+              )}
+              {evCoverImage && (
+                <img
+                  src={evCoverImage}
+                  alt="ตัวอย่างรูปหน้าปกอีเวนต์"
+                  className="mt-2 aspect-video w-full rounded-lg object-cover"
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                รายละเอียดกิจกรรม (เขียนแบบเดียวกับเนื้อหาบทความ)
+              </label>
+              <span className="text-xs text-slate-400">
+                {evDesc.length.toLocaleString()}/5,000 ตัวอักษร
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-1.5 dark:border-slate-800 dark:bg-slate-950">
+              <button
+                type="button"
+                onClick={applyEvHeadingCycle}
+                title="สลับหัวข้อใหญ่ / หัวข้อย่อย / ข้อความปกติ"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <Heading2 className="h-4 w-4" />
+                หัวข้อ
+              </button>
+              <button
+                type="button"
+                onClick={applyEvBold}
+                title="ทำตัวหนา"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <Bold className="h-4 w-4" />
+                ตัวหนา
+              </button>
+              <button
+                type="button"
+                onClick={() => applyEvListToggle('bullet')}
+                title="ทำรายการจุด"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <List className="h-4 w-4" />
+                รายการ
+              </button>
+              <button
+                type="button"
+                onClick={() => applyEvListToggle('numbered')}
+                title="ทำรายการเลขลำดับ"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <ListOrdered className="h-4 w-4" />
+                1. 2.
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowEvLinkInserter((prev) => !prev)}
+                title="แทรกลิงก์"
+                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium ${
+                  showEvLinkInserter
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                }`}
+              >
+                <Link2 className="h-4 w-4" />
+                ใส่ลิงก์
+              </button>
+              <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                <ImagePlus className="h-4 w-4" />
+                {evInlineUploading ? 'กำลังอัปโหลด…' : 'แทรกรูป'}
+                <input
+                  ref={evInlineInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={evInlineUploading}
+                  onChange={(e) => void handleEvInlineImageUpload(e.target.files?.[0])}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {showEvLinkInserter && (
+              <div className="space-y-2 rounded-lg border border-blue-200 bg-blue-50/70 p-3 dark:border-blue-900/50 dark:bg-blue-950/30">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="url"
+                    value={evLinkUrl}
+                    onChange={(e) => {
+                      setEvLinkUrl(e.target.value);
+                      setEvLinkError(null);
+                    }}
+                    placeholder="วางลิงก์ https://..."
+                    className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-900"
+                  />
+                  <input
+                    type="text"
+                    value={evLinkLabel}
+                    onChange={(e) => setEvLinkLabel(e.target.value)}
+                    placeholder="ข้อความที่แสดง (ไม่บังคับ)"
+                    className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
+                {evLinkError && <p className="text-xs text-rose-600">{evLinkError}</p>}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowEvLinkInserter(false)}
+                    className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmInsertEvLink}
+                    className="min-h-[44px] rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    แทรกลิงก์
+                  </button>
+                </div>
+              </div>
+            )}
+
             <textarea
-              rows={3}
+              ref={evDescRef}
+              rows={8}
+              maxLength={5000}
               value={evDesc}
               onChange={(e) => setEvDesc(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+              placeholder={
+                'พิมพ์รายละเอียดกิจกรรมได้เลย...\n\n• กด Enter 2 ครั้งเพื่อขึ้นย่อหน้าใหม่\n• วางลิงก์ https://... ระบบแปลงเป็นลิงก์กดได้อัตโนมัติ\n• ใช้ปุ่มด้านบนใส่หัวข้อ ตัวหนา รายการ ลิงก์ หรือแทรกรูป'
+              }
+              aria-label="รายละเอียดกิจกรรม"
+              className="min-h-[180px] w-full rounded-lg border border-slate-300 bg-white p-3 text-base leading-7 text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
+            {evFormErrors.description && (
+              <p className="text-xs text-rose-600">{evFormErrors.description}</p>
+            )}
+
+            {evDesc.trim() && (
+              <details className="rounded-lg border border-slate-200 dark:border-slate-800">
+                <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  ตัวอย่างการแสดงผล
+                </summary>
+                <div className="border-t border-slate-200 p-3 dark:border-slate-800">
+                  <PostBodyRenderer blocks={parseArticleTextToBlocks(evDesc)} />
+                </div>
+              </details>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              แท็ก / แฮชแท็ก ({evTags.length}/{MAX_POST_TAGS})
+            </label>
+            <div className="mt-2 flex gap-2">
+              <input
+                type="text"
+                value={evTagInput}
+                onChange={(e) => setEvTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddEvTag(evTagInput);
+                  }
+                }}
+                placeholder="พิมพ์แท็ก 2–30 ตัวอักษร แล้วกดเพิ่ม"
+                className="min-h-[44px] flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <button
+                type="button"
+                onClick={() => handleAddEvTag(evTagInput)}
+                className="min-h-[44px] rounded-lg bg-slate-800 px-4 text-sm font-medium text-white hover:bg-slate-900 dark:bg-slate-700"
+              >
+                เพิ่มแท็ก
+              </button>
+            </div>
+            {evFormErrors.tags && <p className="mt-1 text-xs text-rose-600">{evFormErrors.tags}</p>}
+            {evTags.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {evTags.map((t) => (
+                  <span
+                    key={t}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-800 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
+                  >
+                    #{t}
+                    <button
+                      type="button"
+                      onClick={() => setEvTags((prev) => prev.filter((x) => x !== t))}
+                      className="ml-1 text-blue-600 hover:text-rose-600"
+                      aria-label={`ลบแท็ก ${t}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -1590,7 +2023,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {roster
                   .filter((r) =>
-                    r.displayName.toLowerCase().includes(rosterSearch.trim().toLowerCase())
+                    (r.displayName || r.uid || '')
+                      .toLowerCase()
+                      .includes(rosterSearch.trim().toLowerCase())
                   )
                   .map((r) => (
                     <div
@@ -1599,7 +2034,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                     >
                       <div>
                         <p className="font-semibold text-slate-900 dark:text-slate-100">
-                          {r.displayName}
+                          {r.displayName || r.uid}
                         </p>
                         <p className="text-xs text-slate-500">
                           สถานะ: {r.status} · ลงทะเบียน {formatDateTimeDDMMYYYY(r.createdAt)}

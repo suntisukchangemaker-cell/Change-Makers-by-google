@@ -64,8 +64,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   if (!open) return null;
 
   const finishSuccess = async () => {
+    // The sign-in already succeeded; a failed token refresh must not turn it
+    // into an error or keep the modal open.
     if (auth.currentUser) {
-      await auth.currentUser.getIdToken(true);
+      try {
+        await auth.currentUser.getIdToken(true);
+      } catch {
+        // Best effort: the SDK keeps the existing session token.
+      }
     }
     if (reauthOnly && onReauthSuccess) {
       onReauthSuccess();

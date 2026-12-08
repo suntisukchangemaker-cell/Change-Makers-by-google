@@ -11,19 +11,24 @@ import {
   Search,
   Share2,
   Tag,
+  Ticket,
   X,
 } from 'lucide-react';
-import type { CivicEvent, OrgRoleType, Post, PostCategory } from '../types';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import type { CivicEvent, OrgRoleType, Post } from '../types';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, formatTimeHHMM } from '../lib/dateFormat';
 import { canViewEvent, getEventPhase } from '../lib/eventUtils';
 import {
   POST_CATEGORIES,
+  buildPostSearchText,
   canViewPostByUrl,
   canViewPostOnNewsWeb,
   normalizeTagInput,
 } from '../lib/postUtils';
 import { isSafeImageUrl, sanitizePlainText } from '../lib/sanitize';
 import { buildPostShareUrl, shareOrCopyLink } from '../lib/shareUtils';
+import { db, stripUndefined } from '../lib/firebase';
+import { registerForEvent } from '../lib/eventRegistration';
 import { PostBodyRenderer } from './PostBodyRenderer';
 
 const PAGE_SIZE = 12;
@@ -35,6 +40,7 @@ interface NewsWebProps {
   error: string | null;
   onRetry: () => void;
   currentUid: string | null;
+  currentDisplayName?: string;
   orgRoleMap: Record<string, OrgRoleType>;
   activeSlug: string | null;
   initialCategory?: string;
@@ -53,6 +59,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
   error,
   onRetry,
   currentUid,
+  currentDisplayName = '',
   orgRoleMap,
   activeSlug,
   initialCategory = '',
@@ -68,9 +75,87 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
   const [searchInput, setSearchInput] = useState<string>(initialQuery);
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
   const [sharedPostId, setSharedPostId] = useState<string | null>(null);
+  const [registerBusy, setRegisterBusy] = useState(false);
+  const [registerMsg, setRegisterMsg] = useState<string | null>(null);
+  const [registerError, setRegisterError] = useState<string | null>(null);
+  const [pdpaEvent, setPdpaEvent] = useState<CivicEvent | null>(null);
+  const [pdpaBusy, setPdpaBusy] = useState(false);
+
+  // Clear per-article registration feedback when the reader opens another post.
+  useEffect(() => {
+    setRegisterMsg(null);
+    setRegisterError(null);
+    setPdpaEvent(null);
+  }, [activeSlug]);
+
+  const registerOnEvent = async (targetEvent: CivicEvent) => {
+    if (!currentUid) return;
+    await registerForEvent({
+      event: targetEvent,
+      uid: currentUid,
+      displayName: currentDisplayName || currentUid,
+    });
+    setRegisterMsg('ลงทะเบียนสำเร็จ! เปิดหน้ากิจกรรมเพื่อดูบัตร QR Pass ของคุณ');
+  };
+
+  const handleRegisterLinkedEvent = async (targetEvent: CivicEvent) => {
+    setRegisterError(null);
+    setRegisterMsg(null);
+    if (!currentUid) {
+      onRequireLogin(activeSlug ? `/news/${encodeURIComponent(activeSlug)}` : '/news');
+      return;
+    }
+    if (
+      targetEvent.flowStage === 'org_members' &&
+      (!orgRoleMap[targetEvent.orgId] || orgRoleMap[targetEvent.orgId] === 'web_member')
+    ) {
+      setRegisterError('กิจกรรมนี้จำกัดเฉพาะสมาชิกขององค์กรเท่านั้น');
+      return;
+    }
+    setRegisterBusy(true);
+    try {
+      const priv = await getDoc(doc(db, 'users_private', currentUid));
+      if (!priv.exists() || priv.data()?.pdpaAccepted !== true) {
+        setPdpaEvent(targetEvent);
+        return;
+      }
+      await registerOnEvent(targetEvent);
+    } catch (err) {
+      setRegisterError(err instanceof Error ? err.message : 'ลงทะเบียนไม่สำเร็จ');
+    } finally {
+      setRegisterBusy(false);
+    }
+  };
+
+  const handleAcceptPdpaAndRegister = async () => {
+    if (!currentUid || !pdpaEvent) return;
+    setPdpaBusy(true);
+    setRegisterError(null);
+    try {
+      const now = new Date().toISOString();
+      await setDoc(
+        doc(db, 'users_private', currentUid),
+        stripUndefined({
+          uid: currentUid,
+          pdpaAccepted: true,
+          pdpaVersion: '2026-12-v1',
+          pdpaAcceptedAt: now,
+          updatedAt: now,
+        }),
+        { merge: true }
+      );
+      const target = pdpaEvent;
+      setPdpaEvent(null);
+      await registerOnEvent(target);
+    } catch (err) {
+      setRegisterError(err instanceof Error ? err.message : 'บันทึกความยินยอมไม่สำเร็จ');
+    } finally {
+      setPdpaBusy(false);
+    }
+  };
 
   const handleSharePost = async (post: Post) => {
-    const url = buildPostShareUrl(post.slug || post.id);
+    const url = buildPostShareUrl(post.id);
     try {
       await shareOrCopyLink({
         url,
@@ -153,7 +238,11 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
     const signedIn = Boolean(currentUid);
     return posts
       .filter((p) => canViewPostOnNewsWeb(p, signedIn))
-      .sort((a, b) => (b.publishedAt || b.createdAt).localeCompare(a.publishedAt || a.createdAt));
+      .sort((a, b) => {
+        const aKey = a.updatedAt || a.publishedAt || a.createdAt;
+        const bKey = b.updatedAt || b.publishedAt || b.createdAt;
+        return bKey.localeCompare(aKey);
+      });
   }, [posts, currentUid]);
 
   const allTags = useMemo(() => {
@@ -169,9 +258,25 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
     return Array.from(map.entries()).map(([normalized, display]) => ({ normalized, display }));
   }, [feedPosts]);
 
+  // Built-in categories plus every custom category used by a visible post.
+  const allCategories = useMemo(() => {
+    const map = new Map<string, string>();
+    const add = (raw?: string) => {
+      const clean = (raw || '').trim();
+      if (clean && !map.has(clean.toLowerCase())) map.set(clean.toLowerCase(), clean);
+    };
+    POST_CATEGORIES.forEach(add);
+    for (const post of feedPosts) add(post.category);
+    return Array.from(map.values());
+  }, [feedPosts]);
+
   const trimmedQuery = searchInput.trim();
   const isQueryTooShort = trimmedQuery.length === 1;
-  const activeQuery = trimmedQuery.length >= 2 ? trimmedQuery.toLowerCase() : '';
+  const isHashtagQuery = trimmedQuery.startsWith('#');
+  const hashtagQuery = isHashtagQuery
+    ? normalizeTagInput(trimmedQuery.slice(1)).normalized
+    : '';
+  const activeQuery = !isHashtagQuery && trimmedQuery.length >= 2 ? trimmedQuery.toLowerCase() : '';
 
   const filteredPosts = useMemo(() => {
     return feedPosts.filter((post) => {
@@ -183,13 +288,18 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
           : post.tags.map((t) => normalizeTagInput(t).normalized);
         if (!postNorms.includes(targetNorm)) return false;
       }
+      if (hashtagQuery) {
+        const postNorms = post.normalizedTags?.length
+          ? post.normalizedTags
+          : post.tags.map((t) => normalizeTagInput(t).normalized);
+        if (!postNorms.includes(hashtagQuery)) return false;
+      }
       if (activeQuery) {
-        const haystack = [post.title, post.subtitle || '', ...post.tags].join(' ').toLowerCase();
-        if (!haystack.includes(activeQuery)) return false;
+        if (!buildPostSearchText(post).includes(activeQuery)) return false;
       }
       return true;
     });
-  }, [feedPosts, selectedCategory, selectedTag, activeQuery]);
+  }, [feedPosts, selectedCategory, selectedTag, hashtagQuery, activeQuery]);
 
   const paginatedPosts = filteredPosts.slice(0, visibleCount);
   const hasMore = visibleCount < filteredPosts.length;
@@ -426,15 +536,69 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                   </span>
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigateEvents(linkedEvent.id)}
-                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-              >
-                ดูรายละเอียดและลงทะเบียน
-                <ChevronRight className="h-4 w-4" />
-              </button>
+              <div className="flex shrink-0 flex-col gap-2 sm:items-end">
+                <button
+                  type="button"
+                  disabled={registerBusy}
+                  onClick={() => void handleRegisterLinkedEvent(linkedEvent)}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  <Ticket className="h-4 w-4" />
+                  {registerBusy ? 'กำลังลงทะเบียน...' : 'ลงทะเบียนเข้าร่วมฟรี'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateEvents(linkedEvent.id)}
+                  className="inline-flex min-h-[36px] items-center justify-center gap-1 text-xs font-semibold text-blue-700 hover:underline dark:text-blue-300"
+                >
+                  ดูรายละเอียดกิจกรรม
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
+
+            {registerMsg && (
+              <p className="mt-3 rounded-lg bg-emerald-50 p-2.5 text-xs text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                {registerMsg}{' '}
+                <button
+                  type="button"
+                  onClick={() => onNavigateEvents(linkedEvent.id)}
+                  className="font-semibold underline"
+                >
+                  เปิดหน้ากิจกรรม
+                </button>
+              </p>
+            )}
+            {registerError && (
+              <p className="mt-3 rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                {registerError}
+              </p>
+            )}
+            {pdpaEvent?.id === linkedEvent.id && (
+              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                <p className="font-semibold">ต้องยินยอม PDPA ก่อนลงทะเบียน</p>
+                <p className="mt-1">
+                  ระบบจะบันทึกความยินยอมของคุณ (เวอร์ชัน 2026-12-v1) แล้วดำเนินการลงทะเบียนต่อ
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={pdpaBusy}
+                    onClick={() => void handleAcceptPdpaAndRegister()}
+                    className="min-h-[40px] rounded-lg bg-amber-600 px-3 font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+                  >
+                    {pdpaBusy ? 'กำลังดำเนินการ...' : 'ยินยอมและลงทะเบียนต่อ'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPdpaEvent(null)}
+                    className="min-h-[40px] rounded-lg border border-amber-300 px-3 font-semibold dark:border-amber-800"
+                  >
+                    ไม่ยินยอม / ปิด
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
         )}
       </article>
@@ -486,7 +650,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                 )}
               </div>
               <div className="mt-2 flex flex-wrap gap-1.5 lg:flex-col">
-                {POST_CATEGORIES.map((cat: PostCategory) => {
+                {allCategories.map((cat) => {
                   const active = selectedCategory === cat;
                   return (
                     <button
@@ -640,7 +804,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                     >
                       <button
                         type="button"
-                        onClick={() => onNavigateArticle(post.slug || post.id)}
+                        onClick={() => onNavigateArticle(post.id)}
                         className="group block text-left"
                       >
                         <div className="aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-800">

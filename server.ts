@@ -447,12 +447,17 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
       res.status(400).json({ error: 'Valid orgId is required' });
       return;
     }
-    if (typeof password !== 'string' || password.length < 1 || password.length > 1000) {
+    if (typeof password !== 'string' || password.length > 1000) {
       res.status(400).json({ error: 'Password must be 1-1000 characters' });
       return;
     }
     if (note !== undefined && (typeof note !== 'string' || note.length > 1000)) {
       res.status(400).json({ error: 'Note must not exceed 1000 characters' });
+      return;
+    }
+    const hasNote = typeof note === 'string' && note.length > 0;
+    if (password.length < 1 && !hasNote) {
+      res.status(400).json({ error: 'Password must be 1-1000 characters' });
       return;
     }
 
@@ -471,14 +476,15 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
         : 1;
 
     try {
-      const pwEnc = encryptVaultField(password, orgId, version);
-      const noteEnc =
-        note && note.length > 0 ? encryptVaultField(note, orgId, version) : undefined;
+      // Password may be omitted when only the note changes: the existing
+      // encrypted password stays untouched on the client side.
+      const pwEnc =
+        password.length > 0 ? encryptVaultField(password, orgId, version) : undefined;
+      const noteEnc = hasNote ? encryptVaultField(note as string, orgId, version) : undefined;
 
       res.json({
-        encryptedPassword: pwEnc.ciphertext,
-        iv: pwEnc.iv,
         keyVersion: version,
+        ...(pwEnc ? { encryptedPassword: pwEnc.ciphertext, iv: pwEnc.iv } : {}),
         ...(noteEnc ? { encryptedNote: noteEnc.ciphertext, noteIv: noteEnc.iv } : {}),
       });
     } catch {

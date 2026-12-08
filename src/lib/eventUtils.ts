@@ -302,7 +302,7 @@ export function buildRegistrationsCsv(
   };
   const csvEsc = (v: string) => `"${v.replace(/"/g, '""')}"`;
   const rows = registrations.map((r) => [
-    csvEsc(r.displayName),
+    csvEsc(r.displayName || r.uid),
     csvEsc(statusMap[r.status] || r.status),
     csvEsc(formatDateTimeDDMMYYYY(r.createdAt)),
     csvEsc(r.checkedInAt ? formatDateTimeDDMMYYYY(r.checkedInAt) : '-'),

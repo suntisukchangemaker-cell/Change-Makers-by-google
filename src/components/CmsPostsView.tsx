@@ -22,6 +22,7 @@ import { doc, setDoc, writeBatch } from 'firebase/firestore';
 import type {
   CivicEvent,
   FlowStage,
+  OrgCategory,
   OrgRoleType,
   OrgTag,
   Organization,
@@ -60,6 +61,7 @@ import {
   postBlocksToEditorState,
 } from '../lib/postContentParser';
 import { PostBodyRenderer } from './PostBodyRenderer';
+import { SearchableSelect } from './SearchableSelect';
 
 interface CmsPostsViewProps {
   activeOrg: Organization;
@@ -68,6 +70,7 @@ interface CmsPostsViewProps {
   currentDisplayName: string;
   posts: Post[];
   orgTags: OrgTag[];
+  orgCategories?: OrgCategory[];
   orgEvents: CivicEvent[];
 }
 
@@ -85,6 +88,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
   currentDisplayName,
   posts,
   orgTags,
+  orgCategories = [],
   orgEvents,
 }) => {
   const canPublish = orgRole === 'editor' || orgRole === 'lead' || orgRole === 'admin';
@@ -139,8 +143,75 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
   const [showMobilePreview, setShowMobilePreview] = useState(false);
   const [sharedPostId, setSharedPostId] = useState<string | null>(null);
 
+  // Categories are extensible per org: built-in defaults + org_categories +
+  // any category already used by a post of this org + the current value.
+  const categoryOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    const add = (raw?: string) => {
+      const clean = (raw || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) map.set(key, clean);
+    };
+    POST_CATEGORIES.forEach(add);
+    orgCategories.forEach((c) => add(c.name));
+    posts.filter((p) => p.orgId === activeOrg.id).forEach((p) => add(p.category));
+    add(category);
+    return Array.from(map.values()).map((name) => ({ value: name, label: name }));
+  }, [orgCategories, posts, activeOrg.id, category]);
+
+  const linkedEventOptions = useMemo(() => {
+    const list = orgEvents
+      .filter((ev) => ev.orgId === activeOrg.id)
+      .map((ev) => ({
+        value: ev.id,
+        label: ev.title,
+        hint: FLOW_STAGE_LABEL[ev.flowStage],
+      }));
+    if (linkedEventId && !list.some((o) => o.value === linkedEventId)) {
+      list.push({ value: linkedEventId, label: `อีเวนต์ ${linkedEventId}`, hint: 'ผูกไว้เดิม' });
+    }
+    return list;
+  }, [orgEvents, activeOrg.id, linkedEventId]);
+
+  const handleCreateCategory = async (rawName: string) => {
+    if (!canPublish) return;
+    const clean = sanitizePlainText(rawName).trim().slice(0, 50);
+    if (clean.length < 2) return;
+    const existing = categoryOptions.find(
+      (o) => o.value.trim().toLowerCase() === clean.toLowerCase()
+    );
+    if (existing) {
+      setCategory(existing.value);
+      setDirty(true);
+      return;
+    }
+    const now = new Date().toISOString();
+    const id = `cat_${activeOrg.id.slice(0, 16)}_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 5)}`;
+    try {
+      await setDoc(doc(db, 'org_categories', id), {
+        id,
+        orgId: activeOrg.id,
+        name: clean,
+        normalized: clean.toLowerCase(),
+        createdByUid: currentUid,
+        createdAt: now,
+        updatedAt: now,
+      });
+      setCategory(clean);
+      setDirty(true);
+    } catch (err) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        category: err instanceof Error ? err.message : 'เพิ่มหมวดหมู่ไม่สำเร็จ',
+      }));
+    }
+  };
+
   const handleSharePost = async (post: Post) => {
-    const url = buildPostShareUrl(post.slug || post.id);
+    const url = buildPostShareUrl(post.id);
     try {
       await shareOrCopyLink({ url, title: sanitizePlainText(post.title) });
       setSharedPostId(post.id);
@@ -995,21 +1066,29 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   หมวดหมู่ *
                 </label>
-                <select
+                <SearchableSelect
+                  ariaLabel="หมวดหมู่"
                   value={category}
+                  options={categoryOptions}
                   disabled={Boolean(isLockedForMember)}
-                  onChange={(e) => {
-                    setCategory(e.target.value as PostCategory);
+                  onChange={(next) => {
+                    setCategory(next);
                     setDirty(true);
                   }}
-                  className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
-                >
-                  {POST_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="-- เลือกหมวดหมู่ --"
+                  searchPlaceholder="ค้นหาหมวดหมู่..."
+                  allowCreate={canPublish}
+                  createLabel={(q) => `เพิ่มหมวดหมู่ "${q}"`}
+                  onCreate={(q) => void handleCreateCategory(q)}
+                />
+                {fieldErrors.category && (
+                  <p className="mt-1 text-xs text-rose-600">{fieldErrors.category}</p>
+                )}
+                {!canPublish && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    เพิ่มหมวดหมู่ใหม่ได้ตั้งแต่ระดับ editor ขึ้นไป
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -1454,24 +1533,19 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                 ผูกอีเวนต์ในองค์กรเดียวกัน (ไม่บังคับ)
               </label>
-              <select
+              <SearchableSelect
+                ariaLabel="ผูกอีเวนต์ในองค์กรเดียวกัน"
                 value={linkedEventId}
+                options={linkedEventOptions}
                 disabled={Boolean(isLockedForMember)}
-                onChange={(e) => {
-                  setLinkedEventId(e.target.value);
+                onChange={(next) => {
+                  setLinkedEventId(next);
                   setDirty(true);
                 }}
-                className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
-              >
-                <option value="">-- ไม่ผูกอีเวนต์ --</option>
-                {orgEvents
-                  .filter((ev) => ev.orgId === activeOrg.id)
-                  .map((ev) => (
-                    <option key={ev.id} value={ev.id}>
-                      {ev.title} ({FLOW_STAGE_LABEL[ev.flowStage]})
-                    </option>
-                  ))}
-              </select>
+                placeholder="-- ไม่ผูกอีเวนต์ --"
+                emptyOptionLabel="-- ไม่ผูกอีเวนต์ --"
+                searchPlaceholder="ค้นหาอีเวนต์ในองค์กร..."
+              />
             </div>
 
             {/* Flow Stage Selector (FR-POST-01: >=44x44 touch buttons) */}

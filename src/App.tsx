@@ -78,6 +78,7 @@ import type {
   OrgMember,
   OrgRoleType,
   OrgTag,
+  OrgCategory,
   Organization,
   Post,
   Project,
@@ -118,6 +119,16 @@ function detectAuthProvider(user: FirebaseUser): AuthProviderType {
   if (providerIds.some((id) => id.includes('line'))) return 'line';
   if (providerIds.includes('google.com')) return 'google';
   return 'email';
+}
+
+// A malformed percent-escape (e.g. "/news/%E0%A4%A") makes decodeURIComponent throw
+// and used to crash the whole app. Keep the raw segment instead of failing.
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 function parseLocation(): ParsedLocation {
@@ -251,7 +262,7 @@ function parseLocation(): ParsedLocation {
       newsCat: '',
       newsTag: '',
       newsQuery: '',
-      eventId: decodeURIComponent(eventPassMatch[1]),
+      eventId: safeDecode(eventPassMatch[1]),
       eventPass: true,
       hubTab: 'boards',
       joinInviteCode: null,
@@ -266,7 +277,7 @@ function parseLocation(): ParsedLocation {
       newsCat: '',
       newsTag: '',
       newsQuery: '',
-      eventId: decodeURIComponent(eventDetailMatch[1]),
+      eventId: safeDecode(eventDetailMatch[1]),
       eventPass: false,
       hubTab: 'boards',
       joinInviteCode: null,
@@ -291,7 +302,7 @@ function parseLocation(): ParsedLocation {
   if (articleMatch) {
     return {
       section: 'news',
-      newsSlug: decodeURIComponent(articleMatch[1]),
+      newsSlug: safeDecode(articleMatch[1]),
       newsCat: '',
       newsTag: '',
       newsQuery: '',
@@ -360,6 +371,7 @@ export default function App() {
   const [eventsLoaded, setEventsLoaded] = useState(false);
 
   const [orgTags, setOrgTags] = useState<OrgTag[]>([]);
+  const [orgCategories, setOrgCategories] = useState<OrgCategory[]>([]);
   const [orgProjects, setOrgProjects] = useState<Project[]>([]);
   const [orgTasks, setOrgTasks] = useState<ProjectTask[]>([]);
   const [orgMembers, setOrgMembers] = useState<OrgMember[]>([]);
@@ -902,12 +914,23 @@ export default function App() {
       () => setOrgTags([])
     );
 
+    const unsubCategories = onSnapshot(
+      query(collection(db, 'org_categories'), where('orgId', '==', targetOrgId), limit(100)),
+      (snap) => {
+        setOrgCategories(snap.docs.map((d) => ({ ...(d.data() as OrgCategory), id: d.id })));
+      },
+      () => setOrgCategories([])
+    );
+
     if (!isActiveOrgStaff || !activeOrg) {
       setOrgProjects([]);
       setOrgTasks([]);
       setOrgMembers([]);
       setOrgInvites([]);
-      return () => unsubTags();
+      return () => {
+        unsubTags();
+        unsubCategories();
+      };
     }
 
     const unsubProjects = onSnapshot(
@@ -950,6 +973,7 @@ export default function App() {
 
     return () => {
       unsubTags();
+      unsubCategories();
       unsubProjects();
       unsubTasks();
       unsubMembers();
@@ -1494,6 +1518,7 @@ export default function App() {
                 error={postsError}
                 onRetry={() => setPostsRetryKey((k) => k + 1)}
                 currentUid={currentUser?.uid || null}
+                currentDisplayName={currentUser?.displayName || ''}
                 orgRoleMap={orgRoleMap}
                 activeSlug={route.newsSlug}
                 initialCategory={route.newsCat}
@@ -1675,6 +1700,7 @@ export default function App() {
                           currentDisplayName={currentUser.displayName}
                           posts={allPosts}
                           orgTags={effectiveTags}
+                          orgCategories={orgCategories}
                           orgEvents={orgEvents}
                         />
                       )}

@@ -226,7 +226,7 @@ service cloud.firestore {
         && data.publisherName is string && data.publisherName.size() >= 2 && data.publisherName.size() <= 100
         && data.title is string && data.title.size() >= 5 && data.title.size() <= 140
         && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 220))
-        && data.category in ['ข่าวสาร', 'กิจกรรม', 'สรุปผลโครงการ', 'ประกาศ']
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 50
         && (!('audienceLabel' in data) || (data.audienceLabel is string && data.audienceLabel.size() <= 80))
         && (!('coverImage' in data) || (data.coverImage is string && data.coverImage.size() <= 350000))
         && (!('coverCaption' in data) || (data.coverCaption is string && data.coverCaption.size() <= 150))
@@ -256,6 +256,18 @@ service cloud.firestore {
         && isValidId(data.orgId)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 30
         && data.normalized is string && data.normalized.size() >= 2 && data.normalized.size() <= 30
+        && (!('createdByUid' in data) || isValidId(data.createdByUid))
+        && data.createdAt is string && data.createdAt.size() <= 60
+        && data.updatedAt is string && data.updatedAt.size() <= 60;
+    }
+
+    function isValidOrgCategory(data, categoryId) {
+      return data.keys().hasAll(['id', 'orgId', 'name', 'normalized', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'name', 'normalized', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.id == categoryId && isValidId(data.id)
+        && isValidId(data.orgId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 50
+        && data.normalized is string && data.normalized.size() >= 2 && data.normalized.size() <= 50
         && (!('createdByUid' in data) || isValidId(data.createdByUid))
         && data.createdAt is string && data.createdAt.size() <= 60
         && data.updatedAt is string && data.updatedAt.size() <= 60;
@@ -306,10 +318,11 @@ service cloud.firestore {
 
     function isValidCivicEvent(data, eventId) {
       return data.keys().hasAll(['id', 'orgId', 'title', 'startAt', 'endAt', 'venueName', 'capacity', 'activeCount', 'registrationOpenAt', 'registrationCloseAt', 'flowStage', 'status', 'staffUids', 'createdByUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'orgId', 'title', 'description', 'startAt', 'endAt', 'startAtMs', 'endAtMs', 'venueName', 'venueAddress', 'mapUrl', 'capacity', 'activeCount', 'registrationOpenAt', 'registrationCloseAt', 'registrationOpenAtMs', 'registrationCloseAtMs', 'flowStage', 'status', 'cancelReason', 'changedNoticeAt', 'coverImage', 'staffUids', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'title', 'description', 'tags', 'startAt', 'endAt', 'startAtMs', 'endAtMs', 'venueName', 'venueAddress', 'mapUrl', 'capacity', 'activeCount', 'registrationOpenAt', 'registrationCloseAt', 'registrationOpenAtMs', 'registrationCloseAtMs', 'flowStage', 'status', 'cancelReason', 'changedNoticeAt', 'coverImage', 'staffUids', 'createdByUid', 'createdAt', 'updatedAt'])
         && data.id == eventId && isValidId(data.id) && isValidId(data.orgId)
         && data.title is string && data.title.size() >= 5 && data.title.size() <= 140
         && (!('description' in data) || (data.description is string && data.description.size() <= 5000))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 5))
         && data.startAt is string && data.startAt.size() <= 60
         && data.endAt is string && data.endAt.size() <= 60
         && data.endAt > data.startAt
@@ -676,6 +689,23 @@ service cloud.firestore {
         && isOrgLeadOrAdmin(existing().orgId);
     }
 
+    // Categories are shared labels for posts. Any editor (or above) can add
+    // one; renaming/removing stays with lead/admin.
+    match /org_categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create: if isValidId(categoryId)
+        && isValidOrgCategory(incoming(), categoryId)
+        && isOrgEditorOrAbove(incoming().orgId);
+      allow update: if isValidId(categoryId)
+        && isOrgLeadOrAdmin(existing().orgId)
+        && isValidOrgCategory(incoming(), categoryId)
+        && incoming().id == existing().id
+        && incoming().orgId == existing().orgId;
+      allow delete: if isValidId(categoryId)
+        && isOrgLeadOrAdmin(existing().orgId);
+    }
+
     // 6. System 2: Slack-like Boards, 1-Level Threads & Read Cursors
     match /boards/{boardId} {
       allow get: if isValidId(boardId) && isOrgTeamStaff(existing().orgId);
@@ -768,7 +798,10 @@ service cloud.firestore {
               existing().authorUid == request.auth.uid &&
               get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'active'
             ) ||
-            isOrgLeadOrAdmin(existing().orgId) ||
+            (
+              isOrgLeadOrAdmin(existing().orgId) &&
+              get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'active'
+            ) ||
             (
               existing().parentId == null &&
               incoming().diff(existing()).affectedKeys().hasOnly(['replyCount', 'lastReplyAt']) &&
@@ -777,6 +810,7 @@ service cloud.firestore {
           );
         allow delete: if isValidId(boardId) && isValidId(messageId)
           && isOrgTeamStaff(existing().orgId)
+          && get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'active'
           && existing().replyCount == 0
           && (
             existing().authorUid == request.auth.uid ||

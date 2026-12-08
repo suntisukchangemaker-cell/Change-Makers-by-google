@@ -5,6 +5,45 @@ export const DEFAULT_BOARD_NAME = '#ทั่วไป';
 export const MAX_ACTIVE_BOARDS_PER_ORG = 10;
 export const MAX_BOARD_MESSAGE_CHARS = 2000;
 export const BOARD_RATE_LIMIT_PER_MIN = 20;
+export const BOARD_MESSAGE_DELETE_WINDOW_MS = 30 * 60 * 1000;
+export const BOARD_MESSAGE_EDIT_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * Own messages can be edited only during the first 30 minutes (FR-BOARD chat),
+ * the same window as deletion. Leads/admins may moderate other people's
+ * messages (delete), but they cannot rewrite someone else's words.
+ */
+export function canEditBoardMessage(
+  msg: Pick<BoardMessage, 'authorUid' | 'createdAt' | 'deletedAt'> | null | undefined,
+  uid: string | null,
+  nowMs = Date.now()
+): boolean {
+  if (!msg || !uid || msg.deletedAt) return false;
+  if (msg.authorUid !== uid) return false;
+  const createdMs = Date.parse(msg.createdAt);
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs <= BOARD_MESSAGE_EDIT_WINDOW_MS;
+}
+
+/**
+ * Own messages can be deleted only during the first 30 minutes (FR-BOARD chat).
+ * Lead/admin may still moderate someone else's message at any time, but the
+ * time window also applies to their own messages.
+ */
+export function canDeleteBoardMessage(
+  msg: Pick<BoardMessage, 'authorUid' | 'createdAt' | 'deletedAt'> | null | undefined,
+  uid: string | null,
+  isLeadOrAdmin: boolean,
+  nowMs = Date.now()
+): boolean {
+  if (!msg || msg.deletedAt) return false;
+  if (msg.authorUid === uid) {
+    const createdMs = Date.parse(msg.createdAt);
+    if (!Number.isFinite(createdMs)) return false;
+    return nowMs - createdMs <= BOARD_MESSAGE_DELETE_WINDOW_MS;
+  }
+  return Boolean(uid) && isLeadOrAdmin;
+}
 
 export function normalizeBoardName(raw: string): string {
   const clean = sanitizePlainText(raw).replace(/\s+/g, ' ').trim();
@@ -122,4 +161,17 @@ export function sortBoardsForSidebar(boards: Board[]): Board[] {
     if (!a.isDefault && b.isDefault) return 1;
     return a.createdAt.localeCompare(b.createdAt);
   });
+}
+
+/**
+ * Builds the Firestore payload for a board message. Unlike a generic
+ * stripUndefined(), null values must survive: Firestore rules require the
+ * parentId key to exist even when it is null (root message).
+ */
+export function boardMessageWritePayload(msg: BoardMessage): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(msg)) {
+    if (value !== undefined) payload[key] = value;
+  }
+  return payload;
 }

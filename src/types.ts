@@ -8,7 +8,17 @@ export type OrgRoleType = 'web_member' | 'member' | 'editor' | 'lead' | 'admin';
 
 export type FlowStage = 'draft' | 'members_portal' | 'org_members' | 'public';
 
-export type PostCategory = 'ข่าวสาร' | 'กิจกรรม' | 'สรุปผลโครงการ' | 'ประกาศ';
+export type PostCategory = string;
+
+export interface OrgCategory {
+  id: string;
+  orgId: string;
+  name: string;
+  normalized: string;
+  createdByUid?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export type AppRouteSection = 'news' | 'events' | 'hub' | 'vault';
 
@@ -186,6 +196,7 @@ export interface CivicEvent {
   orgId: string;
   title: string;
   description?: string;
+  tags?: string[];
   startAt: string;
   endAt: string;
   startAtMs?: number;

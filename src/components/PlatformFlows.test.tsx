@@ -383,7 +383,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /แชร์ลิงก์ข่าว: ข่าวอาสาสมัครฉบับที่ 1/ }));
     expect(writeText).toHaveBeenCalledWith(
-      'https://change-makers.ai.studio/news/open-volunteer-urban-green-survey-01'
+      'https://change-makers.ai.studio/news/post_1'
     );
     expect(await screen.findByText('คัดลอกแล้ว')).toBeTruthy();
 
@@ -406,7 +406,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /แชร์ลิงก์ข่าว: ข่าวอาสาสมัครฉบับที่ 1/ }));
     expect(writeText).toHaveBeenLastCalledWith(
-      'https://change-makers.ai.studio/news/open-volunteer-urban-green-survey-01'
+      'https://change-makers.ai.studio/news/post_1'
     );
     expect(await screen.findByText('คัดลอกลิงก์แล้ว')).toBeTruthy();
 
@@ -538,7 +538,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     expect(screen.queryByRole('button', { name: /แชร์ลิงก์ข่าว: ข่าวฉบับร่าง/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /แชร์ลิงก์ข่าว: ข่าวอาสาสมัครฉบับที่ 1/ }));
     expect(writeText).toHaveBeenLastCalledWith(
-      'https://change-makers.ai.studio/news/open-volunteer-urban-green-survey-01'
+      'https://change-makers.ai.studio/news/post_1'
     );
     expect(await screen.findByText('คัดลอกแล้ว')).toBeTruthy();
   });

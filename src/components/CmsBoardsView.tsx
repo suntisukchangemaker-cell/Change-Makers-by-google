@@ -52,6 +52,9 @@ import {
   MAX_ACTIVE_BOARDS_PER_ORG,
   MAX_BOARD_MESSAGE_CHARS,
   canCreateNewBoard,
+  canDeleteBoardMessage,
+  canEditBoardMessage,
+  boardMessageWritePayload,
   computeBoardUnreadCount,
   sortBoardsForSidebar,
   validateBoardInput,
@@ -106,6 +109,11 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       : 'member'
   ) as BoardMessage['authorRole'];
 
+  // Firestore rules require every mandatory key to be present, including
+  // parentId for root messages. A generic stripUndefined() drops null values,
+  // so board writes use a helper that only removes undefined.
+  const boardMessageWrite = (msg: BoardMessage) => boardMessageWritePayload(msg);
+
   const [boards, setBoards] = useState<Board[]>([]);
   const [boardReads, setBoardReads] = useState<Record<string, string>>({});
   const [recentMsgsByBoard, setRecentMsgsByBoard] = useState<Record<string, BoardMessage[]>>({});
@@ -130,6 +138,14 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
   // Message editing
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingMsgText, setEditingMsgText] = useState('');
+
+  // Re-render periodically so the 30-minute edit/delete actions disappear
+  // from the UI as soon as their window expires, without a page refresh.
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Board modals (Create / Edit / Archive / Permanent Delete)
   const [boardFormMode, setBoardFormMode] = useState<'create' | 'edit' | null>(null);
@@ -590,7 +606,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
           }
           tx.set(
             doc(db, 'boards', selectedBoard.id, 'messages', msgId),
-            stripUndefined(msgPayload as unknown as Record<string, unknown>)
+            boardMessageWrite(msgPayload)
           );
           tx.update(parentRef, {
             replyCount: (parentData.replyCount || 0) + 1,
@@ -601,7 +617,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       } else {
         await setDoc(
           doc(db, 'boards', selectedBoard.id, 'messages', msgId),
-          stripUndefined(msgPayload as unknown as Record<string, unknown>)
+          boardMessageWrite(msgPayload)
         );
         setDraftText('');
         setDraftLinks([]);
@@ -615,6 +631,12 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
 
   const handleSaveEditedMessage = async (msg: BoardMessage) => {
     if (!selectedBoard || selectedBoard.status !== 'active') return;
+    if (!canEditBoardMessage(msg, currentUid)) {
+      setComposerError('แก้ไขได้เฉพาะข้อความของตนเองภายใน 30 นาทีหลังส่ง');
+      setEditingMsgId(null);
+      setEditingMsgText('');
+      return;
+    }
     const check = validateBoardMessageBody(editingMsgText);
     if (!check.valid) {
       setComposerError(check.error || 'ข้อความไม่ถูกต้อง');
@@ -624,7 +646,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       const now = new Date().toISOString();
       await setDoc(
         doc(db, 'boards', selectedBoard.id, 'messages', msg.id),
-        stripUndefined({ ...msg, body: check.body, editedAt: now })
+        boardMessageWrite({ ...msg, body: check.body, editedAt: now })
       );
       setEditingMsgId(null);
       setEditingMsgText('');
@@ -635,8 +657,9 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
 
   const handleDeleteMessage = async (msg: BoardMessage) => {
     if (!selectedBoard) return;
-    const canDelete = msg.authorUid === currentUid || isLeadOrAdmin;
-    if (!canDelete) return;
+    // Archived boards are read-only: no edits, deletes or sends.
+    if (selectedBoard.status !== 'active') return;
+    if (!canDeleteBoardMessage(msg, currentUid, isLeadOrAdmin)) return;
     const now = new Date().toISOString();
 
     try {
@@ -658,7 +681,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
         // Root with replies: soft delete keeping thread intact (FR-BOARD-10)
         await setDoc(
           doc(db, 'boards', selectedBoard.id, 'messages', msg.id),
-          stripUndefined({
+          boardMessageWrite({
             ...msg,
             body: 'ข้อความนี้ถูกลบ',
             links: undefined,
@@ -867,7 +890,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
               key={`${lk.refId}_${idx}`}
               type="button"
               onClick={() => {
-                if (lk.type === 'post' && postObj) onNavigateLinkedPost(postObj.slug || postObj.id);
+                if (lk.type === 'post' && postObj) onNavigateLinkedPost(postObj.id);
                 if (lk.type === 'event') onNavigateLinkedEvent(lk.refId);
               }}
               className="inline-flex min-h-[36px] max-w-xs items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs hover:border-blue-500 dark:border-slate-700 dark:bg-slate-800/70"
@@ -1149,8 +1172,12 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                   const prevDay = idx > 0 ? toBangkokDayKey(rootMessages[idx - 1].createdAt) : '';
                   const currDay = toBangkokDayKey(msg.createdAt);
                   const showDayDivider = currDay && currDay !== prevDay;
-                  const canEditSelf = msg.authorUid === currentUid && !msg.deletedAt && selectedBoard.status === 'active';
-                  const canDel = !msg.deletedAt && (msg.authorUid === currentUid || isLeadOrAdmin);
+                  const canEditSelf =
+                    selectedBoard.status === 'active' &&
+                    canEditBoardMessage(msg, currentUid, nowTick);
+                  const canDel =
+                    selectedBoard.status === 'active' &&
+                    canDeleteBoardMessage(msg, currentUid, isLeadOrAdmin, nowTick);
 
                   return (
                     <React.Fragment key={msg.id}>
@@ -1493,7 +1520,9 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
 
             {/* 1-Level Replies (NO nested "ตอบกลับในเธรด" button allowed per FR-BOARD-11) */}
             {threadReplies.map((rep) => {
-              const canDelRep = rep.authorUid === currentUid || isLeadOrAdmin;
+              const canDelRep =
+                selectedBoard?.status === 'active' &&
+                canDeleteBoardMessage(rep, currentUid, isLeadOrAdmin, nowTick);
               return (
                 <div key={rep.id} className="space-y-1 border-b border-slate-100 pb-3 dark:border-slate-800">
                   <div className="flex items-baseline justify-between gap-2 text-xs">
