@@ -110,6 +110,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
   const [linkInsertLabel, setLinkInsertLabel] = useState('');
   const [linkInsertError, setLinkInsertError] = useState<string | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
   const body = useMemo(
     () => parseArticleTextToBlocks(bodyText, inlineImages),
     [bodyText, inlineImages]
@@ -439,7 +440,17 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
         ...prev,
         coverImage: err instanceof Error ? err.message : 'อัปโหลดรูปไม่สำเร็จ',
       }));
+    } finally {
+      if (coverInputRef.current) coverInputRef.current.value = '';
     }
+  };
+
+  const handleRemoveCover = () => {
+    setCoverImage('');
+    setCoverCaption('');
+    setFieldErrors((prev) => ({ ...prev, coverImage: '', coverCaption: '' }));
+    if (coverInputRef.current) coverInputRef.current.value = '';
+    setDirty(true);
   };
 
   const insertTextAtCursor = (
@@ -938,17 +949,31 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   รูปหน้าปก 16:9 (jpg/png/webp ไม่เกิน 5 MB)
                 </span>
-                <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200">
-                  <ImagePlus className="h-4 w-4" />
-                  เลือกรูปหน้าปก
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    disabled={Boolean(isLockedForMember)}
-                    onChange={(e) => void handleCoverUpload(e.target.files?.[0])}
-                    className="hidden"
-                  />
-                </label>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200">
+                    <ImagePlus className="h-4 w-4" />
+                    เลือกรูปหน้าปก
+                    <input
+                      ref={coverInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={Boolean(isLockedForMember)}
+                      onChange={(e) => void handleCoverUpload(e.target.files?.[0])}
+                      className="hidden"
+                    />
+                  </label>
+                  {coverImage && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveCover}
+                      disabled={Boolean(isLockedForMember)}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-rose-900/60 dark:bg-slate-950 dark:text-rose-300 dark:hover:bg-rose-950/30"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      เอารูปออก
+                    </button>
+                  )}
+                </div>
               </div>
               {fieldErrors.coverImage && (
                 <p className="mt-1.5 text-xs text-rose-600">{fieldErrors.coverImage}</p>
