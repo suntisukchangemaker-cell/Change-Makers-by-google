@@ -14,3 +14,6 @@ coverage/
 .kiro/
 .openhands/
 .zcode/
+
+# Ignore news images
+public/news-images
