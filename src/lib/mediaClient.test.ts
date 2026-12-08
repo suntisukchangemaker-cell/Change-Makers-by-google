@@ -15,7 +15,7 @@ vi.mock('./sanitize', () => ({
   validateAndProcessImageFile: (...args: unknown[]) => processMock(...args),
 }));
 
-import { uploadMediaImage } from './mediaClient';
+import { uploadMediaDataUrl, uploadMediaImage, isDataImageUrl } from './mediaClient';
 
 const jsonResponse = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -88,5 +88,45 @@ describe('uploadMediaImage (client helper)', () => {
     await expect(
       uploadMediaImage({ orgId: 'org_alpha', file: new File(['x'], 'a.jpg') })
     ).rejects.toThrow('อัปโหลดรูปไม่สำเร็จ');
+  });
+});
+
+describe('legacy base64 image migration helpers', () => {
+  it('detects only image data URLs', () => {
+    expect(isDataImageUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true);
+    expect(isDataImageUrl('data:image/png;base64,iVBORw0KGgo=')).toBe(true);
+    expect(isDataImageUrl('data:image/webp;base64,UklGRg==')).toBe(true);
+    expect(isDataImageUrl('https://storage.example/a.jpg')).toBe(false);
+    expect(isDataImageUrl('data:text/html;base64,PHNjcmlwdD4=')).toBe(false);
+    expect(isDataImageUrl(undefined)).toBe(false);
+  });
+
+  it('uploads an existing data URL through the same media endpoint', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(200, { ok: true, url: 'https://storage.example/migrated.jpg' })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const url = await uploadMediaDataUrl({
+      orgId: 'org_alpha',
+      dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+    });
+
+    expect(url).toBe('https://storage.example/migrated.jpg');
+    const [endpoint, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(endpoint).toBe('/api/media/upload');
+    expect(JSON.parse(String(init.body))).toEqual({
+      orgId: 'org_alpha',
+      dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+    });
+  });
+
+  it('rejects non-image data URLs before calling the API', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      uploadMediaDataUrl({ orgId: 'org_alpha', dataUrl: 'data:text/html;base64,PGI+' })
+    ).rejects.toThrow(/ไม่ถูกต้อง/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

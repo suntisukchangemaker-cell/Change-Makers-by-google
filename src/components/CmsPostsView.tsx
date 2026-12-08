@@ -26,6 +26,7 @@ import type {
   OrgTag,
   Organization,
   Post,
+  PostBlock,
   PostCategory,
 } from '../types';
 import { db, stripUndefined } from '../lib/firebase';
@@ -51,7 +52,7 @@ import {
   sanitizePlainText,
   sanitizePostBlocks,
 } from '../lib/sanitize';
-import { uploadMediaImage } from '../lib/mediaClient';
+import { uploadMediaDataUrl, uploadMediaImage, isDataImageUrl } from '../lib/mediaClient';
 import { buildPostShareUrl, shareOrCopyLink } from '../lib/shareUtils';
 import {
   type InlineImageAttachment,
@@ -299,6 +300,26 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
         editingPostId || `post_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const existing = activeDraftPost;
       const sanitizedBody = sanitizePostBlocks(body);
+
+      // Legacy posts stored images as base64 inside Firestore. Migrate them to
+      // Firebase Storage URLs on the next save so <img src> is a real URL.
+      const migratedImageUrls = new Map<string, string>();
+      const migratedBody: PostBlock[] = [];
+      for (const block of sanitizedBody) {
+        if (block.type === 'image' && isDataImageUrl(block.imageUrl)) {
+          const url = await uploadMediaDataUrl({
+            orgId: activeOrg.id,
+            dataUrl: block.imageUrl as string,
+          });
+          migratedImageUrls.set(block.id, url);
+          migratedBody.push({ ...block, imageUrl: url });
+        } else {
+          migratedBody.push(block);
+        }
+      }
+      const migratedCoverImage = isDataImageUrl(coverImage)
+        ? await uploadMediaDataUrl({ orgId: activeOrg.id, dataUrl: coverImage })
+        : coverImage;
       const normTags = tags.map((t) => normalizeTagInput(t).normalized);
       const slug = existing?.slug || generatePostSlug(title, postId.slice(-6));
       const publishedAt =
@@ -314,9 +335,9 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
         subtitle: sanitizePlainText(subtitle) || undefined,
         category,
         audienceLabel: audienceLabel || undefined,
-        coverImage: coverImage || undefined,
+        coverImage: migratedCoverImage || undefined,
         coverCaption: sanitizePlainText(coverCaption) || undefined,
-        body: sanitizedBody,
+        body: migratedBody,
         tags,
         normalizedTags: normTags,
         flowStage: targetStage,
@@ -363,6 +384,18 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
       setFlowStage(targetStage);
       setReviewRequested(targetStage === 'draft' ? targetReview : false);
       setDirty(false);
+      if (migratedCoverImage !== coverImage) {
+        setCoverImage(migratedCoverImage);
+      }
+      if (migratedImageUrls.size > 0) {
+        setInlineImages((prev) =>
+          prev.map((img) =>
+            migratedImageUrls.has(img.id)
+              ? { ...img, imageUrl: migratedImageUrls.get(img.id) as string }
+              : img
+          )
+        );
+      }
       setStatusMessage(
         options.isAutoSave
           ? `บันทึกร่างอัตโนมัติแล้ว (${formatDateTimeDDMMYYYY(now)})`

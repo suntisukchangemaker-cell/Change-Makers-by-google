@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+.gitignore
+.gcloudignore
+.env
+.env.*
+*.log
+.playwright-mcp
+QA_REPORT.md

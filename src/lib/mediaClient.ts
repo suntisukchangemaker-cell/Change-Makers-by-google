@@ -8,18 +8,15 @@ export interface UploadMediaOptions {
   mode?: 'cover' | 'inline';
 }
 
-/**
- * Compresses/validates the image in the browser, then uploads it through the
- * Express media endpoint. The browser never writes to Firebase Storage directly
- * (Storage Rules deny client writes). Returns the public download URL.
- */
-export async function uploadMediaImage({
-  orgId,
-  file,
-  mode = 'cover',
-}: UploadMediaOptions): Promise<string> {
-  const dataUrl = await validateAndProcessImageFile(file, mode);
+/** True for legacy inline/cover images stored as base64 data URLs. */
+export function isDataImageUrl(value?: string | null): boolean {
+  return (
+    typeof value === 'string' &&
+    /^data:image\/(?:jpeg|png|webp);base64,/i.test(value.trim())
+  );
+}
 
+async function postMedia(orgId: string, dataUrl: string): Promise<string> {
   const token = await getFirebaseIdToken();
   if (!token) throw new Error('กรุณาเข้าสู่ระบบก่อนอัปโหลดรูป');
 
@@ -43,4 +40,35 @@ export async function uploadMediaImage({
     throw new Error(data.message || data.error || 'อัปโหลดรูปไม่สำเร็จ');
   }
   return data.url;
+}
+
+/**
+ * Compresses/validates the image in the browser, then uploads it through the
+ * Express media endpoint. The browser never writes to Firebase Storage directly
+ * (Storage Rules deny client writes). Returns the public download URL.
+ */
+export async function uploadMediaImage({
+  orgId,
+  file,
+  mode = 'cover',
+}: UploadMediaOptions): Promise<string> {
+  const dataUrl = await validateAndProcessImageFile(file, mode);
+  return postMedia(orgId, dataUrl);
+}
+
+/**
+ * Uploads an already-processed image data URL (used to migrate legacy posts
+ * that stored base64 images inside Firestore before Storage was enabled).
+ */
+export async function uploadMediaDataUrl({
+  orgId,
+  dataUrl,
+}: {
+  orgId: string;
+  dataUrl: string;
+}): Promise<string> {
+  if (!isDataImageUrl(dataUrl)) {
+    throw new Error('ข้อมูลรูปภาพไม่ถูกต้อง (ต้องเป็น data URL ของ JPEG/PNG/WebP)');
+  }
+  return postMedia(orgId, dataUrl);
 }

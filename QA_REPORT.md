@@ -627,3 +627,53 @@ Live checks ใช้ Playwright MCP: navigate 5 routes ที่ 360px, วั�
 **ผลการทดสอบ:** `npm test` ผ่าน **7 ไฟล์ / 60 เคส**, `tsc --noEmit` ผ่าน, `npm run build` ผ่าน, `npm start` ผ่านทั้ง Node 22.14.0 และ 22.23.2
 
 **สิ่งที่ต้องทำต่อใน Console:** deploy `storage.rules` (`firebase deploy --only storage`) และ deploy แอปเวอร์ชันใหม่; ตรวจว่า Cloud Run service account มีสิทธิ์เขียน Firebase Storage
+
+### 14.11 Legacy base64 `<img src="data:image/...">` และการย้ายรูปเก่าเข้า Storage
+
+**อาการ:** พบ `img src="data:image/jpeg;base64,/9j/4A..."` บนโพสต์
+
+**สาเหตุ (ยืนยันจาก code + Firebase):**
+1. Production ยังรันบิลด์เก่า `index-RD7oqZc5.js` (ตรวจจาก HTML ล่าสุด) ซึ่งเก็บรูปเป็น base64 ใน Firestore
+2. โพสต์ที่สร้างก่อนเปลี่ยนมาใช้ Storage ยังมี `coverImage`/`body[].imageUrl` เป็น data URL แม้เปิดในบิลด์ใหม่
+3. การแก้ไขโพสต์เดิมแล้วบันทึก จะเขียน base64 กลับไปทั้งก้อน (ก่อนแก้)
+
+**การแก้ไข:**
+- `src/lib/mediaClient.ts`: เพิ่ม `isDataImageUrl()` และ `uploadMediaDataUrl()` (อัปโหลด data URL เดิมผ่าน endpoint เดียวกัน)
+- `CmsPostsView.persistPost()`: ก่อนบันทึก จะย้ายรูป base64 ของ cover และรูปแทรกขึ้น Storage แล้วบันทึกเป็น URL (ทำครั้งเดียวต่อโพสต์; สำเร็จแล้ว state อัปเดตเป็น URL)
+- `scripts/migrate-post-images.ts` (+ `npm run migrate:media`): สคริปต์ย้ายรูปเก่าทั้ง collection แบบ **dry-run เป็นค่าเริ่มต้น**, ใช้ `--apply` เพื่อเขียนจริง (ต้องมี Firebase Admin credentials)
+- เทสต์: `mediaClient.test.ts` (isDataImageUrl, upload data URL, ปฏิเสธ non-image) และ `PlatformFlows.test.tsx` (แก้โพสต์เก่า → รูป cover/inline ถูกย้ายเป็น URL ก่อน `setDoc`)
+
+**ผลรัน:** `npm test` ผ่าน **7 ไฟล์ / 64 เคส**, `tsc` ผ่าน, `npm run build` ผ่าน
+
+**ต้องทำต่อ:** deploy บิลด์ใหม่ (เพื่อให้การอัปโหลดใหม่ใช้ Storage) และรัน `npm run migrate:media` (dry-run) → `npm run migrate:media -- --apply` หลังล็อกอิน Google Cloud เพื่อย้ายรูปเก่า
+
+### 14.12 Deploy จริงและ migration รูปของโพสต์ production (08/12/2026)
+
+> ส่วนนี้ทำให้ข้อความใน §14.1 ที่ว่า "production ยังรันบิลด์เก่า" ล้าสมัยแล้ว
+
+**สิ่งที่ดำเนินการจริงด้วย credential ของผู้ใช้ (Firebase CLI + gcloud ล็อกอินอยู่):**
+
+1. **Storage Rules:** `firebase deploy --only storage --project able-text-b4cnq` → สำเร็จ (`storage.rules` released)
+2. **IAM:** เพิ่ม `roles/storage.objectAdmin` ให้ runtime SA `245004216899-compute@developer.gserviceaccount.com` บน bucket `able-text-b4cnq.firebasestorage.app` (ก่อนหน้านี้ SA ไม่มีสิทธิ์เขียน Storage → media upload จะล้ม)
+3. **Deploy แอป:** `gcloud run deploy change-make --region asia-east1`
+   - การ deploy จาก source ด้วย Buildpacks ล้ม (ไม่มี log ที่อ่านได้) และ Dockerfile build บน Cloud Build ก็ล้มเช่นกัน
+   - แก้โดย **build Docker image ในเครื่อง** (`docker build`) → push ไป `asia-east1-docker.pkg.dev/able-text-b4cnq/cloud-run-source-deploy/change-make:qa-20261208` → `gcloud run deploy --image ...`
+   - ผล: **revision `change-make-00017-gfb` ให้บริการ 100% traffic** ที่ https://change-makers.ai.studio
+4. **ตรวจ production หลัง deploy:**
+   - `/api/health` = `{"ok":true,"backend":"firebase","configured":true}` (ไม่เปิดเผย adminEmail/metadata แล้ว)
+   - HTML ชี้ bundle ใหม่ `assets/index-girHH-zg.js`
+   - มี CSP/HSTS/nosniff/Referrer-Policy, ไม่มี `x-powered-by`
+   - `/api/does-not-exist` → `404 application/json`
+   - asset cache `max-age=31536000, immutable`; gzip 319,167 → 91,458 ไบต์
+   - 5 routes ที่ 360px เรนเดอร์ปกติ ไม่มี console error และไม่มีแนวนอนล้น
+5. **Migration รูปของโพสต์จริง:** พบโพสต์เดียวใน collection `posts` คือ `post_1796671274527_rxbau` (`flowStage: members_portal`, title "คู่มือ การตั้งค่า และแก้ไข สังกัดเครือข่าย สมาชิกพรรคประชาชน")
+   - รูปทั้ง 8 จุด (cover + 7 รูปแทรก) เป็น JPEG data URL ที่สมบูรณ์ (magic `ffd8ffe0`, ลงท้าย `ffd9`) ไม่ได้เสียหาย
+   - อัปโหลดขึ้น Storage เป็น `media/org_changemakers_main/2026/<sha256>.jpg` แล้ว **ตรวจอ่านกลับผ่าน URL เทียบ byte ต่อ byte ก่อนบันทึก**
+   - อัปเดตเอกสาร Firestore เฉพาะ `coverImage`, `body[].imageUrl`, `updatedAt` → ตอนนี้ทุก `<img src>` ของโพสต์นี้เป็น `https://firebasestorage.googleapis.com/...`
+   - Backup เอกสารเดิม: `/tmp/qa-changemakers/post_post_1796671274527_rxbau_backup.json`
+6. **หมายเหตุ:** โพสต์นี้ยังเป็น `members_portal` (guest เปิด URL ได้ 404 ตามนโยบาย visibility) และยังไม่ได้เปลี่ยนเป็น `public` ตามที่ผู้ใช้ไม่ได้สั่ง
+
+**ข้อสังเกตที่ยังเปิดอยู่:**
+- การ deploy จาก source ผ่าน Cloud Build ยังล้ม; วิธีที่ใช้ได้ในตอนนี้คือ local Docker build + push
+- Cloud Run env vars เก็บ secret แบบ plaintext (Supabase keys, LINE secret, bank webhook secret, Gemini key) → ควรย้ายไป Secret Manager และพิจารณา rotate
+- Rate limiter ยังเป็น in-memory ต่อ instance

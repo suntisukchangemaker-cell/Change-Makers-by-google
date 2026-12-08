@@ -1,0 +1,10 @@
+# Used by gcloud run deploy --source . (overrides .gitignore for uploads)
+.gcloudignore
+.git/
+.gitignore
+node_modules/
+.env
+.env.*
+*.log
+.playwright-mcp/
+QA_REPORT.md

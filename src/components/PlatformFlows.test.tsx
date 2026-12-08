@@ -12,6 +12,7 @@ const {
   getDocsMock,
   getFirebaseIdTokenMock,
   uploadMediaImageMock,
+  uploadMediaDataUrlMock,
   queryCallsMock,
   snapshotDocsState,
 } = vi.hoisted(() => ({
@@ -33,6 +34,9 @@ const {
   getFirebaseIdTokenMock: vi.fn(async (): Promise<string | null> => null),
   uploadMediaImageMock: vi.fn(
     async (..._args: unknown[]): Promise<string> => 'https://example.test/media.jpg'
+  ),
+  uploadMediaDataUrlMock: vi.fn(
+    async (..._args: unknown[]): Promise<string> => 'https://example.test/migrated.jpg'
   ),
   queryCallsMock: [] as Array<{ col?: string; clauses: Array<{ field: string; op: string; value: unknown }> }>,
   snapshotDocsState: {
@@ -129,6 +133,9 @@ vi.mock('jsqr', () => ({
 
 vi.mock('../lib/mediaClient', () => ({
   uploadMediaImage: (...args: unknown[]) => uploadMediaImageMock(...args),
+  uploadMediaDataUrl: (...args: unknown[]) => uploadMediaDataUrlMock(...args),
+  isDataImageUrl: (value: unknown) =>
+    typeof value === 'string' && value.startsWith('data:image/'),
 }));
 
 import { NewsWeb } from './NewsWeb';
@@ -890,6 +897,65 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
       orgId: 'org_alpha',
       file,
       mode: 'inline',
+    });
+  });
+
+  it('CmsPostsView migrates legacy base64 cover/inline images to Storage URLs when saving', async () => {
+    setDocMock.mockClear();
+    uploadMediaDataUrlMock.mockClear();
+    // persistPost migrates inline body images first, then the cover image.
+    uploadMediaDataUrlMock.mockResolvedValueOnce('https://storage.example/migrated-inline.jpg');
+    uploadMediaDataUrlMock.mockResolvedValueOnce('https://storage.example/migrated-cover.jpg');
+
+    const legacyPost: Post = {
+      id: 'post_legacy',
+      orgId: 'org_alpha',
+      authorUid: 'usr_02',
+      authorName: 'Lead Alpha',
+      publisherName: 'Change makers Alpha',
+      title: 'บทความเดิมที่มีรูป base64 ฝังอยู่',
+      category: 'ข่าวสาร',
+      coverImage: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==',
+      body: [
+        {
+          id: 'img_legacy',
+          type: 'image',
+          imageUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==',
+          altText: 'ภาพเดิม',
+          isDecorative: false,
+        },
+      ],
+      tags: [],
+      normalizedTags: [],
+      flowStage: 'draft',
+      slug: 'legacy-post',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+
+    render(
+      <CmsPostsView
+        activeOrg={sampleOrg}
+        orgRole="lead"
+        currentUid="usr_02"
+        currentDisplayName="Lead Alpha"
+        posts={[legacyPost]}
+        orgTags={[]}
+        orgEvents={[]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'แก้ไข' }));
+    fireEvent.click(screen.getByRole('button', { name: /บันทึกร่าง/ }));
+
+    expect(await screen.findByText(/บันทึกโพสต์เรียบร้อยแล้ว/)).toBeTruthy();
+    expect(uploadMediaDataUrlMock).toHaveBeenCalledTimes(2);
+
+    const saved = setDocMock.mock.calls.at(-1)?.[1] as Post;
+    expect(saved.coverImage).toBe('https://storage.example/migrated-cover.jpg');
+    expect(saved.body[0]).toMatchObject({
+      type: 'image',
+      imageUrl: 'https://storage.example/migrated-inline.jpg',
     });
   });
 
