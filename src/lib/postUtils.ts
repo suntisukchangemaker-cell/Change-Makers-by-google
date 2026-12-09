@@ -333,7 +333,7 @@ export function canSoftDeletePost(
 
 export function getAllowedFlowStagesForRole(orgRole: OrgRoleType | null): FlowStage[] {
   if (orgRole === 'editor' || orgRole === 'lead' || orgRole === 'admin') {
-    return ['draft', 'members_portal', 'org_members', 'public'];
+    return ['draft', 'org_members', 'members_portal', 'public'];
   }
   return ['draft'];
 }

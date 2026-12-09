@@ -179,3 +179,24 @@ export function boardMessageWritePayload(msg: BoardMessage): Record<string, unkn
   if (Number.isFinite(createdMs)) payload.createdAtMs = createdMs;
   return payload;
 }
+
+/**
+ * How a root message's thread is previewed in the chat stream: show up to
+ * three replies inline, collapse anything longer into "N การตอบกลับ".
+ */
+export type ThreadPreview =
+  | { mode: 'none' }
+  | { mode: 'inline'; replies: BoardMessage[] }
+  | { mode: 'collapsed'; count: number };
+
+export function getThreadPreview(
+  replyCount: number,
+  loadedReplies: BoardMessage[]
+): ThreadPreview {
+  const count = Number.isFinite(replyCount) ? Math.max(0, Math.floor(replyCount)) : 0;
+  if (count === 0) return { mode: 'none' };
+  if (count <= 3 && loadedReplies.length === count) {
+    return { mode: 'inline', replies: loadedReplies.slice(0, 3) };
+  }
+  return { mode: 'collapsed', count };
+}

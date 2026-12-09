@@ -437,7 +437,7 @@ describe('Admin E2E · CmsBoardsView (admin)', () => {
     )!;
     const rootId = rootEntry[0].split('/').pop();
 
-    fireEvent.click(await screen.findByRole('button', { name: /0 การตอบกลับ|ตอบกลับในเธรด/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /ตอบกลับ/ }));
     fireEvent.change(screen.getByPlaceholderText('ตอบกลับในเธรด...'), {
       target: { value: 'รับทราบครับ' },
     });
@@ -984,7 +984,10 @@ describe('Admin E2E · MiceWorkspace event management', () => {
     fireEvent.change(f.datetimes[0], { target: { value: '2026-12-20T09:00' } });
     fireEvent.change(f.datetimes[1], { target: { value: '2026-12-20T12:00' } });
     fireEvent.change(f.texts[1], { target: { value: 'ศูนย์ทดสอบ' } });
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Admin Suntisuk' }));
+    fireEvent.change(screen.getByLabelText('ผู้รับผิดชอบกิจกรรม'), {
+      target: { value: '@Admin' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Admin Suntisuk/ }));
     fireEvent.click(screen.getByRole('button', { name: 'บันทึกอีเวนต์' }));
 
     await waitFor(() => {
@@ -1489,7 +1492,7 @@ describe('Admin E2E · VaultWorkspace item lifecycle', () => {
     fireEvent.click(
       await screen.findByRole('button', { name: /ลบโฟลเดอร์: โฟลเดอร์ส่วนตัว/ })
     );
-    expect(await screen.findByText(/จะถูกลบถาวรไปพร้อมโฟลเดอร์/)).toBeTruthy();
+    expect(await screen.findByText(/รายการทั้งหมดในโฟลเดอร์นี้จะถูกลบถาวรด้วย/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'ยืนยันลบโฟลเดอร์' }));
 
     await waitFor(() => {

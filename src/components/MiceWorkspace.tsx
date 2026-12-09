@@ -59,9 +59,14 @@ import {
   canSelfCancelRegistration,
   canUserStaffCheckIn,
   canViewEvent,
+  formatSeatSummary,
+  formatThaiBaht,
   generateOpaqueQrToken,
+  getEventFee,
   getEventPhase,
+  getRegisterCtaLabel,
   getSafeActiveCount,
+  hasUnlimitedCapacity,
   isWithinCheckInWindow,
   parseScannedQrToken,
   PDPA_CONSENT_VERSION,
@@ -74,6 +79,7 @@ import { uploadMediaImage } from '../lib/mediaClient';
 import { parseArticleTextToBlocks } from '../lib/postContentParser';
 import { friendlyRegistrationError, registerForEvent } from '../lib/eventRegistration';
 import { PostBodyRenderer } from './PostBodyRenderer';
+import { MentionInput } from './MentionInput';
 
 interface MiceWorkspaceProps {
   mode: 'public' | 'manage';
@@ -144,6 +150,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   const [evVenueAddress, setEvVenueAddress] = useState('');
   const [evMapUrl, setEvMapUrl] = useState('');
   const [evCapacity, setEvCapacity] = useState('50');
+  const [evFee, setEvFee] = useState('0');
   const [evOpenLocal, setEvOpenLocal] = useState('');
   const [evCloseLocal, setEvCloseLocal] = useState('');
   const [evFlowStage, setEvFlowStage] = useState<FlowStage>('draft');
@@ -440,7 +447,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   // Staff Check-in (FR-MICE-08, TC-MICE-09)
   const handleProcessQrCheckIn = async (event: CivicEvent, rawQrOrUid: string, byUid = false) => {
     if (!currentUid) return;
-    if (!canUserStaffCheckIn(event, currentUid, orgRoleMap[event.orgId] || null)) {
+    if (!canUserStaffCheckIn(event, currentUid, orgRoleMap[event.orgId] || activeOrgRole || null)) {
       setActionError('ไม่มีสิทธิ์เช็กอินผู้เข้าร่วม');
       return;
     }
@@ -521,7 +528,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     setActionMsg(null);
     try {
       await updateDoc(doc(db, 'events', event.id), {
-        activeCount: Math.max(0, Math.min(event.capacity, actualCount)),
+        activeCount: hasUnlimitedCapacity(event)
+          ? Math.max(0, actualCount)
+          : Math.max(0, Math.min(event.capacity, actualCount)),
         updatedAt: new Date().toISOString(),
       });
       setActionMsg(`ปรับปรุงยอดผู้ลงทะเบียนให้ตรงกับรายชื่อจริง (${actualCount} คน) แล้ว`);
@@ -573,6 +582,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     setEvVenueAddress('');
     setEvMapUrl('');
     setEvCapacity('50');
+    setEvFee('0');
     setEvOpenLocal('');
     setEvCloseLocal('');
     setEvFlowStage('draft');
@@ -594,6 +604,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     setEvVenueAddress(ev.venueAddress || '');
     setEvMapUrl(ev.mapUrl || '');
     setEvCapacity(String(ev.capacity));
+    setEvFee(String(ev.feeTHB ?? 0));
     setEvOpenLocal(toBangkokDateTimeLocalInput(ev.registrationOpenAt));
     setEvCloseLocal(toBangkokDateTimeLocalInput(ev.registrationCloseAt));
     setEvFlowStage(ev.flowStage);
@@ -736,7 +747,8 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     const endAt = fromBangkokDateTimeLocalInput(evEndLocal);
     const registrationOpenAt = fromBangkokDateTimeLocalInput(evOpenLocal) || new Date().toISOString();
     const registrationCloseAt = fromBangkokDateTimeLocalInput(evCloseLocal) || startAt;
-    const capacityNum = Number(evCapacity);
+    const capacityNum = evCapacity.trim() === '' ? Number.NaN : Number(evCapacity);
+    const feeNum = Number(evFee || 0);
     const existingActiveCount = editingEvent ? getSafeActiveCount(editingEvent) : undefined;
 
     const validation = validateEventInput({
@@ -748,6 +760,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       venueAddress: evVenueAddress,
       mapUrl: evMapUrl,
       capacity: capacityNum,
+      feeTHB: feeNum,
       registrationOpenAt,
       registrationCloseAt,
       staffUids: evStaffUids,
@@ -803,6 +816,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         venueAddress: sanitizePlainText(evVenueAddress) || undefined,
         mapUrl: evMapUrl.trim() || undefined,
         capacity: capacityNum,
+        feeTHB: feeNum,
         activeCount: existingActiveCount ?? 0,
         registrationOpenAt,
         registrationCloseAt,
@@ -1069,7 +1083,8 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       }
 
       const phase = getEventPhase(selectedEvent);
-      const remaining = Math.max(0, selectedEvent.capacity - getSafeActiveCount(selectedEvent));
+      const seatSummary = formatSeatSummary(selectedEvent);
+      const eventFee = getEventFee(selectedEvent);
       const isAlreadyRegistered =
         myRegistration && myRegistration.status !== 'cancelled';
       const linkedPosts = posts.filter(
@@ -1090,24 +1105,47 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               กลับหน้ารายการกิจกรรม
             </button>
 
-            <button
-              type="button"
-              onClick={() => void handleShareEvent(selectedEvent)}
-              aria-label={`แชร์ลิงก์กิจกรรม: ${selectedEvent.title}`}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-            >
-              {sharedEventId === selectedEvent.id ? (
-                <>
-                  <Check className="h-4 w-4 text-emerald-600" />
-                  คัดลอกลิงก์แล้ว
-                </>
-              ) : (
-                <>
-                  <Share2 className="h-4 w-4" />
-                  แชร์ลิงก์กิจกรรม
-                </>
+            <div className="flex flex-wrap items-center gap-2">
+              {!isAlreadyRegistered && (
+                <button
+                  type="button"
+                  disabled={!phase.canRegister || actionBusy}
+                  onClick={() => void handleRegister(selectedEvent)}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-700"
+                >
+                  <Ticket className="h-4 w-4" />
+                  {phase.canRegister ? getRegisterCtaLabel(selectedEvent) : phase.badgeText}
+                </button>
               )}
-            </button>
+              {isAlreadyRegistered && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateEventPass(selectedEvent.id)}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  <QrCode className="h-4 w-4" />
+                  บัตรของฉัน
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleShareEvent(selectedEvent)}
+                aria-label={`แชร์ลิงก์กิจกรรม: ${selectedEvent.title}`}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                {sharedEventId === selectedEvent.id ? (
+                  <>
+                    <Check className="h-4 w-4 text-emerald-600" />
+                    คัดลอกลิงก์แล้ว
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="h-4 w-4" />
+                    แชร์ลิงก์กิจกรรม
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-3">
@@ -1220,9 +1258,14 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             {/* Right Seat / Pass Column */}
             <aside className="space-y-4">
               <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                <p className="text-xs font-semibold text-slate-500">ที่นั่งคงเหลือ</p>
+                <p className="text-xs font-semibold text-slate-500">
+                  {selectedEvent.capacity > 0 ? 'ที่นั่งคงเหลือ' : 'จำนวนที่นั่ง'}
+                </p>
                 <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
-                  เหลือ {remaining}/{selectedEvent.capacity}
+                  {seatSummary}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  ค่าเข้าร่วม: {eventFee > 0 ? formatThaiBaht(eventFee) : 'ฟรี'}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
                   ปิดรับสมัคร: {formatDateTimeDDMMYYYY(selectedEvent.registrationCloseAt)}
@@ -1256,7 +1299,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                         ? 'กำลังลงทะเบียน...'
                         : phase.canRegister
                         ? currentUid
-                          ? 'ลงทะเบียนเข้าร่วมฟรี'
+                          ? getRegisterCtaLabel(selectedEvent)
                           : 'เข้าสู่ระบบเพื่อลงทะเบียน'
                         : phase.badgeText}
                     </button>
@@ -1310,9 +1353,11 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 text-xs">
                 <p className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
-                  เหลือ {remaining}/{selectedEvent.capacity}
+                  {seatSummary}
                 </p>
-                <p className="truncate text-slate-500">{phase.badgeText}</p>
+                <p className="truncate text-slate-500">
+                  {eventFee > 0 ? formatThaiBaht(eventFee) : 'ฟรี'} · {phase.badgeText}
+                </p>
               </div>
               {isAlreadyRegistered ? (
                 <button
@@ -1330,7 +1375,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   onClick={() => void handleRegister(selectedEvent)}
                   className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-5 text-sm font-semibold text-white disabled:bg-slate-300"
                 >
-                  {phase.canRegister ? 'ลงทะเบียน' : phase.badgeText}
+                  {phase.canRegister ? getRegisterCtaLabel(selectedEvent) : phase.badgeText}
                 </button>
               )}
             </div>
@@ -1483,7 +1528,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {visibleEvents.map((ev) => {
               const phase = getEventPhase(ev);
-              const remaining = Math.max(0, ev.capacity - getSafeActiveCount(ev));
+              const fee = getEventFee(ev);
               return (
                 <article
                   key={ev.id}
@@ -1510,7 +1555,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                           {phase.badgeText}
                         </span>
                         <span className="text-slate-500 tabular-nums">
-                          เหลือ {remaining}/{ev.capacity}
+                          {fee > 0 ? formatThaiBaht(fee) : 'ฟรี'} · {formatSeatSummary(ev)}
                         </span>
                       </div>
                       <h2 className="mt-1.5 line-clamp-2 text-base font-bold text-slate-900 dark:text-slate-100">
@@ -1574,7 +1619,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   const canPublishEvent =
     activeOrgRole === 'editor' || activeOrgRole === 'lead' || activeOrgRole === 'admin';
   const canExportCsv = activeOrgRole === 'lead' || activeOrgRole === 'admin';
-  const canViewRoster = canPublishEvent || (targetManageEvent ? targetManageEvent.staffUids.includes(currentUid || '') : false);
+  const canViewRoster = Boolean(activeOrgRole);
 
   return (
     <div className="space-y-4">
@@ -1630,16 +1675,44 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
 
             <div>
-              <label htmlFor="ev-capacity" className="block text-xs font-semibold">จำนวนที่นั่งสูงสุด (1–5,000) *</label>
+              <label htmlFor="ev-capacity" className="block text-xs font-semibold">
+                จำนวนที่นั่งสูงสุด (0 = ไม่จำกัด, สูงสุด 5,000)
+              </label>
               <input
                 id="ev-capacity"
                 type="number"
+                min={0}
+                max={5000}
                 value={evCapacity}
                 onChange={(e) => setEvCapacity(e.target.value)}
                 className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
               />
               {evFormErrors.capacity && (
                 <p className="mt-1 text-xs text-rose-600">{evFormErrors.capacity}</p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="ev-fee" className="block text-xs font-semibold">
+                ค่าเข้าร่วม (บาท, 0 = ฟรี)
+              </label>
+              <input
+                id="ev-fee"
+                type="number"
+                min={0}
+                max={1000000}
+                value={evFee}
+                onChange={(e) => setEvFee(e.target.value)}
+                className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                {Number(evFee) > 0
+                  ? `ปุ่มลงทะเบียนจะแสดง "ลงทะเบียน" · ${formatThaiBaht(Number(evFee))}`
+                  : 'ปุ่มลงทะเบียนจะแสดง "ลงทะเบียนฟรี"'}
+                {' '}ยังไม่มีการชำระเงินในระบบ
+              </p>
+              {evFormErrors.feeTHB && (
+                <p className="mt-1 text-xs text-rose-600">{evFormErrors.feeTHB}</p>
               )}
             </div>
 
@@ -1972,30 +2045,16 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold">ทีมเช็กอินหน้างานเพิ่มเติม (staffUids)</label>
-              <div className="mt-1 flex flex-wrap gap-2">
-                {activeOrgMembers.map((m) => {
-                  const checked = evStaffUids.includes(m.uid);
-                  return (
-                    <label key={m.uid} className="inline-flex min-h-[44px] items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4"
-                        checked={checked}
-                        onChange={(e) => {
-                          setEvStaffUids((prev) =>
-                            e.target.checked ? [...prev, m.uid] : prev.filter((x) => x !== m.uid)
-                          );
-                        }}
-                      />
-                      {m.displayName || m.uid}
-                    </label>
-                  );
-                })}
-              </div>
-              {evFormErrors.staffUids && (
-                <p className="mt-1 text-xs text-rose-600">{evFormErrors.staffUids}</p>
-              )}
+              <MentionInput
+                id="ev-staff"
+                label="ผู้รับผิดชอบกิจกรรม"
+                hint="พิมพ์ @ ตามด้วยชื่อหรืออีเมลของสมาชิก แล้วเลือกจากรายการ (สูงสุด 50 คน)"
+                members={activeOrgMembers}
+                value={evStaffUids}
+                onChange={setEvStaffUids}
+                max={50}
+                error={evFormErrors.staffUids}
+              />
             </div>
           </div>
 
@@ -2028,7 +2087,11 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                 รายชื่อผู้ลงทะเบียน & เช็กอิน: {targetManageEvent.title}
               </h3>
               <p className="text-xs text-slate-500">
-                ลงทะเบียน {getSafeActiveCount(targetManageEvent)}/{targetManageEvent.capacity} คน · รายชื่อใช้งานจริง {actualActiveCount} คน
+                ลงทะเบียน {getSafeActiveCount(targetManageEvent)}/
+                {hasUnlimitedCapacity(targetManageEvent)
+                  ? 'ไม่จำกัด'
+                  : targetManageEvent.capacity}{' '}
+                คน · รายชื่อใช้งานจริง {actualActiveCount} คน
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -2065,7 +2128,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             </div>
           </div>
 
-          {canUserStaffCheckIn(targetManageEvent, currentUid, orgRoleMap[targetManageEvent.orgId] || null) && (
+          {canUserStaffCheckIn(targetManageEvent, currentUid, orgRoleMap[targetManageEvent.orgId] || activeOrgRole || null) && (
             <div className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/60 p-4 dark:border-blue-900/50 dark:bg-blue-950/20">
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -2137,7 +2200,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                           สถานะ: {r.status} · ลงทะเบียน {formatDateTimeDDMMYYYY(r.createdAt)}
                         </p>
                       </div>
-                      {canUserStaffCheckIn(targetManageEvent, currentUid, orgRoleMap[targetManageEvent.orgId] || null) &&
+                      {canUserStaffCheckIn(targetManageEvent, currentUid, orgRoleMap[targetManageEvent.orgId] || activeOrgRole || null) &&
                         r.status === 'registered' && (
                           <button
                             type="button"
@@ -2153,7 +2216,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               </div>
             </>
           ) : (
-            <p className="text-xs text-slate-500">เฉพาะ editor ขึ้นไปหรือ staffUids เท่านั้นที่ดูรายชื่อผู้ลงทะเบียนได้</p>
+            <p className="text-xs text-slate-500">ทุกสมาชิกองค์กรดูรายชื่อผู้ลงทะเบียนและเช็กอินหน้างานได้</p>
           )}
         </div>
         );
@@ -2173,7 +2236,8 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                 <span>{ev.status === 'cancelled' ? 'ยกเลิกแล้ว' : 'ตามกำหนด'}</span>
                 <span>·</span>
                 <span className="tabular-nums">
-                  {getSafeActiveCount(ev)}/{ev.capacity} ที่นั่ง
+                  {getSafeActiveCount(ev)}/
+                  {hasUnlimitedCapacity(ev) ? 'ไม่จำกัด' : ev.capacity} ที่นั่ง
                 </span>
               </div>
               <h3 className="mt-1 truncate text-base font-bold text-slate-900 dark:text-slate-100">
@@ -2214,20 +2278,18 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   แก้ไข
                 </button>
               )}
-              {(canPublishEvent || ev.staffUids.includes(currentUid || '')) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setManageRosterEventId(ev.id);
-                    setActionError(null);
-                    setActionMsg(null);
-                  }}
-                  className="inline-flex min-h-[44px] items-center gap-1 rounded-lg bg-slate-800 px-3 text-xs font-semibold text-white dark:bg-slate-700"
-                >
-                  <Users className="h-3.5 w-3.5" />
-                  รายชื่อ & เช็กอิน
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setManageRosterEventId(ev.id);
+                  setActionError(null);
+                  setActionMsg(null);
+                }}
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-lg bg-slate-800 px-3 text-xs font-semibold text-white dark:bg-slate-700"
+              >
+                <Users className="h-3.5 w-3.5" />
+                รายชื่อ & เช็กอิน
+              </button>
               {canPublishEvent && ev.status === 'scheduled' && (
                 <button
                   type="button"

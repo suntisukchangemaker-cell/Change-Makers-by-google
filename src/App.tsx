@@ -1465,7 +1465,7 @@ export default function App() {
                   <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
                     คำเชิญเข้าร่วมองค์กร
                   </h1>
-                  <p className="font-mono text-xs text-slate-500">
+                  <p className="break-all font-mono text-xs text-slate-500">
                     รหัสเชิญ: {route.joinInviteCode}
                   </p>
                 </div>

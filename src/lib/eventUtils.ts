@@ -30,6 +30,34 @@ export function getSafeActiveCount(event: Pick<CivicEvent, 'activeCount'>): numb
   return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 }
 
+/** capacity <= 0 (or missing) means the event has no seat limit. */
+export function hasUnlimitedCapacity(event: Pick<CivicEvent, 'capacity'>): boolean {
+  const value = Number(event.capacity);
+  return !Number.isFinite(value) || value <= 0;
+}
+
+/** Participation fee in THB; a missing, invalid or negative value means free. */
+export function getEventFee(event: Pick<CivicEvent, 'feeTHB'>): number {
+  const value = Number(event.feeTHB ?? 0);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+export function formatThaiBaht(amount: number): string {
+  return `${Math.max(0, Math.floor(amount)).toLocaleString('th-TH')} บาท`;
+}
+
+/** CTA wording: paid events say "ลงทะเบียน", free events say "ลงทะเบียนฟรี". */
+export function getRegisterCtaLabel(event: Pick<CivicEvent, 'feeTHB'>): string {
+  return getEventFee(event) > 0 ? 'ลงทะเบียน' : 'ลงทะเบียนฟรี';
+}
+
+/** Seat line used on cards and detail pages. */
+export function formatSeatSummary(event: Pick<CivicEvent, 'capacity' | 'activeCount'>): string {
+  if (hasUnlimitedCapacity(event)) return 'ไม่จำกัดที่นั่ง';
+  const remaining = Math.max(0, Math.floor(Number(event.capacity)) - getSafeActiveCount(event));
+  return `เหลือ ${remaining}/${Math.floor(Number(event.capacity))} ที่นั่ง`;
+}
+
 export function getEventPhase(event: CivicEvent, nowMs = Date.now()): EventPhaseInfo {
   if (event.flowStage === 'draft') {
     return {
@@ -76,7 +104,7 @@ export function getEventPhase(event: CivicEvent, nowMs = Date.now()): EventPhase
       reason: `ปิดรับลงทะเบียนเมื่อ ${formatDateTimeDDMMYYYY(event.registrationCloseAt)}`,
     };
   }
-  if (getSafeActiveCount(event) >= event.capacity) {
+  if (!hasUnlimitedCapacity(event) && getSafeActiveCount(event) >= event.capacity) {
     return {
       phase: 'full',
       canRegister: false,
@@ -100,6 +128,7 @@ export function validateEventInput(params: {
   venueAddress?: string;
   mapUrl?: string;
   capacity: number;
+  feeTHB?: number;
   registrationOpenAt: string;
   registrationCloseAt: string;
   staffUids: string[];
@@ -126,14 +155,24 @@ export function validateEventInput(params: {
   if (params.mapUrl && params.mapUrl.trim() && !isSafeHttpUrl(params.mapUrl)) {
     errors.mapUrl = 'ลิงก์แผนที่ต้องขึ้นต้นด้วย http:// หรือ https://';
   }
-  if (!Number.isInteger(params.capacity) || params.capacity < 1 || params.capacity > 5000) {
-    errors.capacity = 'จำนวนที่นั่งต้องเป็นจำนวนเต็มบวก 1–5,000';
+  if (
+    !Number.isInteger(params.capacity) ||
+    params.capacity < 0 ||
+    params.capacity > 5000
+  ) {
+    errors.capacity = 'จำนวนที่นั่งต้องเป็นจำนวนเต็ม 0–5,000 (0 = ไม่จำกัด)';
   } else if (
+    params.capacity > 0 &&
     typeof params.existingActiveCount === 'number' &&
     Number.isFinite(params.existingActiveCount) &&
     params.capacity < params.existingActiveCount
   ) {
     errors.capacity = `ห้ามลดโควตาต่ำกว่าผู้ลงทะเบียนปัจจุบัน (${params.existingActiveCount} คน)`;
+  }
+
+  const fee = params.feeTHB ?? 0;
+  if (!Number.isInteger(fee) || fee < 0 || fee > 1_000_000) {
+    errors.feeTHB = 'ค่าเข้าร่วมต้องเป็นจำนวนเต็ม 0–1,000,000 บาท (0 = ฟรี)';
   }
 
   const staffUids = Array.isArray(params.staffUids) ? params.staffUids : [];
@@ -249,7 +288,9 @@ export function canUserStaffCheckIn(
   orgRoleInEventOrg: OrgRoleType | null
 ): boolean {
   if (!uid) return false;
-  if (orgRoleInEventOrg === 'lead' || orgRoleInEventOrg === 'admin') return true;
+  // Every org member can work the on-site check-in desk; the responsible
+  // staff list can add people from outside the org membership.
+  if (orgRoleInEventOrg && orgRoleInEventOrg !== 'web_member') return true;
   return event.staffUids.includes(uid);
 }
 

@@ -27,6 +27,7 @@ import type {
 import { db, stripUndefined } from '../lib/firebase';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../lib/dateFormat';
 import { sanitizePlainText } from '../lib/sanitize';
+import { MentionInput } from './MentionInput';
 
 interface HubProjectsViewProps {
   section: 'projects' | 'team';
@@ -532,13 +533,16 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                   return (
                     <li
                       key={inv.inviteCode}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-slate-700"
+                      className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"
                     >
-                      <div className="min-w-0 flex-1">
-                        <span className="font-mono break-all text-slate-700 dark:text-slate-300">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                          ลิงก์เชิญ
+                        </p>
+                        <p className="mt-0.5 break-all font-mono text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
                           {fullUrl}
-                        </span>
-                        <p className="mt-0.5 text-[11px] text-slate-500">
+                        </p>
+                        <p className="mt-1 text-[11px] text-slate-500">
                           {!inv.isActive
                             ? 'ปิดใช้งานแล้ว'
                             : isExpired
@@ -548,7 +552,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                             : 'ไม่กำหนดวันหมดอายุ'}
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="mt-2 grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
                         <button
                           type="button"
                           onClick={() => {
@@ -556,7 +560,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                             setInviteCopied(inv.inviteCode);
                             window.setTimeout(() => setInviteCopied(null), 2000);
                           }}
-                          className="inline-flex min-h-[36px] items-center gap-1 rounded border border-slate-300 px-2.5 font-medium"
+                          className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white sm:col-auto"
                         >
                           <Copy className="h-3.5 w-3.5" />
                           {inviteCopied === inv.inviteCode ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์'}
@@ -564,7 +568,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleToggleInviteActive(inv)}
-                          className="inline-flex min-h-[36px] items-center gap-1 rounded border border-slate-300 px-2.5 font-medium"
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-medium"
                         >
                           <Power className="h-3.5 w-3.5" />
                           {inv.isActive ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
@@ -572,7 +576,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setDeleteInviteTarget(inv)}
-                          className="inline-flex min-h-[36px] items-center gap-1 rounded border border-rose-300 px-2.5 font-medium text-rose-700 dark:border-rose-800 dark:text-rose-300"
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border border-rose-300 px-3 text-xs font-medium text-rose-700 dark:border-rose-800 dark:text-rose-300"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           ลบ
@@ -981,33 +985,14 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
             </div>
             {orgMembers.length > 0 && (
               <div className="sm:col-span-4">
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                  ผู้รับผิดชอบ (0..N คน):
-                </p>
-                <div className="mt-1.5 flex flex-wrap gap-2">
-                  {orgMembers.map((m) => {
-                    const checked = taskAssignees.includes(m.uid);
-                    return (
-                      <label
-                        key={m.uid}
-                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
-                          checked
-                            ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-300'
-                            : 'border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setTaskAssignees((prev) => toggleAssigneeInList(prev, m.uid))
-                          }
-                        />
-                        {m.displayName || m.uid}
-                      </label>
-                    );
-                  })}
-                </div>
+                <MentionInput
+                  id="task-assignees"
+                  label="ผู้รับผิดชอบ (0..N คน)"
+                  hint="พิมพ์ @ ตามด้วยชื่อหรืออีเมล แล้วเลือกจากรายการ"
+                  members={orgMembers}
+                  value={taskAssignees}
+                  onChange={setTaskAssignees}
+                />
               </div>
             )}
           </form>
@@ -1142,31 +1127,14 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
 
             {orgMembers.length > 0 && (
               <div>
-                <p className="text-xs font-semibold">ผู้รับผิดชอบ (0..N คน)</p>
-                <div className="mt-1.5 flex flex-wrap gap-2">
-                  {orgMembers.map((m) => {
-                    const checked = editTaskAssignees.includes(m.uid);
-                    return (
-                      <label
-                        key={m.uid}
-                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
-                          checked
-                            ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-300'
-                            : 'border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setEditTaskAssignees((prev) => toggleAssigneeInList(prev, m.uid))
-                          }
-                        />
-                        {m.displayName || m.uid}
-                      </label>
-                    );
-                  })}
-                </div>
+                <MentionInput
+                  id="edit-task-assignees"
+                  label="ผู้รับผิดชอบ (0..N คน)"
+                  hint="พิมพ์ @ ตามด้วยชื่อหรืออีเมล แล้วเลือกจากรายการ"
+                  members={orgMembers}
+                  value={editTaskAssignees}
+                  onChange={setEditTaskAssignees}
+                />
               </div>
             )}
 

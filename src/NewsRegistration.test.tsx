@@ -110,7 +110,7 @@ describe('News post → linked event registration', () => {
     });
 
     renderArticle();
-    fireEvent.click(await screen.findByRole('button', { name: 'ลงทะเบียนเข้าร่วมฟรี' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'ลงทะเบียนฟรี' }));
 
     await waitFor(() => {
       expect(fakeDb.docs.has('events/ev_linked/registrations/usr_admin')).toBe(true);
@@ -126,7 +126,7 @@ describe('News post → linked event registration', () => {
 
   it('asks for PDPA consent first when the reader has not accepted it', async () => {
     renderArticle();
-    fireEvent.click(await screen.findByRole('button', { name: 'ลงทะเบียนเข้าร่วมฟรี' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'ลงทะเบียนฟรี' }));
 
     expect(await screen.findByText('ต้องยินยอม PDPA ก่อนลงทะเบียน')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'ยินยอมและลงทะเบียนต่อ' }));

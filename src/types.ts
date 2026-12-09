@@ -206,6 +206,8 @@ export interface CivicEvent {
   mapUrl?: string;
   capacity: number;
   activeCount: number;
+  /** Participation fee in THB. 0 or missing means free; no payment is collected in-app. */
+  feeTHB?: number;
   registrationOpenAt: string;
   registrationCloseAt: string;
   registrationOpenAtMs?: number;

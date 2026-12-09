@@ -58,6 +58,7 @@ import {
   canEditBoardMessage,
   boardMessageWritePayload,
   computeBoardUnreadCount,
+  getThreadPreview,
   sortBoardsForSidebar,
   validateBoardInput,
   validateBoardMessageBody,
@@ -88,6 +89,15 @@ interface CmsBoardsViewProps {
 }
 
 const MESSAGE_PAGE_SIZE = 50;
+
+const normalizeBoardConfirmName = (value: string): string =>
+  value
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/^#+/, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
 
 export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
   activeOrg,
@@ -518,7 +528,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
 
   const handlePermanentDeleteBoard = async () => {
     if (!isOrgAdmin || !permDeleteBoard || permDeleteBoard.isDefault) return;
-    if (permDeleteConfirmName.trim() !== permDeleteBoard.name) return;
+    if (normalizeBoardConfirmName(permDeleteConfirmName) !== normalizeBoardConfirmName(permDeleteBoard.name)) return;
     setBoardBusy(true);
     try {
       const boardId = permDeleteBoard.id;
@@ -1196,6 +1206,10 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                   const canDel =
                     selectedBoard.status === 'active' &&
                     canDeleteBoardMessage(msg, currentUid, isLeadOrAdmin, nowTick);
+                  const loadedReplies = messages.filter(
+                    (m) => m.parentId === msg.id && !m.deletedAt
+                  );
+                  const threadPreview = getThreadPreview(msg.replyCount, loadedReplies);
 
                   return (
                     <React.Fragment key={msg.id}>
@@ -1264,6 +1278,48 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
 
                           {!msg.deletedAt && renderLinks(msg.links)}
 
+                          {threadPreview.mode === 'inline' && (
+                            <div className="mt-2 space-y-1.5 border-l-2 border-blue-200 pl-2.5 dark:border-blue-900/60">
+                              {threadPreview.replies.map((rep) => (
+                                <button
+                                  key={rep.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveThreadRootId(msg.id);
+                                    setMobileView('thread');
+                                  }}
+                                  className="block w-full rounded-lg bg-slate-50 px-2.5 py-1.5 text-left hover:bg-slate-100 dark:bg-slate-900/70 dark:hover:bg-slate-800"
+                                >
+                                  <span className="flex flex-wrap items-baseline gap-1.5 text-[11px]">
+                                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                      {sanitizePlainText(rep.authorName)}
+                                    </span>
+                                    <span className="text-slate-400">
+                                      {formatDateTimeDDMMYYYY(rep.createdAt)}
+                                    </span>
+                                  </span>
+                                  <span className="mt-0.5 block whitespace-pre-wrap break-words text-xs text-slate-700 dark:text-slate-300">
+                                    {sanitizePlainText(rep.body)}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {threadPreview.mode === 'collapsed' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveThreadRootId(msg.id);
+                                setMobileView('thread');
+                              }}
+                              className="mt-2 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300"
+                            >
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              {threadPreview.count} การตอบกลับ
+                            </button>
+                          )}
+
                           <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
                             <button
                               type="button"
@@ -1274,26 +1330,13 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                               className="inline-flex min-h-[36px] items-center gap-1 font-medium text-blue-600 hover:underline dark:text-blue-400"
                             >
                               <MessageSquare className="h-3.5 w-3.5" />
-                              {msg.replyCount > 0
-                                ? `${msg.replyCount} การตอบกลับ`
-                                : 'ตอบกลับในเธรด'}
+                              ตอบกลับ
                               {msg.lastReplyAt && msg.replyCount > 0 && (
                                 <span className="text-slate-400">
                                   · ล่าสุด {formatDateTimeDDMMYYYY(msg.lastReplyAt)}
                                 </span>
                               )}
                             </button>
-
-                            {!msg.deletedAt && (
-                              <button
-                                type="button"
-                                onClick={() => openExportToProjectModal(msg)}
-                                className="inline-flex min-h-[36px] items-center gap-1 font-medium text-emerald-700 hover:underline dark:text-emerald-400"
-                              >
-                                <FolderInput className="h-3.5 w-3.5" />
-                                ส่งเข้า Project
-                              </button>
-                            )}
 
                             {canEditSelf && (
                               <button
@@ -1518,16 +1561,6 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                     {formatDateTimeDDMMYYYY(activeThreadRoot.createdAt)}
                   </span>
                 </div>
-                {!activeThreadRoot.deletedAt && (
-                  <button
-                    type="button"
-                    onClick={() => openExportToProjectModal(activeThreadRoot)}
-                    className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline dark:text-emerald-400"
-                  >
-                    <FolderInput className="h-3.5 w-3.5" />
-                    ส่งเข้า Project
-                  </button>
-                )}
               </div>
               <p className="mt-1 whitespace-pre-wrap text-sm text-slate-800 dark:text-slate-200">
                 {activeThreadRoot.deletedAt
@@ -1557,16 +1590,6 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
-                      {!rep.deletedAt && (
-                        <button
-                          type="button"
-                          onClick={() => openExportToProjectModal(rep)}
-                          className="inline-flex items-center gap-1 text-emerald-700 hover:underline dark:text-emerald-400"
-                        >
-                          <FolderInput className="h-3 w-3" />
-                          ส่งเข้า Project
-                        </button>
-                      )}
                       {canEditRep && (
                         <button
                           type="button"
@@ -1805,7 +1828,10 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={permDeleteConfirmName.trim() !== permDeleteBoard.name || boardBusy}
+                disabled={
+                  normalizeBoardConfirmName(permDeleteConfirmName) !==
+                    normalizeBoardConfirmName(permDeleteBoard.name) || boardBusy
+                }
                 onClick={() => void handlePermanentDeleteBoard()}
                 className="min-h-[44px] rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white disabled:opacity-40"
               >

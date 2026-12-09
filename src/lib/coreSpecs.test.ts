@@ -42,6 +42,7 @@ import {
   canDeleteBoardMessage,
   canEditBoardMessage,
   computeBoardUnreadCount,
+  getThreadPreview,
   validateBoardInput,
   validateBoardMessageBody,
   validateThreadTarget,
@@ -50,7 +51,11 @@ import {
   buildGoogleCalendarUrl,
   buildIcsContent,
   canSelfCancelRegistration,
+  canUserStaffCheckIn,
+  formatSeatSummary,
+  getEventFee,
   getEventPhase,
+  getRegisterCtaLabel,
   isWithinCheckInWindow,
   parseScannedQrToken,
   validateEventInput,
@@ -253,6 +258,33 @@ describe('System 2: Slack-like Boards & 1-Level Threads (SRS TC-BOARD)', () => {
     expect(computeBoardUnreadCount([rootMsg, replyMsg], '2026-12-05T09:00:00Z', 'usr_04')).toBe(1);
     expect(computeBoardUnreadCount([rootMsg], '2026-12-05T10:00:00Z', 'usr_04')).toBe(0);
   });
+
+  it('previews up to 3 thread replies inline and collapses longer threads', () => {
+    const replies = [1, 2, 3, 4].map(
+      (n) =>
+        ({
+          id: `m_${n}`,
+          orgId: 'org_alpha',
+          boardId: 'b_general',
+          parentId: 'm1',
+          authorUid: 'usr_02',
+          authorName: 'Lead',
+          authorRole: 'lead',
+          body: `ตอบ ${n}`,
+          replyCount: 0,
+          createdAt: `2026-12-05T1${n}:00:00Z`,
+        }) as BoardMessage
+    );
+
+    expect(getThreadPreview(0, [])).toEqual({ mode: 'none' });
+    expect(getThreadPreview(2, replies.slice(0, 2))).toMatchObject({
+      mode: 'inline',
+      replies: replies.slice(0, 2),
+    });
+    expect(getThreadPreview(4, replies)).toEqual({ mode: 'collapsed', count: 4 });
+    // Not all replies loaded yet: collapse instead of showing a partial thread.
+    expect(getThreadPreview(2, replies.slice(0, 1))).toEqual({ mode: 'collapsed', count: 2 });
+  });
 });
 
 describe('System 3: MICE Events, Check-in Window, QR & Calendar (SRS TC-MICE)', () => {
@@ -331,6 +363,56 @@ describe('System 3: MICE Events, Check-in Window, QR & Calendar (SRS TC-MICE)', 
     expect(getEventPhase(baseEvent, Date.parse('2026-12-20T00:00:00Z')).phase).toBe('closed');
     expect(getEventPhase(baseEvent, Date.parse('2026-12-21T00:00:00Z')).phase).toBe('ended');
     expect(getEventPhase({ ...baseEvent, status: 'cancelled' }).phase).toBe('cancelled');
+  });
+
+  it('treats capacity 0 as unlimited seats and never shows a full phase', () => {
+    const unlimited = { ...baseEvent, capacity: 0, activeCount: 999 };
+    expect(getEventPhase(unlimited, Date.parse('2026-12-10T00:00:00Z')).phase).toBe('open');
+    expect(formatSeatSummary(unlimited)).toBe('ไม่จำกัดที่นั่ง');
+    expect(
+      validateEventInput({
+        title: 'งานอาสาไม่จำกัดที่นั่ง',
+        startAt: '2026-12-20T02:00:00Z',
+        endAt: '2026-12-20T05:00:00Z',
+        venueName: 'สวนสาธารณะ',
+        capacity: 0,
+        registrationOpenAt: '2026-12-01T00:00:00Z',
+        registrationCloseAt: '2026-12-19T00:00:00Z',
+        staffUids: [],
+      }).valid
+    ).toBe(true);
+  });
+
+  it('labels registrations by fee: 0 is free, more than 0 is paid', () => {
+    expect(getEventFee(baseEvent)).toBe(0);
+    expect(getRegisterCtaLabel(baseEvent)).toBe('ลงทะเบียนฟรี');
+    expect(getEventFee({ ...baseEvent, feeTHB: 150 })).toBe(150);
+    expect(getRegisterCtaLabel({ ...baseEvent, feeTHB: 150 })).toBe('ลงทะเบียน');
+    expect(formatSeatSummary({ ...baseEvent, capacity: 9, activeCount: 2 })).toBe(
+      'เหลือ 7/9 ที่นั่ง'
+    );
+    expect(
+      validateEventInput({
+        title: 'งานอาสาชุมชน',
+        startAt: '2026-12-20T02:00:00Z',
+        endAt: '2026-12-20T05:00:00Z',
+        venueName: 'สวนสาธารณะ',
+        capacity: 10,
+        feeTHB: -1,
+        registrationOpenAt: '2026-12-01T00:00:00Z',
+        registrationCloseAt: '2026-12-19T00:00:00Z',
+        staffUids: [],
+      }).errors.feeTHB
+    ).toBeTruthy();
+  });
+
+  it('lets any org member work the check-in desk, plus listed staff', () => {
+    expect(canUserStaffCheckIn(baseEvent, 'usr_member', 'member')).toBe(true);
+    expect(canUserStaffCheckIn(baseEvent, 'usr_editor', 'editor')).toBe(true);
+    expect(canUserStaffCheckIn(baseEvent, 'usr_web', 'web_member')).toBe(false);
+    expect(canUserStaffCheckIn(baseEvent, 'usr_04', null)).toBe(true);
+    expect(canUserStaffCheckIn(baseEvent, 'usr_outsider', null)).toBe(false);
+    expect(canUserStaffCheckIn(baseEvent, null, 'admin')).toBe(false);
   });
 
   it('TC-MICE-06..08 & 12: checks self-cancel cutoff, [startAt - 2h, endAt] check-in window, QR mismatch & Calendar/ICS UTC', () => {

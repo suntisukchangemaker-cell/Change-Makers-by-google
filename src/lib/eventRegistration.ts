@@ -1,7 +1,7 @@
 import { doc, runTransaction } from 'firebase/firestore';
 import type { CivicEvent, EventRegistration } from '../types';
 import { db } from './firebase';
-import { generateOpaqueQrToken, getEventPhase, getSafeActiveCount } from './eventUtils';
+import { generateOpaqueQrToken, getEventPhase, getSafeActiveCount, hasUnlimitedCapacity } from './eventUtils';
 
 /**
  * Firestore errors are raw English ("Missing or insufficient permissions");
@@ -64,7 +64,7 @@ export async function registerForEvent(params: {
         throw new Error('คุณได้ลงทะเบียนกิจกรรมนี้แล้ว (1 คนต่อ 1 อีเวนต์)');
       }
     }
-    if (getSafeActiveCount(liveEv) >= liveEv.capacity) {
+    if (getSafeActiveCount(liveEv) >= liveEv.capacity && !hasUnlimitedCapacity(liveEv)) {
       throw new Error('ที่นั่งเต็มแล้ว');
     }
 

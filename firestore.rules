@@ -319,7 +319,7 @@ service cloud.firestore {
 
     function isValidCivicEvent(data, eventId) {
       return data.keys().hasAll(['id', 'orgId', 'title', 'startAt', 'endAt', 'venueName', 'capacity', 'activeCount', 'registrationOpenAt', 'registrationCloseAt', 'flowStage', 'status', 'staffUids', 'createdByUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'orgId', 'title', 'description', 'tags', 'startAt', 'endAt', 'startAtMs', 'endAtMs', 'venueName', 'venueAddress', 'mapUrl', 'capacity', 'activeCount', 'registrationOpenAt', 'registrationCloseAt', 'registrationOpenAtMs', 'registrationCloseAtMs', 'flowStage', 'status', 'cancelReason', 'changedNoticeAt', 'coverImage', 'staffUids', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'title', 'description', 'tags', 'startAt', 'endAt', 'startAtMs', 'endAtMs', 'venueName', 'venueAddress', 'mapUrl', 'capacity', 'activeCount', 'feeTHB', 'registrationOpenAt', 'registrationCloseAt', 'registrationOpenAtMs', 'registrationCloseAtMs', 'flowStage', 'status', 'cancelReason', 'changedNoticeAt', 'coverImage', 'staffUids', 'createdByUid', 'createdAt', 'updatedAt'])
         && data.id == eventId && isValidId(data.id) && isValidId(data.orgId)
         && data.title is string && data.title.size() >= 5 && data.title.size() <= 140
         && (!('description' in data) || (data.description is string && data.description.size() <= 5000))
@@ -332,8 +332,9 @@ service cloud.firestore {
         && data.venueName is string && data.venueName.size() >= 2 && data.venueName.size() <= 120
         && (!('venueAddress' in data) || (data.venueAddress is string && data.venueAddress.size() <= 200))
         && (!('mapUrl' in data) || (data.mapUrl is string && data.mapUrl.size() <= 500 && (data.mapUrl == '' || data.mapUrl.matches('^https?://.*'))))
-        && data.capacity is int && data.capacity >= 1 && data.capacity <= 5000
-        && data.activeCount is int && data.activeCount >= 0 && data.activeCount <= data.capacity
+        && data.capacity is int && data.capacity >= 0 && data.capacity <= 5000
+        && data.activeCount is int && data.activeCount >= 0 && (data.capacity == 0 || data.activeCount <= data.capacity)
+        && (!('feeTHB' in data) || (data.feeTHB is int && data.feeTHB >= 0 && data.feeTHB <= 1000000))
         && data.registrationOpenAt is string && data.registrationOpenAt.size() <= 60
         && data.registrationCloseAt is string && data.registrationCloseAt.size() <= 60
         && data.registrationCloseAt <= data.startAt
@@ -368,7 +369,7 @@ service cloud.firestore {
     function isEventCheckInStaff(eventId) {
       return isSignedIn() && isValidId(eventId) &&
         exists(/databases/$(database)/documents/events/$(eventId)) && (
-          isOrgLeadOrAdmin(get(/databases/$(database)/documents/events/$(eventId)).data.orgId) ||
+          isOrgTeamStaff(get(/databases/$(database)/documents/events/$(eventId)).data.orgId) ||
           request.auth.uid in get(/databases/$(database)/documents/events/$(eventId)).data.staffUids
         );
     }
@@ -376,7 +377,7 @@ service cloud.firestore {
     function isEventViewerStaff(eventId) {
       return isSignedIn() && isValidId(eventId) &&
         exists(/databases/$(database)/documents/events/$(eventId)) && (
-          isOrgEditorOrAbove(get(/databases/$(database)/documents/events/$(eventId)).data.orgId) ||
+          isOrgTeamStaff(get(/databases/$(database)/documents/events/$(eventId)).data.orgId) ||
           request.auth.uid in get(/databases/$(database)/documents/events/$(eventId)).data.staffUids
         );
     }
@@ -871,7 +872,7 @@ service cloud.firestore {
         && (
           (
             isOrgEditorOrAbove(existing().orgId) &&
-            incoming().capacity >= existing().activeCount &&
+            (incoming().capacity == 0 || incoming().capacity >= existing().activeCount) &&
             incoming().activeCount == existing().activeCount
           ) ||
           (
@@ -885,13 +886,13 @@ service cloud.firestore {
             isOrgAdmin(existing().orgId) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['activeCount', 'updatedAt']) &&
             incoming().activeCount >= 0 &&
-            incoming().activeCount <= existing().capacity
+            (existing().capacity == 0 || incoming().activeCount <= existing().capacity)
           ) ||
           (
             isSignedIn() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['activeCount', 'updatedAt']) &&
             incoming().activeCount >= 0 &&
-            incoming().activeCount <= existing().capacity &&
+            (existing().capacity == 0 || incoming().activeCount <= existing().capacity) &&
             (
               existing().flowStage in ['public', 'members_portal'] ||
               (existing().flowStage == 'org_members' && isOrgTeamStaff(existing().orgId))
@@ -949,8 +950,11 @@ service cloud.firestore {
           )
           && getAfter(/databases/$(database)/documents/events/$(eventId)).data.activeCount ==
              get(/databases/$(database)/documents/events/$(eventId)).data.activeCount + 1
-          && getAfter(/databases/$(database)/documents/events/$(eventId)).data.activeCount <=
-             get(/databases/$(database)/documents/events/$(eventId)).data.capacity;
+          && (
+            get(/databases/$(database)/documents/events/$(eventId)).data.capacity == 0 ||
+            getAfter(/databases/$(database)/documents/events/$(eventId)).data.activeCount <=
+              get(/databases/$(database)/documents/events/$(eventId)).data.capacity
+          );
         allow update: if isValidId(eventId) && isValidId(uid) && isSignedIn()
           && isValidEventRegistration(incoming(), uid, eventId)
           && incoming().eventId == existing().eventId
@@ -986,8 +990,11 @@ service cloud.firestore {
               ) &&
               getAfter(/databases/$(database)/documents/events/$(eventId)).data.activeCount ==
                 get(/databases/$(database)/documents/events/$(eventId)).data.activeCount + 1 &&
-              getAfter(/databases/$(database)/documents/events/$(eventId)).data.activeCount <=
-                get(/databases/$(database)/documents/events/$(eventId)).data.capacity
+              (
+                get(/databases/$(database)/documents/events/$(eventId)).data.capacity == 0 ||
+                getAfter(/databases/$(database)/documents/events/$(eventId)).data.activeCount <=
+                  get(/databases/$(database)/documents/events/$(eventId)).data.capacity
+              )
             ) ||
             // Staff check-in within [startAt - 2h, endAt]
             (

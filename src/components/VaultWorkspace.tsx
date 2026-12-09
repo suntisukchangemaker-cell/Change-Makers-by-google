@@ -25,12 +25,14 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   query,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import type {
   OrgMember,
@@ -404,9 +406,10 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
           bucketItems[idx] = snap.docs.map((d) => d.data() as VaultItemMeta);
           syncItems();
         },
-        () => {
-          bucketItems[idx] = [];
-          syncItems();
+        (err) => {
+          // Keep the last good snapshot: wiping the bucket here made every
+          // item in the chunk vanish from the UI on a transient error.
+          console.error('vault_items snapshot error', err);
         }
       )
     );
@@ -643,6 +646,10 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         doc(db, 'vault_folders', id),
         stripUndefined(folderPayload as unknown as Record<string, unknown>)
       );
+      // Show the new folder immediately: the snapshot may arrive later, and
+      // until then activeFolder would fall back to another folder, which made
+      // items created right after folder creation land in the wrong place.
+      setFolders((prev) => (prev.some((f) => f.id === id) ? prev : [...prev, folderPayload]));
       setShowFolderModal(false);
       setNewFolderName('');
       setFolderModalError(null);
@@ -688,16 +695,9 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         });
         setStatusMsg(`เก็บถาวรโฟลเดอร์ "${folder.name}" แล้ว`);
       } else {
-        const localActiveCount = items.filter(
-          (i) => i.folderId === folder.id && !i.deletedAt
-        ).length;
-        if (localActiveCount > 0) {
-          setFolderActionError(
-            `ไม่สามารถลบโฟลเดอร์ได้ เนื่องจากยังมี ${localActiveCount} รายการที่ใช้งานอยู่ กรุณาย้ายหรือลบรายการทั้งหมดออกก่อน (หรือใช้ "เก็บถาวร" แทน)`
-          );
-          return;
-        }
-        // รายการในถังขยะยังผูกกับโฟลเดอร์นี้และกันการลบไว้ จึงลบถาวรให้พร้อมโฟลเดอร์
+        // Deleting a folder is an explicit admin action that also purges every
+        // item inside it (active or in the trash) plus the matching secrets,
+        // so a leftover item can never block the folder forever.
         const liveItemsSnap = await getDocs(
           query(
             collection(db, 'vault_items'),
@@ -705,20 +705,31 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             where('orgId', '==', folder.orgId)
           )
         );
-        const liveActiveCount = liveItemsSnap.docs.filter((d) => !d.data().deletedAt).length;
-        if (liveActiveCount > 0) {
-          setFolderActionError(
-            `ไม่สามารถลบโฟลเดอร์ได้ เนื่องจากยังมี ${liveActiveCount} รายการที่ใช้งานอยู่ในฐานข้อมูล กรุณาย้ายหรือลบรายการทั้งหมดออกก่อน (หรือใช้ "เก็บถาวร" แทน)`
-          );
-          return;
+        const itemIds = liveItemsSnap.docs.map((d) => d.id);
+        const secretIds: string[] = [];
+        for (const itemId of itemIds) {
+          try {
+            const secretSnap = await getDoc(doc(db, 'vault_secrets', itemId));
+            if (secretSnap.exists()) secretIds.push(itemId);
+          } catch {
+            // A missing/unreadable secret must not block folder deletion.
+          }
         }
-        // Only trashed (or already deleted) items remain: remove them so they
-        // do not become orphans, then delete the folder itself.
-        await Promise.all(
-          liveItemsSnap.docs.map((d) => deleteDoc(doc(db, 'vault_items', d.id)))
-        );
+        const secretIdSet = new Set(secretIds);
+        for (let i = 0; i < itemIds.length; i += 200) {
+          const batch = writeBatch(db);
+          for (const itemId of itemIds.slice(i, i + 200)) {
+            batch.delete(doc(db, 'vault_items', itemId));
+            if (secretIdSet.has(itemId)) batch.delete(doc(db, 'vault_secrets', itemId));
+          }
+          await batch.commit();
+        }
         await deleteDoc(doc(db, 'vault_folders', folder.id));
-        setStatusMsg(`ลบโฟลเดอร์ "${folder.name}" แล้ว`);
+        setStatusMsg(
+          itemIds.length > 0
+            ? `ลบโฟลเดอร์ "${folder.name}" และรายการทั้งหมด ${itemIds.length} รายการแล้ว`
+            : `ลบโฟลเดอร์ "${folder.name}" แล้ว`
+        );
       }
       if (selectedFolderId === folder.id) {
         setSelectedFolderId(null);
@@ -834,6 +845,9 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       }
 
       await setDoc(doc(db, 'vault_items', itemId), stripUndefined(meta as unknown as Record<string, unknown>));
+      // Keep the new/edited row visible even if a list listener is between
+      // snapshots; the next snapshot replaces it with the server copy.
+      setItems((prev) => [...prev.filter((i) => i.id !== itemId), meta]);
       await writeVaultAuditLog({
         orgId: activeOrg.id,
         actorUid: currentUid,
@@ -2065,30 +2079,22 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 : `โฟลเดอร์ "${folderActionConfirm.folder.name}" จะถูกเก็บถาวรและซ่อนจากรายการปกติ`}
             </p>
             {folderActionConfirm.type === 'delete' &&
-              items.filter(
-                (i) => i.folderId === folderActionConfirm.folder.id && !i.deletedAt
-              ).length > 0 && (
-                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
-                  ไม่สามารถลบโฟลเดอร์ได้ เนื่องจากยังมี{' '}
-                  {
-                    items.filter(
-                      (i) => i.folderId === folderActionConfirm.folder.id && !i.deletedAt
-                    ).length
-                  }{' '}
-                  รายการที่ใช้งานอยู่ กรุณาย้ายหรือลบรายการทั้งหมดออกก่อน หรือใช้ "เก็บถาวร" แทน
-                </p>
-              )}
-            {folderActionConfirm.type === 'delete' &&
-              items.filter(
-                (i) => i.folderId === folderActionConfirm.folder.id && !i.deletedAt
-              ).length === 0 &&
-              items.some((i) => i.folderId === folderActionConfirm.folder.id) && (
-                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-                  รายการในถังขยะ{' '}
-                  {items.filter((i) => i.folderId === folderActionConfirm.folder.id).length}{' '}
-                  รายการจะถูกลบถาวรไปพร้อมโฟลเดอร์นี้
-                </p>
-              )}
+              (() => {
+                const folderItems = items.filter(
+                  (i) => i.folderId === folderActionConfirm.folder.id
+                );
+                const activeCount = folderItems.filter((i) => !i.deletedAt).length;
+                const trashCount = folderItems.length - activeCount;
+                if (folderItems.length === 0) return null;
+                return (
+                  <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+                    รายการทั้งหมดในโฟลเดอร์นี้จะถูกลบถาวรด้วย:{' '}
+                    {activeCount > 0 && `ใช้งานอยู่ ${activeCount} รายการ`}
+                    {activeCount > 0 && trashCount > 0 && ' และ '}
+                    {trashCount > 0 && `ในถังขยะ ${trashCount} รายการ`} (กู้คืนไม่ได้)
+                  </p>
+                );
+              })()}
             {folderActionError && (
               <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                 {folderActionError}
@@ -2108,13 +2114,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
               </button>
               <button
                 type="button"
-                disabled={
-                  folderActionBusy ||
-                  (folderActionConfirm.type === 'delete' &&
-                    items.some(
-                      (i) => i.folderId === folderActionConfirm.folder.id && !i.deletedAt
-                    ))
-                }
+                disabled={folderActionBusy}
                 onClick={() => void handleConfirmFolderAction()}
                 className={`min-h-[44px] rounded-lg px-4 text-sm font-semibold text-white disabled:opacity-50 ${
                   folderActionConfirm.type === 'delete' ? 'bg-rose-600' : 'bg-amber-600'

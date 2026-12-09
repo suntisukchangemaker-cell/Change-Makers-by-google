@@ -841,15 +841,15 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     expect(await screen.findByText(/อัปเดตรายการใน Vault แล้ว/)).toBeTruthy();
     expect(setDocMock).toHaveBeenCalled();
 
-    // 3) P1-05: Deleting a non-empty folder is blocked to prevent orphaned secrets; empty folder delete succeeds after confirmation
+    // 3) P1-05: Deleting a non-empty folder now cascades, with a clear warning
     fireEvent.click(screen.getByRole('button', { name: /ลบโฟลเดอร์: โฟลเดอร์เดิม/ }));
     expect(deleteDocMock).not.toHaveBeenCalled();
     expect(screen.getByText('ยืนยันการลบโฟลเดอร์')).toBeTruthy();
-    expect(screen.getByText(/ไม่สามารถลบโฟลเดอร์ได้ เนื่องจากยังมี 1 รายการ/)).toBeTruthy();
-    const blockedDeleteBtn = screen.getByRole('button', {
+    expect(screen.getByText(/รายการทั้งหมดในโฟลเดอร์นี้จะถูกลบถาวรด้วย/)).toBeTruthy();
+    const cascadeDeleteBtn = screen.getByRole('button', {
       name: 'ยืนยันลบโฟลเดอร์',
     }) as HTMLButtonElement;
-    expect(blockedDeleteBtn.disabled).toBe(true);
+    expect(cascadeDeleteBtn.disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'ยกเลิก' }));
     expect(deleteDocMock).not.toHaveBeenCalled();
 
@@ -1274,7 +1274,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('CmsBoardsView exports a chat message (+ thread replies) into an existing or new Project matching Firestore schemas, and HubProjectsView renders task details', async () => {
+  it('CmsBoardsView downloads a chat transcript and HubProjectsView renders task details', async () => {
     setDocMock.mockClear();
     snapshotDocsState.boards = [
       {
@@ -1349,44 +1349,6 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
         onNavigateToProjects={onNavigateToProjects}
       />
     );
-
-    // Export to newly created project
-    fireEvent.click(screen.getByRole('button', { name: /ส่งเข้า Project/ }));
-    fireEvent.click(screen.getByRole('button', { name: /\+ สร้างโครงการใหม่/ }));
-    fireEvent.change(screen.getByPlaceholderText(/เช่น แผนงานอาสาเดือนธันวาคม/), {
-      target: { value: 'โครงการลงพื้นที่ธันวาคม' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /บันทึกเข้า Project/ }));
-
-    expect(await screen.findByText(/ส่งข้อความเข้าโครงการ "โครงการลงพื้นที่ธันวาคม"/)).toBeTruthy();
-
-    const projectSetCall = setDocMock.mock.calls.find((c) => {
-      const ref = c[0] as { __doc?: string };
-      return ref?.__doc?.startsWith('projects/') && !ref.__doc.includes('/tasks/');
-    });
-    const taskSetCall = setDocMock.mock.calls.find((c) => {
-      const ref = c[0] as { __doc?: string };
-      return ref?.__doc?.includes('/tasks/');
-    });
-
-    expect(projectSetCall?.[1]).toMatchObject({
-      orgId: 'org_alpha',
-      title: 'โครงการลงพื้นที่ธันวาคม',
-      status: 'active',
-      ownerId: 'usr_admin',
-    });
-    expect(taskSetCall?.[1]).toMatchObject({
-      orgId: 'org_alpha',
-      title: 'ประสานงานทีมลงพื้นที่วันเสาร์นี้',
-      status: 'todo',
-      createdBy: 'usr_admin',
-    });
-    expect(String((taskSetCall?.[1] as { description?: string })?.description)).toContain(
-      'จัดเตรียมรถตู้ 2 คันเรียบร้อย'
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: /เปิดดูในหน้าโครงการ/ }));
-    expect(onNavigateToProjects).toHaveBeenCalledTimes(1);
 
     // Test Export .md filename format (chat-YYYY-MM-DD.md)
     const createObjUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock');
@@ -1528,7 +1490,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
       />
     );
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'ลงทะเบียนเข้าร่วมฟรี' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'ลงทะเบียนฟรี' })[0]);
     expect(await screen.findByText(/ความยินยอมคุ้มครองข้อมูลส่วนบุคคล \(PDPA\)/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'ยินยอมและลงทะเบียนต่อ' }));
@@ -1740,8 +1702,8 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /1 การตอบกลับ/ }));
-    expect(screen.getByText('คำตอบในเธรดที่โหลดแยก')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /ตอบกลับ/ }));
+    expect(screen.getAllByText('คำตอบในเธรดที่โหลดแยก').length).toBeGreaterThan(0);
 
     const threadQuery = queryCallsMock.find(
       (q) =>
@@ -1818,7 +1780,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /1 การตอบกลับ/ }));
+    fireEvent.click(screen.getByRole('button', { name: /ตอบกลับ/ }));
     fireEvent.click(screen.getByRole('button', { name: 'แก้ไข' }));
     fireEvent.change(screen.getByDisplayValue('คำตอบเดิม'), {
       target: { value: 'คำตอบที่แก้ไขแล้ว' },
