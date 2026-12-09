@@ -35,6 +35,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import type { DocumentReference } from 'firebase/firestore';
 import type {
   Board,
   BoardMessage,
@@ -537,9 +538,32 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       const messageDocs = (
         await getDocs(collection(db, 'boards', boardId, 'messages'))
       ).docs.map((d) => d.ref);
-      const readDocs = (
-        await getDocs(query(collection(db, 'board_reads'), where('boardId', '==', boardId)))
-      ).docs.map((d) => d.ref);
+      // Read cursors are best-effort: purge every member's cursor via the
+      // org-admin list rule, but never let that block deleting the board
+      // itself (fall back to just the caller's own cursor).
+      let readRefs: DocumentReference[] = [];
+      try {
+        readRefs = (
+          await getDocs(
+            query(
+              collection(db, 'board_reads'),
+              where('boardId', '==', boardId),
+              where('orgId', '==', activeOrg.id)
+            )
+          )
+        ).docs.map((d) => d.ref);
+      } catch {
+        readRefs = (
+          await getDocs(
+            query(
+              collection(db, 'board_reads'),
+              where('boardId', '==', boardId),
+              where('uid', '==', currentUid)
+            )
+          )
+        ).docs.map((d) => d.ref);
+      }
+      const readDocs = readRefs;
       const refs = [...messageDocs, ...readDocs];
       for (let i = 0; i < refs.length; i += 400) {
         const batch = writeBatch(db);
@@ -1072,6 +1096,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                             onClick={() => {
                               setPermDeleteBoard(board);
                               setPermDeleteConfirmName('');
+                              setComposerError(null);
                             }}
                             className="min-h-[36px] min-w-[36px] rounded p-1.5 text-rose-600 hover:bg-rose-50"
                             title="ลบถาวร"
@@ -1818,6 +1843,11 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
               onChange={(e) => setPermDeleteConfirmName(e.target.value)}
               className="mt-3 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
             />
+            {composerError && (
+              <p role="alert" className="mt-2 text-sm text-rose-600 dark:text-rose-400">
+                {composerError}
+              </p>
+            )}
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"

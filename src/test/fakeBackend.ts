@@ -141,7 +141,7 @@ class FakeFirestore {
     const data = this.docs.get(path);
     return {
       id: idOf(path),
-      ref: buildRef(path, 'doc'),
+      ref: { ...buildRef(path, 'doc'), __doc: path },
       exists: () => exists,
       data: () => (data ? { ...data } : undefined),
       get: (field: string) => (data ? getField(data, field) : undefined),

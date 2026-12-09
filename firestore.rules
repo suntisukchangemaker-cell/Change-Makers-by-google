@@ -835,7 +835,7 @@ service cloud.firestore {
 
     match /board_reads/{readId} {
       allow get: if isValidLongId(readId) && isSignedIn() && existing().uid == request.auth.uid;
-      allow list: if isSignedIn() && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isOrgAdmin(existing().orgId));
       allow create, update: if isValidLongId(readId)
         && isValidBoardRead(incoming(), readId)
         && incoming().uid == request.auth.uid

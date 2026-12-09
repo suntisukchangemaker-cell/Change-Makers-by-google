@@ -686,6 +686,33 @@ describe('Admin E2E · CmsBoardsView (admin)', () => {
       createdByUid: 'usr_admin',
       createdAt: '2026-12-01T00:00:00Z',
     });
+    fakeDb.seed('boards/b_temp/messages/m1', {
+      id: 'm1',
+      orgId: 'org_alpha',
+      boardId: 'b_temp',
+      parentId: null,
+      authorUid: 'usr_admin',
+      authorName: 'Admin Suntisuk',
+      authorRole: 'admin',
+      body: 'ข้อความในกระดานที่จะลบถาวร',
+      replyCount: 0,
+      createdAt: '2026-12-01T00:00:00Z',
+      createdAtMs: Date.parse('2026-12-01T00:00:00Z'),
+    });
+    fakeDb.seed('board_reads/read_b_temp_admin', {
+      id: 'read_b_temp_admin',
+      orgId: 'org_alpha',
+      boardId: 'b_temp',
+      uid: 'usr_admin',
+      lastReadAt: '2026-12-01T00:00:00Z',
+    });
+    fakeDb.seed('board_reads/read_b_temp_editor', {
+      id: 'read_b_temp_editor',
+      orgId: 'org_alpha',
+      boardId: 'b_temp',
+      uid: 'usr_editor',
+      lastReadAt: '2026-12-01T00:00:00Z',
+    });
 
     renderBoards();
     fireEvent.click(screen.getByRole('button', { name: /เก็บถาวร/ }));
@@ -700,6 +727,9 @@ describe('Admin E2E · CmsBoardsView (admin)', () => {
     fireEvent.click(within(modal).getByRole('button', { name: 'ลบถาวร' }));
 
     await waitFor(() => expect(fakeDb.docs.has('boards/b_temp')).toBe(false));
+    expect(fakeDb.docs.has('boards/b_temp/messages/m1')).toBe(false);
+    expect(fakeDb.docs.has('board_reads/read_b_temp_admin')).toBe(false);
+    expect(fakeDb.docs.has('board_reads/read_b_temp_editor')).toBe(false);
   });
 
   // KNOWN BUG: the chat header says "อ่านอย่างเดียว" for archived boards, but
