@@ -287,6 +287,7 @@ describe('System 3: MICE Events, Check-in Window, QR & Calendar (SRS TC-MICE)', 
         capacity: 1.5,
         registrationOpenAt: '2026-12-01T00:00:00Z',
         registrationCloseAt: '2026-12-19T00:00:00Z',
+        staffUids: ['usr_04'],
         existingActiveCount: 5,
       }).errors
     ).toMatchObject({
@@ -303,9 +304,23 @@ describe('System 3: MICE Events, Check-in Window, QR & Calendar (SRS TC-MICE)', 
         capacity: 4,
         registrationOpenAt: '2026-12-01T00:00:00Z',
         registrationCloseAt: '2026-12-19T00:00:00Z',
+        staffUids: ['usr_04'],
         existingActiveCount: 5,
       }).errors.capacity
     ).toBeTruthy();
+
+    expect(
+      validateEventInput({
+        title: 'งานอาสาชุมชน',
+        startAt: '2026-12-20T02:00:00Z',
+        endAt: '2026-12-20T05:00:00Z',
+        venueName: 'สวนสาธารณะ',
+        capacity: 4,
+        registrationOpenAt: '2026-12-01T00:00:00Z',
+        registrationCloseAt: '2026-12-19T00:00:00Z',
+        staffUids: [],
+      }).errors.staffUids
+    ).toBeUndefined();
   });
 
   it('determines all 6 event phases accurately', () => {

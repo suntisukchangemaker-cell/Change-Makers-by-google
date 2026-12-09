@@ -750,6 +750,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       capacity: capacityNum,
       registrationOpenAt,
       registrationCloseAt,
+      staffUids: evStaffUids,
       existingActiveCount,
     });
 
@@ -1992,6 +1993,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   );
                 })}
               </div>
+              {evFormErrors.staffUids && (
+                <p className="mt-1 text-xs text-rose-600">{evFormErrors.staffUids}</p>
+              )}
             </div>
           </div>
 

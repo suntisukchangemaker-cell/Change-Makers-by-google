@@ -102,6 +102,7 @@ export function validateEventInput(params: {
   capacity: number;
   registrationOpenAt: string;
   registrationCloseAt: string;
+  staffUids: string[];
   existingActiveCount?: number;
 }): { valid: boolean; errors: Record<string, string> } {
   const errors: Record<string, string> = {};
@@ -133,6 +134,16 @@ export function validateEventInput(params: {
     params.capacity < params.existingActiveCount
   ) {
     errors.capacity = `ห้ามลดโควตาต่ำกว่าผู้ลงทะเบียนปัจจุบัน (${params.existingActiveCount} คน)`;
+  }
+
+  const staffUids = Array.isArray(params.staffUids) ? params.staffUids : [];
+  if (staffUids.length > 50) {
+    errors.staffUids = 'ผู้รับผิดชอบต้องไม่เกิน 50 คน';
+  } else if (
+    new Set(staffUids).size !== staffUids.length ||
+    staffUids.some((uid) => !uid.trim())
+  ) {
+    errors.staffUids = 'รายชื่อผู้รับผิดชอบไม่ถูกต้อง';
   }
 
   const startMs = Date.parse(params.startAt);

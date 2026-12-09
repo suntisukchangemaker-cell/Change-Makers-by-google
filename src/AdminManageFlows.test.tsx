@@ -984,6 +984,7 @@ describe('Admin E2E · MiceWorkspace event management', () => {
     fireEvent.change(f.datetimes[0], { target: { value: '2026-12-20T09:00' } });
     fireEvent.change(f.datetimes[1], { target: { value: '2026-12-20T12:00' } });
     fireEvent.change(f.texts[1], { target: { value: 'ศูนย์ทดสอบ' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Admin Suntisuk' }));
     fireEvent.click(screen.getByRole('button', { name: 'บันทึกอีเวนต์' }));
 
     await waitFor(() => {
@@ -991,6 +992,25 @@ describe('Admin E2E · MiceWorkspace event management', () => {
         ([p, d]) => p.startsWith('events/') && d.title === 'กิจกรรมทดสอบ E2E'
       );
       expect(saved?.[1]).toMatchObject({ capacity: 30, venueName: 'ศูนย์ทดสอบ' });
+    });
+  });
+
+  it('EVENT-01b: allows an event with no responsible staff', async () => {
+    renderEvents();
+    fireEvent.click(screen.getByRole('button', { name: /สร้างอีเวนต์ใหม่/ }));
+    const f = eventFormFields();
+    fireEvent.change(f.texts[0], { target: { value: 'กิจกรรมไม่มีผู้รับผิดชอบ' } });
+    fireEvent.change(f.capacity, { target: { value: '10' } });
+    fireEvent.change(f.datetimes[0], { target: { value: '2026-12-20T09:00' } });
+    fireEvent.change(f.datetimes[1], { target: { value: '2026-12-20T12:00' } });
+    fireEvent.change(f.texts[1], { target: { value: 'ศูนย์ทดสอบ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึกอีเวนต์' }));
+
+    await waitFor(() => {
+      const saved = [...fakeDb.docs.entries()].find(
+        ([p, d]) => p.startsWith('events/') && d.title === 'กิจกรรมไม่มีผู้รับผิดชอบ'
+      );
+      expect(saved?.[1]).toMatchObject({ staffUids: [] });
     });
   });
 
