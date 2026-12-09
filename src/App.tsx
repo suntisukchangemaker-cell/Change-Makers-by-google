@@ -1838,7 +1838,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => navigateToPath(item.path)}
-                className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors ${
+                className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 px-1 text-xs font-medium transition-colors ${
                   item.active
                     ? 'text-blue-600 dark:text-blue-400'
                     : 'text-slate-500 dark:text-slate-400'

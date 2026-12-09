@@ -271,6 +271,96 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     expect(screen.getByText(/ไม่พบบทความ/)).toBeTruthy();
   });
 
+  it('TC-NEWS-14: NewsWeb feed merges event cards with posts (visibility, navigation, category, search, share)', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'share', { value: undefined, configurable: true });
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const mkEvent = (id: string, title: string, overrides: Partial<CivicEvent> = {}): CivicEvent => ({
+      id,
+      orgId: 'org_alpha',
+      title,
+      startAt: '2099-12-20T02:00:00.000Z',
+      endAt: '2099-12-20T05:00:00.000Z',
+      startAtMs: Date.parse('2099-12-20T02:00:00.000Z'),
+      endAtMs: Date.parse('2099-12-20T05:00:00.000Z'),
+      venueName: 'ศูนย์ Change makers',
+      capacity: 20,
+      activeCount: 5,
+      registrationOpenAt: '2026-01-01T00:00:00.000Z',
+      registrationCloseAt: '2099-12-19T00:00:00.000Z',
+      flowStage: 'public',
+      status: 'scheduled',
+      tags: [],
+      staffUids: [],
+      createdByUid: 'usr_02',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-06T00:00:00Z',
+      ...overrides,
+    });
+
+    const feedEvents: CivicEvent[] = [
+      mkEvent('ev_feed', 'อบรมอาสาสมัครประจำปี', { tags: ['อบรม'] }),
+      mkEvent('ev_member', 'กิจกรรมสมาชิกเท่านั้น', { flowStage: 'members_portal' }),
+      mkEvent('ev_org', 'กิจกรรมภายในองค์กร', { flowStage: 'org_members' }),
+      mkEvent('ev_cancel', 'กิจกรรมที่ถูกยกเลิก', { status: 'cancelled' }),
+    ];
+    const onNavigateEvents = vi.fn();
+
+    const baseProps = {
+      posts: [makePublicPost(1)],
+      events: feedEvents,
+      loading: false,
+      error: null,
+      onRetry: () => {},
+      orgRoleMap: {},
+      activeSlug: null,
+      onNavigateNewsFeed: () => {},
+      onNavigateArticle: () => {},
+      onNavigateEvents,
+      onRequireLogin: () => {},
+    };
+
+    const { rerender } = render(<NewsWeb {...baseProps} currentUid={null} />);
+
+    // Guest: only the public event card appears; portal/org/cancelled stay hidden
+    expect(screen.getAllByText('อบรมอาสาสมัครประจำปี').length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('กิจกรรมสมาชิกเท่านั้น').length).toBe(0);
+    expect(screen.queryAllByText('กิจกรรมภายในองค์กร').length).toBe(0);
+    expect(screen.queryAllByText('กิจกรรมที่ถูกยกเลิก').length).toBe(0);
+
+    // Tapping the event card opens the event page
+    fireEvent.click(screen.getByRole('button', { name: /เปิดกิจกรรม: อบรมอาสาสมัครประจำปี/ }));
+    expect(onNavigateEvents).toHaveBeenCalledWith('ev_feed');
+
+    // Signed-in reader sees members_portal event cards too
+    rerender(<NewsWeb {...baseProps} currentUid="usr_05" />);
+    expect(screen.getAllByText('กิจกรรมสมาชิกเท่านั้น').length).toBeGreaterThan(0);
+
+    // Events hide under any other category, surface under กิจกรรม
+    // (the sidebar "upcoming" widget is category-agnostic, so check the feed card)
+    rerender(<NewsWeb {...baseProps} currentUid={null} initialCategory="ข่าวสาร" />);
+    expect(
+      screen.queryByRole('button', { name: /เปิดกิจกรรม: อบรมอาสาสมัครประจำปี/ })
+    ).toBeNull();
+    rerender(<NewsWeb {...baseProps} currentUid={null} initialCategory="กิจกรรม" />);
+    expect(
+      screen.getByRole('button', { name: /เปิดกิจกรรม: อบรมอาสาสมัครประจำปี/ })
+    ).toBeTruthy();
+
+    // Full-text search reaches event title and tags
+    rerender(<NewsWeb {...baseProps} currentUid={null} initialCategory="" initialQuery="อบรม" />);
+    expect(screen.getAllByText('อบรมอาสาสมัครประจำปี').length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('ข่าวอาสาสมัครฉบับที่ 1').length).toBe(0);
+
+    // Share copies the canonical event link
+    fireEvent.click(screen.getByRole('button', { name: /แชร์ลิงก์กิจกรรม: อบรมอาสาสมัครประจำปี/ }));
+    expect(writeText).toHaveBeenCalledWith('https://change-makers.ai.studio/events/ev_feed');
+  });
+
   it('TC-VAULT-01: allows editor & member and denies web_member cleanly on VaultWorkspace UI', () => {
     const { rerender } = render(
       <VaultWorkspace

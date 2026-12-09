@@ -8,7 +8,8 @@ export type EventPhase =
   | 'full'
   | 'closed'
   | 'cancelled'
-  | 'ended';
+  | 'ended'
+  | 'draft';
 
 /** Current PDPA consent text version. Bump when the consent text changes. */
 export const PDPA_CONSENT_VERSION = '2026-12-v1';
@@ -30,6 +31,14 @@ export function getSafeActiveCount(event: Pick<CivicEvent, 'activeCount'>): numb
 }
 
 export function getEventPhase(event: CivicEvent, nowMs = Date.now()): EventPhaseInfo {
+  if (event.flowStage === 'draft') {
+    return {
+      phase: 'draft',
+      canRegister: false,
+      badgeText: 'ร่าง',
+      reason: 'กิจกรรมนี้ยังไม่เปิดให้ลงทะเบียน (อยู่ระหว่างจัดเตรียม)',
+    };
+  }
   if (event.status === 'cancelled') {
     return {
       phase: 'cancelled',
@@ -149,6 +158,21 @@ export function validateEventInput(params: {
   }
 
   return { valid: Object.keys(errors).length === 0, errors };
+}
+
+/**
+ * Full-text haystack for an event card on the news feed: title, description,
+ * venue info and tags. Mirrors buildPostSearchText for posts.
+ */
+export function buildEventSearchText(event: CivicEvent): string {
+  const parts: string[] = [
+    event.title,
+    event.description || '',
+    event.venueName,
+    event.venueAddress || '',
+    ...(event.tags || []),
+  ];
+  return parts.join(' ').toLowerCase();
 }
 
 export function canViewEvent(

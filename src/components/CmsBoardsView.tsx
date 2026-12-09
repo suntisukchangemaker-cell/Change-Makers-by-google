@@ -140,6 +140,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
   // Message editing
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingMsgText, setEditingMsgText] = useState('');
+  const [deleteMsgTarget, setDeleteMsgTarget] = useState<BoardMessage | null>(null);
 
   // Re-render periodically so the 30-minute edit/delete actions disappear
   // from the UI as soon as their window expires, without a page refresh.
@@ -1311,8 +1312,8 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                             {canDel && (
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteMessage(msg)}
-                                className="inline-flex min-h-[36px] items-center gap-1 text-rose-600 hover:underline"
+                                onClick={() => setDeleteMsgTarget(msg)}
+                                className="inline-flex min-h-[44px] items-center gap-1 px-1 text-rose-600 hover:underline"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 ลบ
@@ -1566,8 +1567,8 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                       {canDelRep && (
                         <button
                           type="button"
-                          onClick={() => void handleDeleteMessage(rep)}
-                          className="text-rose-600 hover:underline"
+                          onClick={() => setDeleteMsgTarget(rep)}
+                          className="inline-flex min-h-[44px] items-center px-1 text-rose-600 hover:underline"
                         >
                           ลบ
                         </button>
@@ -1610,7 +1611,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       {/* Board Create / Edit Modal */}
       {boardFormMode && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
               {boardFormMode === 'create' ? 'สร้างกระดานพูดคุยใหม่' : 'แก้ไขข้อมูลกระดาน'}
             </h3>
@@ -1668,7 +1669,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       {/* Archive Confirmation Modal */}
       {archiveConfirmBoard && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold">เก็บถาวรกระดาน {archiveConfirmBoard.name}</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
               กระดานที่เก็บถาวรจะอ่านได้อย่างเดียวและไม่นับรวมในโควตา 10 กระดาน สามารถคืนค่าได้ภายหลัง
@@ -1694,10 +1695,51 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
         </div>
       )}
 
+      {/* Delete Message Confirmation (FR-BOARD-10): delete is destructive,
+          so it always asks first. */}
+      {deleteMsgTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="ยืนยันการลบข้อความ"
+            className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900"
+          >
+            <h3 className="text-base font-bold text-rose-700">ลบข้อความนี้?</h3>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              ข้อความจะถูกลบถาวรและไม่สามารถกู้คืนได้
+            </p>
+            <p className="mt-2 max-h-24 overflow-hidden whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-xs text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+              {sanitizePlainText(deleteMsgTarget.body).slice(0, 160)}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteMsgTarget(null)}
+                className="min-h-[44px] rounded-lg border border-slate-300 px-4 text-sm"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = deleteMsgTarget;
+                  setDeleteMsgTarget(null);
+                  void handleDeleteMessage(target);
+                }}
+                className="min-h-[44px] rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white"
+              >
+                ลบข้อความ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Permanent Delete Modal (Admin only + exact board name confirmation, FR-BOARD-05) */}
       {permDeleteBoard && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold text-rose-700">ลบกระดานถาวร</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
               พิมพ์ชื่อกระดาน <strong className="font-mono">{permDeleteBoard.name}</strong> เพื่อยืนยันการลบถาวร
@@ -1736,7 +1778,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
             onSubmit={(e) => void handleConfirmExportToProject(e)}
             className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div role="dialog" aria-modal="true" className="flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-slate-100">
                 <FolderInput className="h-4 w-4 text-emerald-600" />
                 ส่งข้อความแชทเข้า Project

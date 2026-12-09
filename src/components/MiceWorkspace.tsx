@@ -71,7 +71,7 @@ import { isSafeHttpUrl, isSafeImageUrl, sanitizePlainText } from '../lib/sanitiz
 import { buildEventShareUrl, shareOrCopyLink } from '../lib/shareUtils';
 import { uploadMediaImage } from '../lib/mediaClient';
 import { parseArticleTextToBlocks } from '../lib/postContentParser';
-import { registerForEvent } from '../lib/eventRegistration';
+import { friendlyRegistrationError, registerForEvent } from '../lib/eventRegistration';
 import { PostBodyRenderer } from './PostBodyRenderer';
 
 interface MiceWorkspaceProps {
@@ -328,7 +328,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       setActionMsg('ลงทะเบียนสำเร็จ! กำลังแสดงบัตร QR Pass');
       onNavigateEventPass(event.id);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'ลงทะเบียนไม่สำเร็จ');
+      setActionError(friendlyRegistrationError(err));
     } finally {
       setActionBusy(false);
     }
@@ -388,7 +388,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       setPdpaPromptEvent(null);
       await performRegistration(targetEvent);
     } catch (err) {
-      setPdpaError(err instanceof Error ? err.message : 'บันทึกความยินยอมไม่สำเร็จ');
+      setPdpaError(friendlyRegistrationError(err));
     } finally {
       setPdpaBusy(false);
     }
@@ -1321,7 +1321,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           {/* PDPA Consent Bottom Sheet / Modal before first registration */}
           {pdpaPromptEvent && (
             <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
-              <div className="w-full space-y-4 rounded-t-3xl border border-slate-200 bg-white p-6 shadow-xl sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900">
+              <div role="dialog" aria-modal="true" className="w-full space-y-4 rounded-t-3xl border border-slate-200 bg-white p-6 shadow-xl sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900">
                 <div className="mx-auto h-1 w-10 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" />
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                   ความยินยอมคุ้มครองข้อมูลส่วนบุคคล (PDPA)
@@ -1359,9 +1359,13 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       );
     }
 
-    // Events List (/events)
-    const publicEvents = events.filter((e) =>
-      canViewEvent(e, currentUid, orgRoleMap[e.orgId] || null)
+    // Events List (/events): the public list never shows drafts or cancelled
+    // events (staff manage those from the CMS events tab).
+    const publicEvents = events.filter(
+      (e) =>
+        e.status !== 'cancelled' &&
+        e.flowStage !== 'draft' &&
+        canViewEvent(e, currentUid, orgRoleMap[e.orgId] || null)
     );
     const allEventTags = (() => {
       const map = new Map<string, string>();
@@ -1955,9 +1959,10 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                 {activeOrgMembers.map((m) => {
                   const checked = evStaffUids.includes(m.uid);
                   return (
-                    <label key={m.uid} className="inline-flex min-h-[36px] items-center gap-1.5 text-xs">
+                    <label key={m.uid} className="inline-flex min-h-[44px] items-center gap-2 text-sm">
                       <input
                         type="checkbox"
+                        className="h-4 w-4"
                         checked={checked}
                         onChange={(e) => {
                           setEvStaffUids((prev) =>
@@ -2222,7 +2227,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       {/* Confirm Schedule/Venue Change Modal (FR-MICE-10) */}
       {confirmScheduleEditModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold">ยืนยันการแก้ไขกำหนดการ</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
               กิจกรรมนี้มีผู้ลงทะเบียนอยู่แล้ว ระบบจะแสดงป้าย “มีการเปลี่ยนแปลง” บนหน้ากิจกรรมและบัตร QR Pass ของผู้สมัคร
@@ -2250,7 +2255,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       {/* Cancel Whole Event Modal (FR-MICE-10) */}
       {cancelEventTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold text-rose-700">ยกเลิกกิจกรรม</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
               ระบุเหตุผลการยกเลิกเพื่อแสดงให้ผู้ลงทะเบียนเห็นในหน้า “บัตรของฉัน”

@@ -522,6 +522,43 @@ describe('Admin E2E · CmsBoardsView (admin)', () => {
     expect(screen.getAllByRole('button', { name: 'ลบ' })).toHaveLength(1);
   });
 
+  it('BOARD-05e: deleting a message requires confirmation first', async () => {
+    fakeDb.seed('boards/b_general', {
+      id: 'b_general',
+      orgId: 'org_alpha',
+      name: '#ทั่วไป',
+      normalizedName: 'ทั่วไป',
+      isDefault: true,
+      status: 'active',
+      createdByUid: 'usr_admin',
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+    fakeDb.seed('boards/b_general/messages/m_del', {
+      id: 'm_del',
+      orgId: 'org_alpha',
+      boardId: 'b_general',
+      parentId: null,
+      authorUid: 'usr_admin',
+      authorName: 'Admin Suntisuk',
+      authorRole: 'admin',
+      body: 'ข้อความที่จะลบ',
+      replyCount: 0,
+      createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+    });
+
+    renderBoards();
+    await screen.findByText('ข้อความที่จะลบ');
+
+    // First click only opens the confirmation dialog.
+    fireEvent.click(screen.getByRole('button', { name: 'ลบ' }));
+    expect(screen.getByRole('dialog', { name: 'ยืนยันการลบข้อความ' })).toBeTruthy();
+    expect(fakeDb.docs.has('boards/b_general/messages/m_del')).toBe(true);
+
+    // Confirming performs the delete.
+    fireEvent.click(screen.getByRole('button', { name: 'ลบข้อความ' }));
+    await waitFor(() => expect(fakeDb.docs.has('boards/b_general/messages/m_del')).toBe(false));
+  });
+
   it('BOARD-05d: own messages can be edited only within 30 minutes', async () => {
     fakeDb.seed('boards/b_general', {
       id: 'b_general',

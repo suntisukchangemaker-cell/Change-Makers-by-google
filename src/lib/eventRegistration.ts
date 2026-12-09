@@ -1,7 +1,30 @@
-import { doc, runTransaction } from 'firebase/firestore';
+import { doc, runTransaction, FirestoreError } from 'firebase/firestore';
 import type { CivicEvent, EventRegistration } from '../types';
 import { db } from './firebase';
 import { generateOpaqueQrToken, getEventPhase, getSafeActiveCount } from './eventUtils';
+
+/**
+ * Firestore errors are raw English ("Missing or insufficient permissions");
+ * translate the common codes into Thai a visitor can act on. Errors thrown by
+ * this module's own checks are already Thai and pass through unchanged.
+ */
+export function friendlyRegistrationError(err: unknown): string {
+  if (err instanceof FirestoreError) {
+    switch (err.code) {
+      case 'permission-denied':
+        return 'ไม่สามารถลงทะเบียนได้: กิจกรรมนี้อาจปิดรับแล้วหรือจำกัดเฉพาะบางกลุ่ม ลองรีเฟรชหน้าแล้วลองอีกครั้ง';
+      case 'failed-precondition':
+        return 'ไม่สามารถลงทะเบียนได้: ข้อมูลกิจกรรมเปลี่ยนไป ลองรีเฟรชหน้าแล้วลองอีกครั้ง';
+      case 'unavailable':
+        return 'เครือข่ายขัดข้อง ลองอีกครั้ง';
+      case 'aborted':
+        return 'มีผู้ลงทะเบียนพร้อมกันจำนวนมาก ลองอีกครั้ง';
+      default:
+        return 'ลงทะเบียนไม่สำเร็จ ลองอีกครั้ง';
+    }
+  }
+  return err instanceof Error ? err.message : 'ลงทะเบียนไม่สำเร็จ';
+}
 
 /**
  * Atomic public registration (FR-MICE-04/05): re-checks the live event phase,

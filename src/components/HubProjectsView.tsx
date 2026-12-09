@@ -655,7 +655,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
         {/* Confirm remove member modal */}
         {removeMemberTarget && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900">
+            <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 ยืนยันการลบสมาชิก
               </h3>
@@ -688,7 +688,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
         {/* Confirm delete invite modal */}
         {deleteInviteTarget && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900">
+            <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 ยืนยันการลบลิงก์เชิญ
               </h3>
@@ -1053,7 +1053,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
             onSubmit={(e) => void handleSaveEditedTask(e)}
             className="max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900"
           >
-            <div className="flex items-center justify-between">
+            <div role="dialog" aria-modal="true" className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 แก้ไขงานย่อย
               </h3>
@@ -1193,7 +1193,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
       {/* Confirm delete task modal */}
       {deleteTaskConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
               ยืนยันการลบงานย่อย
             </h3>

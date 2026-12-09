@@ -455,6 +455,15 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     return filterVaultItems(base, searchQuery).sort((a, b) => a.title.localeCompare(b.title));
   }, [items, activeFolder, showTrash, searchQuery]);
 
+  // Trashed items still belong to their original folder and block folder
+  // deletion, so the live list must say they exist (FR-VAULT trash UX).
+  const trashedInFolderCount = useMemo(() => {
+    if (!activeFolder) return 0;
+    return items.filter(
+      (it) => it.folderId === activeFolder.id && Boolean(it.deletedAt) && isItemRestorable(it)
+    ).length;
+  }, [items, activeFolder]);
+
   // Never carry a selection or the trash view across folders/tabs: the
   // selected item may belong to another folder with different permissions.
   useEffect(() => {
@@ -1428,6 +1437,12 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                   {folderItems.length === 0 ? (
                     <li className="py-6 text-center text-xs text-slate-500">
                       ไม่พบรายการในโฟลเดอร์นี้
+                      {trashedInFolderCount > 0 && (
+                        <span className="mt-1 block text-amber-600 dark:text-amber-400">
+                          แต่ยังมี {trashedInFolderCount} รายการในถังขยะของโฟลเดอร์นี้
+                          (กด "ถังขยะ" เพื่อดู)
+                        </span>
+                      )}
                     </li>
                   ) : (
                     folderItems.map((it) => (
@@ -1671,7 +1686,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             onSubmit={(e) => void handleSubmitFolderModal(e)}
             className="w-full max-w-sm space-y-4 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900"
           >
-            <div className="flex items-center justify-between">
+            <div role="dialog" aria-modal="true" className="flex items-center justify-between">
               <h3 className="text-base font-bold">
                 {editingFolder ? 'แก้ไขชื่อโฟลเดอร์ Vault' : 'สร้างโฟลเดอร์ Vault'}
               </h3>
@@ -1773,7 +1788,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             aria-labelledby="vault-item-modal-title"
             className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900"
           >
-            <div className="flex items-center justify-between">
+            <div role="dialog" aria-modal="true" className="flex items-center justify-between">
               <h3 id="vault-item-modal-title" className="text-base font-bold">
                 {itemModalMode === 'create'
                   ? 'เพิ่มรายการรหัสผ่าน'
@@ -1920,7 +1935,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       {/* Team Folder Share Modal (member and above: member, editor, lead, admin) */}
       {showShareModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-md space-y-4 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-md space-y-4 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold">แชร์โฟลเดอร์ทีม: {showShareModal.name}</h3>
               <button
@@ -2031,7 +2046,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       {/* Archive / Delete Folder Confirmation Modal */}
       {folderActionConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-sm space-y-3 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm space-y-3 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold">
               {folderActionConfirm.type === 'delete'
                 ? 'ยืนยันการลบโฟลเดอร์'
@@ -2093,7 +2108,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       {/* Move Item Confirmation Modal */}
       {moveConfirmTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-sm space-y-3 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm space-y-3 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold">ยืนยันการย้ายรายการ</h3>
             <p className="text-sm text-slate-600 dark:text-slate-400">
               ต้องการย้ายรายการ "{moveConfirmTarget.item.title}" ไปยังโฟลเดอร์ "
@@ -2126,7 +2141,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       {/* Soft Delete Item Modal */}
       {deleteConfirmItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-sm space-y-3 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm space-y-3 rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold">ยืนยันการลบรายการ</h3>
             <p className="text-sm text-slate-600 dark:text-slate-400">
               รายการ "{deleteConfirmItem.title}" จะถูกย้ายไปถังขยะและกู้คืนได้ภายใน 30 วัน

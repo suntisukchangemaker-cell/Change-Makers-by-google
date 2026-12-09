@@ -17,7 +17,7 @@ import {
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import type { CivicEvent, OrgRoleType, Post } from '../types';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, formatTimeHHMM } from '../lib/dateFormat';
-import { canViewEvent, getEventPhase, PDPA_CONSENT_VERSION } from '../lib/eventUtils';
+import { canViewEvent, buildEventSearchText, getEventPhase, getSafeActiveCount, PDPA_CONSENT_VERSION } from '../lib/eventUtils';
 import {
   POST_CATEGORIES,
   buildPostSearchText,
@@ -26,12 +26,20 @@ import {
   normalizeTagInput,
 } from '../lib/postUtils';
 import { isSafeImageUrl, sanitizePlainText } from '../lib/sanitize';
-import { buildPostShareUrl, shareOrCopyLink } from '../lib/shareUtils';
+import { buildPostShareUrl, buildEventShareUrl, shareOrCopyLink } from '../lib/shareUtils';
 import { db, stripUndefined } from '../lib/firebase';
-import { registerForEvent } from '../lib/eventRegistration';
+import { friendlyRegistrationError, registerForEvent } from '../lib/eventRegistration';
 import { PostBodyRenderer } from './PostBodyRenderer';
 
 const PAGE_SIZE = 12;
+
+// Events surface in the feed under the built-in "กิจกรรม" category (FR-POST categories).
+const EVENT_FEED_CATEGORY = 'กิจกรรม';
+
+// One entry of the merged news feed: a regular post or an event card.
+type NewsFeedItem =
+  | { kind: 'post'; key: string; dateKey: string; post: Post }
+  | { kind: 'event'; key: string; dateKey: string; event: CivicEvent };
 
 interface NewsWebProps {
   posts: Post[];
@@ -75,6 +83,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
   const [searchInput, setSearchInput] = useState<string>(initialQuery);
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
   const [sharedPostId, setSharedPostId] = useState<string | null>(null);
+  const [sharedEventId, setSharedEventId] = useState<string | null>(null);
   const [registerBusy, setRegisterBusy] = useState(false);
   const [registerMsg, setRegisterMsg] = useState<string | null>(null);
   const [registerError, setRegisterError] = useState<string | null>(null);
@@ -126,7 +135,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
       }
       await registerOnEvent(targetEvent);
     } catch (err) {
-      setRegisterError(err instanceof Error ? err.message : 'ลงทะเบียนไม่สำเร็จ');
+      setRegisterError(friendlyRegistrationError(err));
     } finally {
       setRegisterBusy(false);
     }
@@ -153,7 +162,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
       setPdpaEvent(null);
       await registerOnEvent(target);
     } catch (err) {
-      setRegisterError(err instanceof Error ? err.message : 'บันทึกความยินยอมไม่สำเร็จ');
+      setRegisterError(friendlyRegistrationError(err));
     } finally {
       setPdpaBusy(false);
     }
@@ -169,6 +178,21 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
       });
       setSharedPostId(post.id);
       window.setTimeout(() => setSharedPostId((prev) => (prev === post.id ? null : prev)), 2500);
+    } catch {
+      // User cancelled native share sheet
+    }
+  };
+
+  const handleShareEvent = async (event: CivicEvent) => {
+    const url = buildEventShareUrl(event.id);
+    try {
+      await shareOrCopyLink({
+        url,
+        title: sanitizePlainText(event.title),
+        text: event.description ? sanitizePlainText(event.description).slice(0, 120) : undefined,
+      });
+      setSharedEventId(event.id);
+      window.setTimeout(() => setSharedEventId((prev) => (prev === event.id ? null : prev)), 2500);
     } catch {
       // User cancelled native share sheet
     }
@@ -250,18 +274,52 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
       });
   }, [posts, currentUid]);
 
+  // Events shown as cards in the feed: same visibility rules as the upcoming
+  // widget (public or members-portal events the viewer can see), cancelled hidden.
+  const feedEvents = useMemo(() => {
+    return events
+      .filter((ev) => {
+        if (ev.status === 'cancelled') return false;
+        if (ev.flowStage !== 'public' && ev.flowStage !== 'members_portal') return false;
+        return canViewEvent(ev, currentUid, orgRoleMap[ev.orgId] || null);
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }, [events, currentUid, orgRoleMap]);
+
+  // Merged feed: posts and event cards interleaved by latest content date.
+  const feedItems = useMemo<NewsFeedItem[]>(() => {
+    const postItems: NewsFeedItem[] = feedPosts.map((post) => ({
+      kind: 'post',
+      key: `post_${post.id}`,
+      dateKey: post.updatedAt || post.publishedAt || post.createdAt,
+      post,
+    }));
+    const eventItems: NewsFeedItem[] = feedEvents.map((event) => ({
+      kind: 'event',
+      key: `event_${event.id}`,
+      dateKey: event.updatedAt,
+      event,
+    }));
+    return [...postItems, ...eventItems].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  }, [feedPosts, feedEvents]);
+
   const allTags = useMemo(() => {
     const map = new Map<string, string>();
-    for (const post of feedPosts) {
-      for (const tag of post.tags) {
-        const norm = normalizeTagInput(tag).normalized;
-        if (norm && !map.has(norm)) {
-          map.set(norm, tag);
-        }
+    const addTag = (tag?: string) => {
+      if (!tag) return;
+      const norm = normalizeTagInput(tag).normalized;
+      if (norm && !map.has(norm)) {
+        map.set(norm, tag);
       }
+    };
+    for (const post of feedPosts) {
+      for (const tag of post.tags) addTag(tag);
+    }
+    for (const ev of feedEvents) {
+      for (const tag of ev.tags || []) addTag(tag);
     }
     return Array.from(map.entries()).map(([normalized, display]) => ({ normalized, display }));
-  }, [feedPosts]);
+  }, [feedPosts, feedEvents]);
 
   // Built-in categories plus every custom category used by a visible post.
   const allCategories = useMemo(() => {
@@ -283,31 +341,52 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
     : '';
   const activeQuery = !isHashtagQuery && trimmedQuery.length >= 2 ? trimmedQuery.toLowerCase() : '';
 
-  const filteredPosts = useMemo(() => {
-    return feedPosts.filter((post) => {
-      if (selectedCategory && post.category !== selectedCategory) return false;
+  const filteredItems = useMemo(() => {
+    return feedItems.filter((item) => {
+      if (item.kind === 'post') {
+        const post = item.post;
+        if (selectedCategory && post.category !== selectedCategory) return false;
+        if (selectedTag) {
+          const targetNorm = normalizeTagInput(selectedTag).normalized;
+          const postNorms = post.normalizedTags?.length
+            ? post.normalizedTags
+            : post.tags.map((t) => normalizeTagInput(t).normalized);
+          if (!postNorms.includes(targetNorm)) return false;
+        }
+        if (hashtagQuery) {
+          const postNorms = post.normalizedTags?.length
+            ? post.normalizedTags
+            : post.tags.map((t) => normalizeTagInput(t).normalized);
+          if (!postNorms.includes(hashtagQuery)) return false;
+        }
+        if (activeQuery) {
+          if (!buildPostSearchText(post).includes(activeQuery)) return false;
+        }
+        return true;
+      }
+
+      const event = item.event;
+      // Events belong to the built-in "กิจกรรม" category, so any other
+      // category filter hides them.
+      if (selectedCategory && selectedCategory !== EVENT_FEED_CATEGORY) return false;
       if (selectedTag) {
         const targetNorm = normalizeTagInput(selectedTag).normalized;
-        const postNorms = post.normalizedTags?.length
-          ? post.normalizedTags
-          : post.tags.map((t) => normalizeTagInput(t).normalized);
-        if (!postNorms.includes(targetNorm)) return false;
+        const eventNorms = (event.tags || []).map((t) => normalizeTagInput(t).normalized);
+        if (!eventNorms.includes(targetNorm)) return false;
       }
       if (hashtagQuery) {
-        const postNorms = post.normalizedTags?.length
-          ? post.normalizedTags
-          : post.tags.map((t) => normalizeTagInput(t).normalized);
-        if (!postNorms.includes(hashtagQuery)) return false;
+        const eventNorms = (event.tags || []).map((t) => normalizeTagInput(t).normalized);
+        if (!eventNorms.includes(hashtagQuery)) return false;
       }
       if (activeQuery) {
-        if (!buildPostSearchText(post).includes(activeQuery)) return false;
+        if (!buildEventSearchText(event).includes(activeQuery)) return false;
       }
       return true;
     });
-  }, [feedPosts, selectedCategory, selectedTag, hashtagQuery, activeQuery]);
+  }, [feedItems, selectedCategory, selectedTag, hashtagQuery, activeQuery]);
 
-  const paginatedPosts = filteredPosts.slice(0, visibleCount);
-  const hasMore = visibleCount < filteredPosts.length;
+  const paginatedItems = filteredItems.slice(0, visibleCount);
+  const hasMore = visibleCount < filteredItems.length;
 
   // Upcoming events section (max 3 earliest non-ended events visible to viewer, FR-NEWS-08)
   const upcomingEvents = useMemo(() => {
@@ -611,6 +690,54 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
   }
 
   // Feed View (/, /news)
+  // Shared upcoming widget: sidebar on desktop, below the feed on mobile
+  // so the news feed is visible without scrolling past it first.
+  const upcomingWidget = (
+    // Upcoming Events Widget (FR-NEWS-08, max 3)
+    <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  กิจกรรมที่กำลังจะมาถึง
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigateEvents()}
+                  className="min-h-[36px] text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  ดูทั้งหมด
+                </button>
+              </div>
+              {upcomingEvents.length === 0 ? (
+                <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                  ยังไม่มีกิจกรรมเปิดรับเร็วๆ นี้
+                </p>
+              ) : (
+                <ul className="mt-3 space-y-3">
+                  {upcomingEvents.map((ev) => {
+                    const remaining = Math.max(0, ev.capacity - ev.activeCount);
+                    return (
+                      <li key={ev.id}>
+                        <button
+                          type="button"
+                          onClick={() => onNavigateEvents(ev.id)}
+                          className="w-full rounded-lg border border-slate-200 p-3 text-left transition hover:border-blue-500 dark:border-slate-800 dark:hover:border-blue-500"
+                        >
+                          <p className="line-clamp-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            {ev.title}
+                          </p>
+                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                            {formatDateDDMMYYYY(ev.startAt)} {formatTimeHHMM(ev.startAt)} · เหลือ{' '}
+                            {remaining}/{ev.capacity}
+                          </p>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+  );
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-6">
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-4">
@@ -706,49 +833,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
             )}
           </div>
 
-          {/* Upcoming Events Widget (FR-NEWS-08, max 3) */}
-          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                กิจกรรมที่กำลังจะมาถึง
-              </h2>
-              <button
-                type="button"
-                onClick={() => onNavigateEvents()}
-                className="min-h-[36px] text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400"
-              >
-                ดูทั้งหมด
-              </button>
-            </div>
-            {upcomingEvents.length === 0 ? (
-              <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                ยังไม่มีกิจกรรมเปิดรับเร็วๆ นี้
-              </p>
-            ) : (
-              <ul className="mt-3 space-y-3">
-                {upcomingEvents.map((ev) => {
-                  const remaining = Math.max(0, ev.capacity - ev.activeCount);
-                  return (
-                    <li key={ev.id}>
-                      <button
-                        type="button"
-                        onClick={() => onNavigateEvents(ev.id)}
-                        className="w-full rounded-lg border border-slate-200 p-3 text-left transition hover:border-blue-500 dark:border-slate-800 dark:hover:border-blue-500"
-                      >
-                        <p className="line-clamp-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          {ev.title}
-                        </p>
-                        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                          {formatDateDDMMYYYY(ev.startAt)} {formatTimeHHMM(ev.startAt)} · เหลือ{' '}
-                          {remaining}/{ev.capacity}
-                        </p>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
+          <div className="hidden lg:block">{upcomingWidget}</div>
         </aside>
 
         {/* Main News Grid (FR-NEWS-11: 1 col mobile / 2 col tablet / 3 col desktop) */}
@@ -781,7 +866,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                 </div>
               ))}
             </div>
-          ) : paginatedPosts.length === 0 ? (
+          ) : paginatedItems.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
               <p className="text-base font-medium text-slate-700 dark:text-slate-300">
                 ยังไม่มีเนื้อหาในหมวดนี้
@@ -799,7 +884,110 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
           ) : (
             <>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-                {paginatedPosts.map((post) => {
+                {paginatedItems.map((item) => {
+                  if (item.kind === 'event') {
+                    const ev = item.event;
+                    const phase = getEventPhase(ev);
+                    const remaining = Math.max(0, ev.capacity - getSafeActiveCount(ev));
+                    return (
+                      <article
+                        key={item.key}
+                        className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:border-indigo-400 dark:border-slate-800 dark:bg-slate-900"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onNavigateEvents(ev.id)}
+                          className="group block text-left"
+                          aria-label={`เปิดกิจกรรม: ${sanitizePlainText(ev.title)}`}
+                        >
+                          <div className="aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                            {isSafeImageUrl(ev.coverImage) ? (
+                              <img
+                                src={ev.coverImage}
+                                alt={sanitizePlainText(ev.title)}
+                                className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
+                                loading="lazy"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-xs text-slate-400">
+                                <Ticket className="h-6 w-6" />
+                                Change makers Event
+                              </div>
+                            )}
+                          </div>
+                          <div className="p-4 pb-2">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                              <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                                {EVENT_FEED_CATEGORY}
+                              </span>
+                              <span>·</span>
+                              <span>{phase.badgeText}</span>
+                              {ev.flowStage === 'members_portal' && (
+                                <>
+                                  <span>·</span>
+                                  <span>สมาชิกเว็บ</span>
+                                </>
+                              )}
+                            </div>
+                            <h3 className="mt-1.5 line-clamp-2 text-base font-bold leading-snug text-slate-900 group-hover:text-indigo-600 dark:text-slate-100 dark:group-hover:text-indigo-400">
+                              {sanitizePlainText(ev.title)}
+                            </h3>
+                            {ev.description && (
+                              <p className="mt-1.5 line-clamp-2 text-sm text-slate-600 dark:text-slate-400">
+                                {sanitizePlainText(ev.description).slice(0, 220)}
+                              </p>
+                            )}
+                            <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar className="h-3.5 w-3.5" />
+                                {formatDateDDMMYYYY(ev.startAt)} {formatTimeHHMM(ev.startAt)}–
+                                {formatTimeHHMM(ev.endAt)}
+                              </span>
+                              <span>·</span>
+                              <span className="inline-flex items-center gap-1">
+                                <MapPin className="h-3.5 w-3.5" />
+                                {sanitizePlainText(ev.venueName)}
+                              </span>
+                            </p>
+                          </div>
+                        </button>
+
+                        <div className="mt-auto px-4 pb-4 pt-2">
+                          <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                            <div className="min-w-0 flex-1">
+                              {phase.phase === 'ended' ? (
+                                <span className="block truncate">กิจกรรมสิ้นสุดแล้ว</span>
+                              ) : (
+                                <span className="block truncate tabular-nums">
+                                  เหลือ {remaining}/{ev.capacity} ที่นั่ง
+                                </span>
+                              )}
+                              <span className="block text-[11px]">แตะเพื่อดูรายละเอียดและลงทะเบียน</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleShareEvent(ev)}
+                              aria-label={`แชร์ลิงก์กิจกรรม: ${sanitizePlainText(ev.title)}`}
+                              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300"
+                            >
+                              {sharedEventId === ev.id ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                  คัดลอกแล้ว
+                                </>
+                              ) : (
+                                <>
+                                  <Share2 className="h-3.5 w-3.5" />
+                                  แชร์ลิงก์
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  }
+                  const post = item.post;
                   const shownTags = post.tags.slice(0, 3);
                   const extraTags = Math.max(0, post.tags.length - 3);
                   return (
@@ -908,13 +1096,15 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                     onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
                     className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-6 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
-                    โหลดเพิ่ม ({filteredPosts.length - paginatedPosts.length} รายการ)
+                    โหลดเพิ่ม ({filteredItems.length - paginatedItems.length} รายการ)
                   </button>
                 </div>
               )}
             </>
           )}
         </section>
+
+        <div className="lg:hidden">{upcomingWidget}</div>
       </div>
     </div>
   );

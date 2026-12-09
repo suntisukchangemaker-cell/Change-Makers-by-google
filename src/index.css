@@ -83,3 +83,14 @@
   }
 }
 
+
+/* Mobile forms: iOS Safari auto-zooms any focused field with font-size
+   below 16px, which breaks the layout on phones. Force 16px on small
+   screens; desktop keeps its denser sizes. */
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}

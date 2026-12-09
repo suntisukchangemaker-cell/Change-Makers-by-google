@@ -18,7 +18,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { doc, setDoc, writeBatch } from 'firebase/firestore';
+import { deleteDoc, doc, setDoc, writeBatch } from 'firebase/firestore';
 import type {
   CivicEvent,
   FlowStage,
@@ -823,6 +823,32 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     }
   };
 
+  const handlePermanentDeletePost = async (post: Post) => {
+    try {
+      await deleteDoc(doc(db, 'posts', post.id));
+      setStatusMessage(`ลบโพสต์ "${post.title}" ถาวรแล้ว`);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'ไม่สามารถลบโพสต์ถาวรได้');
+    }
+  };
+
+  const [permDeletePostTarget, setPermDeletePostTarget] = useState<Post | null>(null);
+  const [showEmptyTrashConfirm, setShowEmptyTrashConfirm] = useState(false);
+
+  const handleEmptyTrash = async () => {
+    const trashed = posts.filter((p) => p.orgId === activeOrg.id && Boolean(p.deletedAt));
+    try {
+      for (const p of trashed) {
+        await deleteDoc(doc(db, 'posts', p.id));
+      }
+      setShowEmptyTrashConfirm(false);
+      setStatusMessage(`ล้างถังขยะแล้ว (ลบถาวร ${trashed.length} โพสต์)`);
+    } catch (err) {
+      setShowEmptyTrashConfirm(false);
+      setStatusMessage(err instanceof Error ? err.message : 'ไม่สามารถล้างถังขยะได้');
+    }
+  };
+
   const handleRestorePost = async (post: Post) => {
     try {
       const now = new Date().toISOString();
@@ -839,6 +865,46 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
       setStatusMessage(`กู้คืนโพสต์ "${post.title}" แล้ว`);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'ไม่สามารถกู้คืนโพสต์ได้');
+    }
+  };
+
+  const [newTagName, setNewTagName] = useState('');
+  const [addingTag, setAddingTag] = useState(false);
+
+  const handleAddOrgTag = async () => {
+    if (!canManageTags) return;
+    const norm = normalizeTagInput(newTagName);
+    if (!norm.valid) {
+      setTagActionMsg(norm.error || 'ชื่อแท็กไม่ถูกต้อง');
+      return;
+    }
+    const exists = orgTags.find(
+      (t) => t.orgId === activeOrg.id && t.normalized === norm.normalized
+    );
+    if (exists) {
+      setTagActionMsg(`แท็ก #${norm.value} มีอยู่แล้ว`);
+      return;
+    }
+    setAddingTag(true);
+    try {
+      const now = new Date().toISOString();
+      const tagId = `tag_${activeOrg.id}_${norm.normalized.replace(/[^a-z0-9\u0E00-\u0E7F]/gi, '_').slice(0, 40)}_${Date.now().toString(36)}`;
+      const newTag: OrgTag = {
+        id: tagId,
+        orgId: activeOrg.id,
+        name: norm.value,
+        normalized: norm.normalized,
+        createdByUid: currentUid,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await setDoc(doc(db, 'org_tags', tagId), stripUndefined(newTag as unknown as Record<string, unknown>));
+      setNewTagName('');
+      setTagActionMsg(`เพิ่มแท็ก #${norm.value} แล้ว`);
+    } catch (err) {
+      setTagActionMsg(err instanceof Error ? err.message : 'ไม่สามารถเพิ่มแท็กได้');
+    } finally {
+      setAddingTag(false);
     }
   };
 
@@ -1628,6 +1694,35 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                 </button>
               )}
             </div>
+
+            {/* Mobile sticky save bar: the post form is long on a phone, so
+                the save action follows the reader instead of living only at
+                the bottom of the form. */}
+            <div
+              aria-hidden="true"
+              className="fixed inset-x-0 bottom-14 z-40 border-t border-slate-200 bg-white/95 p-3 backdrop-blur md:hidden dark:border-slate-800 dark:bg-slate-900/95"
+            >
+              {/* aria-hidden: visual shortcut only; the form's own save button
+                  stays the single accessible control. */}
+              <div className="flex flex-wrap items-center gap-2">
+                {!isLockedForMember && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    disabled={saving}
+                    onClick={() => void persistPost({})}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Save className="h-4 w-4" />
+                    {saving
+                      ? 'กำลังบันทึก...'
+                      : flowStage === 'draft'
+                      ? 'บันทึกร่าง'
+                      : 'บันทึกและอัปเดตสถานะ'}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Real-time Live Preview (FR-POST-08) */}
@@ -1689,7 +1784,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
         {/* Confirm Unsaved Leave Modal */}
         {confirmLeaveModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-            <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+            <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
                 มีการแก้ไขที่ยังไม่บันทึก
               </h3>
@@ -1760,6 +1855,15 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
               {showTrash ? 'กลับรายการปกติ' : 'ถังขยะ (กู้คืน 30 วัน)'}
             </button>
           )}
+          {showTrash && canPublish && (
+            <button
+              type="button"
+              onClick={() => setShowEmptyTrashConfirm(true)}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+            >
+              ล้างถังขยะ (ลบถาวรทั้งหมด)
+            </button>
+          )}
           <button
             type="button"
             onClick={openNewForm}
@@ -1780,6 +1884,25 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
           {tagActionMsg && (
             <p className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-400">{tagActionMsg}</p>
           )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={newTagName}
+              onChange={(e) => setNewTagName(e.target.value)}
+              placeholder="เพิ่มแท็กใหม่ เช่น สิ่งแวดล้อม"
+              aria-label="ชื่อแท็กใหม่"
+              className="min-h-[44px] w-full max-w-xs rounded-lg border border-slate-300 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+            />
+            <button
+              type="button"
+              disabled={addingTag || newTagName.trim().length === 0}
+              onClick={() => void handleAddOrgTag()}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              เพิ่มแท็ก
+            </button>
+          </div>
           <div className="mt-3 flex flex-wrap gap-2">
             {orgTags.map((ot) => (
               <div
@@ -1877,14 +2000,24 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                   {post.deletedAt ? (
                     canPublish && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRestorePost(post)}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        กู้คืนโพสต์
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleRestorePost(post)}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          กู้คืนโพสต์
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPermDeletePostTarget(post)}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          ลบถาวร
+                        </button>
+                      </>
                     )
                   ) : (
                     <>
@@ -1938,7 +2071,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
       {/* Soft Delete Confirmation Modal */}
       {deleteConfirmPost && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
               ยืนยันการลบโพสต์
             </h3>
@@ -1959,6 +2092,66 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                 className="min-h-[44px] rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white"
               >
                 ยืนยันลบ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Permanent Delete Post Confirmation */}
+      {permDeletePostTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+            <h3 className="text-base font-bold text-rose-700">ลบโพสต์ถาวร?</h3>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              โพสต์ &quot;{sanitizePlainText(permDeletePostTarget.title)}&quot; จะถูกลบถาวร
+              และไม่สามารถกู้คืนได้
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPermDeletePostTarget(null)}
+                className="min-h-[44px] rounded-lg border border-slate-300 px-4 text-sm"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = permDeletePostTarget;
+                  setPermDeletePostTarget(null);
+                  void handlePermanentDeletePost(target);
+                }}
+                className="min-h-[44px] rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white"
+              >
+                ลบถาวร
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Empty Trash Confirmation */}
+      {showEmptyTrashConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
+            <h3 className="text-base font-bold text-rose-700">ล้างถังขยะ?</h3>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              โพสต์ที่ถูกลบทั้งหมดในองค์กรนี้จะถูกลบถาวรและไม่สามารถกู้คืนได้
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowEmptyTrashConfirm(false)}
+                className="min-h-[44px] rounded-lg border border-slate-300 px-4 text-sm"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleEmptyTrash()}
+                className="min-h-[44px] rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white"
+              >
+                ลบถาวรทั้งหมด
               </button>
             </div>
           </div>
