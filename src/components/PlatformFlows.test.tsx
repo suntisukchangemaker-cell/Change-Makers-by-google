@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { CivicEvent, OrgMember, Organization, Post } from '../types';
 
 const {
@@ -1749,6 +1749,93 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
         q.clauses.some((c) => c.field === 'parentId' && c.value === 'm_root_deep')
     );
     expect(threadQuery).toBeTruthy();
+
+    snapshotDocsState.boards = [];
+    snapshotDocsState.board_messages = [];
+  });
+
+  it('CmsBoardsView lets the author edit a thread reply within the 30-minute window', async () => {
+    setDocMock.mockClear();
+    snapshotDocsState.boards = [
+      {
+        data: () => ({
+          id: 'b_general',
+          orgId: 'org_alpha',
+          name: '#ทั่วไป',
+          normalizedName: 'ทั่วไป',
+          isDefault: true,
+          status: 'active',
+          createdByUid: 'usr_admin',
+          createdAt: '2026-12-01T00:00:00Z',
+        }),
+      },
+    ];
+    const recent = new Date(Date.now() - 60 * 1000).toISOString();
+    snapshotDocsState.board_messages = [
+      {
+        data: () => ({
+          id: 'm_root_edit',
+          orgId: 'org_alpha',
+          boardId: 'b_general',
+          parentId: null,
+          authorUid: 'usr_02',
+          authorName: 'Lead Alpha',
+          authorRole: 'lead',
+          body: 'หัวข้อสนทนา',
+          replyCount: 1,
+          createdAt: '2026-12-06T03:00:00.000Z',
+        }),
+      },
+      {
+        data: () => ({
+          id: 'm_reply_edit',
+          orgId: 'org_alpha',
+          boardId: 'b_general',
+          parentId: 'm_root_edit',
+          authorUid: 'usr_admin',
+          authorName: 'Admin Suntisuk',
+          authorRole: 'admin',
+          body: 'คำตอบเดิม',
+          replyCount: 0,
+          createdAt: recent,
+        }),
+      },
+    ];
+
+    render(
+      <CmsBoardsView
+        activeOrg={sampleOrg}
+        orgRole="admin"
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        orgPosts={[]}
+        orgEvents={[]}
+        orgTasks={[]}
+        orgProjects={[]}
+        onNavigateLinkedPost={() => {}}
+        onNavigateLinkedEvent={() => {}}
+        onNavigateToProjects={() => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /1 การตอบกลับ/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'แก้ไข' }));
+    fireEvent.change(screen.getByDisplayValue('คำตอบเดิม'), {
+      target: { value: 'คำตอบที่แก้ไขแล้ว' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึก' }));
+
+    await waitFor(() => {
+      const call = setDocMock.mock.calls.find((c) => {
+        const ref = c[0] as { __doc?: string };
+        return ref?.__doc === 'boards/b_general/messages/m_reply_edit';
+      });
+      expect(call?.[1]).toMatchObject({
+        body: 'คำตอบที่แก้ไขแล้ว',
+        editedAt: expect.any(String),
+        createdAtMs: Date.parse(recent),
+      });
+    });
 
     snapshotDocsState.boards = [];
     snapshotDocsState.board_messages = [];

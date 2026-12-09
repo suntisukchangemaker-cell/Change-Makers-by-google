@@ -1037,6 +1037,22 @@ describe('Admin E2E · MiceWorkspace event management', () => {
     });
   });
 
+  it('EVENT-06: admin permanently deletes a cancelled event', async () => {
+    const cancelled = makeEvent({
+      id: 'ev_gone',
+      title: 'อีเวนต์ที่ยกเลิกแล้ว',
+      status: 'cancelled',
+    });
+    fakeDb.seed('events/ev_gone', { ...cancelled });
+    renderEvents({ events: [cancelled] });
+    fireEvent.click(await screen.findByRole('button', { name: 'ลบถาวร' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันลบถาวร' }));
+
+    await waitFor(() => {
+      expect(fakeDb.docs.has('events/ev_gone')).toBe(false);
+    });
+  });
+
   it('EVENT-05: staff checks a participant in by QR token', async () => {
     const ongoing = makeOngoingEvent({ id: 'ev_check', title: 'อีเวนต์เช็กอิน', capacity: 10, activeCount: 1 });
     fakeDb.seed('events/ev_check', { ...ongoing });
@@ -1432,6 +1448,34 @@ describe('Admin E2E · VaultWorkspace item lifecycle', () => {
       '/api/vault/encrypt',
       expect.objectContaining({ method: 'POST' })
     );
+  });
+
+  it('VAULT-08: a folder holding only trashed items can be deleted and purges those items', async () => {
+    seedPersonalFolder();
+    fakeDb.seed('vault_items/vi_trashed', {
+      id: 'vi_trashed',
+      folderId: 'vf_personal',
+      orgId: 'org_alpha',
+      title: 'รายการในถังขยะ',
+      username: 'u1',
+      keyVersion: 1,
+      createdByUid: 'usr_admin',
+      updatedAt: '2026-12-01T00:00:00Z',
+      updatedByUid: 'usr_admin',
+      deletedAt: '2026-12-02T00:00:00Z',
+    });
+
+    renderVault();
+    fireEvent.click(
+      await screen.findByRole('button', { name: /ลบโฟลเดอร์: โฟลเดอร์ส่วนตัว/ })
+    );
+    expect(await screen.findByText(/จะถูกลบถาวรไปพร้อมโฟลเดอร์/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันลบโฟลเดอร์' }));
+
+    await waitFor(() => {
+      expect(fakeDb.docs.has('vault_folders/vf_personal')).toBe(false);
+      expect(fakeDb.docs.has('vault_items/vi_trashed')).toBe(false);
+    });
   });
 
   it('VAULT-07: deleting an item moves it to trash and restore brings it back', async () => {

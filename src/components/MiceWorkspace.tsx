@@ -27,6 +27,7 @@ import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -164,6 +165,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   const evInlineInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmScheduleEditModal, setConfirmScheduleEditModal] = useState(false);
   const [cancelEventTarget, setCancelEventTarget] = useState<CivicEvent | null>(null);
+  const [permDeleteEventTarget, setPermDeleteEventTarget] = useState<CivicEvent | null>(null);
   const [cancelReasonInput, setCancelReasonInput] = useState('');
   const [manageRosterEventId, setManageRosterEventId] = useState<string | null>(null);
   const [sharedEventId, setSharedEventId] = useState<string | null>(null);
@@ -866,6 +868,21 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       setCancelReasonInput('');
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'ยกเลิกกิจกรรมไม่สำเร็จ');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handlePermanentDeleteEvent = async () => {
+    if (!permDeleteEventTarget) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await deleteDoc(doc(db, 'events', permDeleteEventTarget.id));
+      setPermDeleteEventTarget(null);
+      setActionMsg(`ลบกิจกรรม "${permDeleteEventTarget.title}" ถาวรแล้ว`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'ลบกิจกรรมไม่สำเร็จ');
     } finally {
       setActionBusy(false);
     }
@@ -2219,6 +2236,19 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   ยกเลิกอีเวนต์
                 </button>
               )}
+              {activeOrgRole === 'admin' &&
+                (ev.status === 'cancelled' || ev.flowStage === 'draft') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPermDeleteEventTarget(ev);
+                      setActionError(null);
+                    }}
+                    className="min-h-[44px] rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white"
+                  >
+                    ลบถาวร
+                  </button>
+                )}
             </div>
           </div>
         ))}
@@ -2282,6 +2312,49 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                 className="min-h-[44px] rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white disabled:opacity-40"
               >
                 ยืนยันยกเลิกกิจกรรม
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Permanent Delete Event Modal (admin only) */}
+      {permDeleteEventTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900"
+          >
+            <h3 className="text-base font-bold text-rose-700">ลบกิจกรรมถาวร</h3>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              กิจกรรม <strong>{permDeleteEventTarget.title}</strong> จะถูกลบถาวรและกู้คืนไม่ได้
+              รายการลงทะเบียนที่ผูกอยู่จะไม่ถูกลบตามอัตโนมัติ
+            </p>
+            {actionError && (
+              <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {actionError}
+              </p>
+            )}
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => {
+                  setPermDeleteEventTarget(null);
+                  setActionError(null);
+                }}
+                className="min-h-[44px] rounded-lg border border-slate-300 px-4 text-sm"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => void handlePermanentDeleteEvent()}
+                className="min-h-[44px] rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white disabled:opacity-40"
+              >
+                {actionBusy ? 'กำลังลบ...' : 'ยืนยันลบถาวร'}
               </button>
             </div>
           </div>

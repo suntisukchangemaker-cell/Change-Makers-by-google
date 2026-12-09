@@ -1541,6 +1541,9 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
               const canDelRep =
                 selectedBoard?.status === 'active' &&
                 canDeleteBoardMessage(rep, currentUid, isLeadOrAdmin, nowTick);
+              const canEditRep =
+                selectedBoard?.status === 'active' &&
+                canEditBoardMessage(rep, currentUid, nowTick);
               return (
                 <div key={rep.id} className="space-y-1 border-b border-slate-100 pb-3 dark:border-slate-800">
                   <div className="flex items-baseline justify-between gap-2 text-xs">
@@ -1564,6 +1567,18 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                           ส่งเข้า Project
                         </button>
                       )}
+                      {canEditRep && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMsgId(rep.id);
+                            setEditingMsgText(rep.body);
+                          }}
+                          className="inline-flex min-h-[44px] items-center px-1 text-slate-500 hover:text-slate-800"
+                        >
+                          แก้ไข
+                        </button>
+                      )}
                       {canDelRep && (
                         <button
                           type="button"
@@ -1575,9 +1590,39 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                       )}
                     </div>
                   </div>
-                  <p className="whitespace-pre-wrap text-sm text-slate-700 dark:text-slate-300">
-                    {sanitizePlainText(rep.body)}
-                  </p>
+                  {editingMsgId === rep.id ? (
+                    <div className="mt-1.5 space-y-2">
+                      <textarea
+                        rows={2}
+                        value={editingMsgText}
+                        onChange={(e) => setEditingMsgText(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 p-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveEditedMessage(rep)}
+                          className="min-h-[36px] rounded bg-blue-600 px-3 text-xs font-semibold text-white"
+                        >
+                          บันทึก
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMsgId(null);
+                            setEditingMsgText('');
+                          }}
+                          className="min-h-[36px] rounded border border-slate-300 px-3 text-xs"
+                        >
+                          ยกเลิก
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="whitespace-pre-wrap text-sm text-slate-700 dark:text-slate-300">
+                      {sanitizePlainText(rep.body)}
+                    </p>
+                  )}
                 </div>
               );
             })}
