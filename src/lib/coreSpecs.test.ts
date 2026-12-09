@@ -55,6 +55,7 @@ import {
   parseScannedQrToken,
   validateEventInput,
 } from './eventUtils';
+import { friendlyRegistrationError } from './eventRegistration';
 import {
   VaultReauthError,
   filterVaultItems,
@@ -753,5 +754,22 @@ describe('News full-text search & 30-minute board chat delete window', () => {
     expect(payload.parentId).toBeNull();
     expect('authorPhotoURL' in payload).toBe(false);
     expect(payload.createdAtMs).toBe(Date.parse(msg.createdAt));
+  });
+});
+
+describe('Registration errors are shown in Thai', () => {
+  it('translates a permission-denied error even when it is not a FirestoreError instance', () => {
+    const err = Object.assign(new Error('Missing or insufficient permissions.'), {
+      code: 'permission-denied',
+    });
+    expect(friendlyRegistrationError(err)).toContain('ไม่สามารถลงทะเบียนได้');
+  });
+
+  it('translates a plain object with a Firestore code', () => {
+    expect(friendlyRegistrationError({ code: 'unavailable' })).toBe('เครือข่ายขัดข้อง ลองอีกครั้ง');
+  });
+
+  it('passes through an already-Thai error message', () => {
+    expect(friendlyRegistrationError(new Error('ที่นั่งเต็มแล้ว'))).toBe('ที่นั่งเต็มแล้ว');
   });
 });

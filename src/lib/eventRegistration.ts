@@ -1,4 +1,4 @@
-import { doc, runTransaction, FirestoreError } from 'firebase/firestore';
+import { doc, runTransaction } from 'firebase/firestore';
 import type { CivicEvent, EventRegistration } from '../types';
 import { db } from './firebase';
 import { generateOpaqueQrToken, getEventPhase, getSafeActiveCount } from './eventUtils';
@@ -9,8 +9,14 @@ import { generateOpaqueQrToken, getEventPhase, getSafeActiveCount } from './even
  * this module's own checks are already Thai and pass through unchanged.
  */
 export function friendlyRegistrationError(err: unknown): string {
-  if (err instanceof FirestoreError) {
-    switch (err.code) {
+  // The Firestore SDK can be bundled in a separate vendor chunk, so
+  // `instanceof FirestoreError` fails across copies of the class. Match on the
+  // stable `code` property instead.
+  const code = typeof (err as { code?: unknown })?.code === 'string'
+    ? (err as { code: string }).code
+    : null;
+  if (code) {
+    switch (code) {
       case 'permission-denied':
         return 'ไม่สามารถลงทะเบียนได้: กิจกรรมนี้อาจปิดรับแล้วหรือจำกัดเฉพาะบางกลุ่ม ลองรีเฟรชหน้าแล้วลองอีกครั้ง';
       case 'failed-precondition':
