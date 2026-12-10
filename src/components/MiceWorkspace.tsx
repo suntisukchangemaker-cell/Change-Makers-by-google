@@ -105,6 +105,8 @@ interface MiceWorkspaceProps {
   onNavigateEventDetail: (eventId: string) => void;
   onNavigateEventPass: (eventId: string) => void;
   onNavigateArticle: (slug: string) => void;
+  /** Optional: link the signed-in reader to their /my-events schedule. */
+  onNavigateMyEvents?: () => void;
   onRequireLogin: (returnPath: string) => void;
 }
 
@@ -131,6 +133,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   onNavigateEventDetail,
   onNavigateEventPass,
   onNavigateArticle,
+  onNavigateMyEvents,
   onRequireLogin,
 }) => {
   const [myRegistration, setMyRegistration] = useState<EventRegistration | null>(null);
@@ -1215,14 +1218,26 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
 
       return (
         <div className="mx-auto max-w-lg px-4 py-6">
-          <button
-            type="button"
-            onClick={() => onNavigateEventDetail(selectedEvent.id)}
-            className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-blue-600 dark:text-slate-400"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            กลับหน้ารายละเอียดกิจกรรม
-          </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigateEventDetail(selectedEvent.id)}
+              className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-blue-600 dark:text-slate-400"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              กลับหน้ารายละเอียดกิจกรรม
+            </button>
+            {onNavigateMyEvents && (
+              <button
+                type="button"
+                onClick={onNavigateMyEvents}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3 text-sm font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300"
+              >
+                <Calendar className="h-4 w-4" />
+                กิจกรรมของฉัน
+              </button>
+            )}
+          </div>
 
           <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <div className="border-b border-slate-200 bg-slate-50 px-5 py-4 dark:border-slate-800 dark:bg-slate-950">
@@ -1706,13 +1721,25 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
 
     return (
       <div className="mx-auto max-w-7xl px-4 py-6">
-        <div className="mb-5">
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-            กิจกรรมและอีเวนต์ (MICE Events)
-          </h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            ลงทะเบียนเข้าร่วมกิจกรรม รับบัตร QR Pass ทันที พร้อมเพิ่มกำหนดการลงปฏิทิน
-          </p>
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+              กิจกรรมและอีเวนต์ (MICE Events)
+            </h1>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+              ลงทะเบียนเข้าร่วมกิจกรรม รับบัตร QR Pass ทันที พร้อมเพิ่มกำหนดการลงปฏิทิน
+            </p>
+          </div>
+          {currentUid && onNavigateMyEvents && (
+            <button
+              type="button"
+              onClick={onNavigateMyEvents}
+              className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+            >
+              <Calendar className="h-4 w-4 shrink-0" />
+              ดูกิจกรรมของฉัน
+            </button>
+          )}
         </div>
 
         <div className="mb-4 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">

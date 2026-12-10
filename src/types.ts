@@ -20,7 +20,7 @@ export interface OrgCategory {
   updatedAt: string;
 }
 
-export type AppRouteSection = 'news' | 'events' | 'hub' | 'vault';
+export type AppRouteSection = 'news' | 'events' | 'my-events' | 'hub' | 'vault';
 
 export interface UserPublic {
   uid: string;

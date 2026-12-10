@@ -56,6 +56,9 @@ const HubProjectsView = lazy(() =>
 const MiceWorkspace = lazy(() =>
   import('./components/MiceWorkspace').then((m) => ({ default: m.MiceWorkspace }))
 );
+const MyEventsPage = lazy(() =>
+  import('./components/MyEventsPage').then((m) => ({ default: m.MyEventsPage }))
+);
 const VaultWorkspace = lazy(() =>
   import('./components/VaultWorkspace').then((m) => ({ default: m.VaultWorkspace }))
 );
@@ -253,6 +256,25 @@ function parseLocation(): ParsedLocation {
       eventId: null,
       eventPass: false,
       hubTab,
+      joinInviteCode: null,
+    };
+  }
+
+  if (
+    lowerPath === '/my-events' ||
+    lowerPath === '/my-events/' ||
+    lowerPath === '/events/mine' ||
+    lowerPath === '/events/mine/'
+  ) {
+    return {
+      section: 'my-events',
+      newsSlug: null,
+      newsCat: '',
+      newsTag: '',
+      newsQuery: '',
+      eventId: null,
+      eventPass: false,
+      hubTab: 'boards',
       joinInviteCode: null,
     };
   }
@@ -1583,12 +1605,12 @@ export default function App() {
                         role="menuitem"
                         onClick={() => {
                           setUserMenuOpen(false);
-                          navigateToPath('/events');
+                          navigateToPath('/my-events');
                         }}
                         className="flex min-h-[48px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
                       >
                         <Calendar className="h-4 w-4 shrink-0 text-blue-600" />
-                        บัตรกิจกรรมของฉัน
+                        กิจกรรมของฉัน
                       </button>
                       <button
                         type="button"
@@ -1766,6 +1788,25 @@ export default function App() {
                     navigateToPath(`/events/${encodeURIComponent(eventId)}/pass`)
                   }
                   onNavigateArticle={(slug) => navigateToPath(`/news/${encodeURIComponent(slug)}`)}
+                  onNavigateMyEvents={() => navigateToPath('/my-events')}
+                  onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
+                />
+              </Suspense>
+            )}
+
+            {/* My Events schedule (/my-events): the signed-in user's registrations as a calendar-style timeline */}
+            {route.section === 'my-events' && (
+              <Suspense fallback={<div className="mx-auto max-w-3xl px-4 py-10 text-sm text-slate-500">กำลังโหลดกิจกรรมของฉัน...</div>}>
+                <MyEventsPage
+                  events={allEvents}
+                  currentUid={currentUser?.uid || null}
+                  onNavigateEventDetail={(eventId) =>
+                    navigateToPath(`/events/${encodeURIComponent(eventId)}`)
+                  }
+                  onNavigateEventPass={(eventId) =>
+                    navigateToPath(`/events/${encodeURIComponent(eventId)}/pass`)
+                  }
+                  onNavigateEventsList={() => navigateToPath('/events')}
                   onRequireLogin={(returnPath) => handleRequireLogin(returnPath)}
                 />
               </Suspense>
@@ -2124,7 +2165,7 @@ export default function App() {
             isOrgMember={isOrgMemberUser}
             darkMode={darkMode}
             onToggleDarkMode={() => setDarkMode((d) => !d)}
-            onNavigateMyEvents={() => navigateToPath('/events')}
+            onNavigateMyEvents={() => navigateToPath('/my-events')}
             onSignOut={() => void handleSignOut()}
             onUserUpdated={(u) => setCurrentUser(u)}
           >

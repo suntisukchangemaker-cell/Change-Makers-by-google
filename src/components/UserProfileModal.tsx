@@ -731,7 +731,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               onClick={() => { onClose(); onNavigateMyEvents(); }}
               className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
             >
-              <HardDrive className="h-4 w-4" /> บัตรกิจกรรมของฉัน
+              <HardDrive className="h-4 w-4" /> กิจกรรมของฉัน
             </button>
             <button type="button" onClick={onToggleDarkMode} className={secondaryBtnCls}>
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
