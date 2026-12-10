@@ -5,6 +5,7 @@ import {
   Calendar,
   Check,
   CheckSquare,
+  ChevronDown,
   Copy,
   Download,
   Edit3,
@@ -14,6 +15,8 @@ import {
   Hash,
   Link2,
   MessageSquare,
+  Pin,
+  PinOff,
   Plus,
   RotateCcw,
   Send,
@@ -33,6 +36,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -55,7 +59,9 @@ import {
   DEFAULT_BOARD_NAME,
   MAX_ACTIVE_BOARDS_PER_ORG,
   MAX_BOARD_MESSAGE_CHARS,
+  MAX_PINNED_MESSAGES_PER_BOARD,
   canCreateNewBoard,
+  canPinBoardMessage,
   canDeleteBoardMessage,
   canEditBoardMessage,
   boardMessageWritePayload,
@@ -149,6 +155,12 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
   const [showLinkPicker, setShowLinkPicker] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+
+  // Pinned messages (root messages only, max 10 per board)
+  const [pinnedMessages, setPinnedMessages] = useState<BoardMessage[]>([]);
+  const [showPinned, setShowPinned] = useState(true);
+  const [pinBusyId, setPinBusyId] = useState<string | null>(null);
+  const [highlightedPinId, setHighlightedPinId] = useState<string | null>(null);
 
   // Message editing
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -271,6 +283,33 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       setMessages(list);
     });
   }, [selectedBoardId, msgLimit]);
+
+  // Pinned messages for the selected board: a dedicated query so pins stay
+  // visible even when the pinned message is older than the recent page.
+  useEffect(() => {
+    if (!selectedBoardId) {
+      setPinnedMessages([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'boards', selectedBoardId, 'messages'),
+      where('pinnedAt', '!=', null),
+      orderBy('pinnedAt', 'desc')
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        setPinnedMessages(
+          snap.docs
+            .map((d) => d.data() as BoardMessage)
+            .filter((m) => !!m.pinnedAt && !m.deletedAt)
+            .sort((a, b) => (b.pinnedAt || '').localeCompare(a.pinnedAt || ''))
+            .slice(0, MAX_PINNED_MESSAGES_PER_BOARD)
+        );
+      },
+      () => setPinnedMessages([])
+    );
+  }, [selectedBoardId]);
 
   // Dedicated subscription for active thread replies so older threads beyond 50 messages still load completely
   useEffect(() => {
@@ -681,6 +720,68 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       setComposerError(err instanceof Error ? err.message : 'ส่งข้อความไม่สำเร็จ');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleTogglePin = async (msg: BoardMessage) => {
+    if (!selectedBoard || selectedBoard.status !== 'active') return;
+    if (!canPinBoardMessage(msg, currentUid, isLeadOrAdmin)) return;
+    setPinBusyId(msg.id);
+    setComposerError(null);
+    try {
+      const msgRef = doc(db, 'boards', selectedBoard.id, 'messages', msg.id);
+      if (msg.pinnedAt) {
+        await updateDoc(msgRef, { pinnedAt: null, pinnedByUid: null });
+      } else {
+        // Count current pins from the server (not the loaded page) so the
+        // 10-pin cap holds even when older pinned messages are off-screen.
+        const pinnedSnap = await getDocs(
+          query(
+            collection(db, 'boards', selectedBoard.id, 'messages'),
+            where('pinnedAt', '!=', null)
+          )
+        );
+        const activePinned = pinnedSnap.docs
+          .map((d) => d.data() as BoardMessage)
+          .filter((m) => !!m.pinnedAt && !m.deletedAt);
+        if (!activePinned.some((m) => m.id === msg.id) && activePinned.length >= MAX_PINNED_MESSAGES_PER_BOARD) {
+          setComposerError(
+            `ปักหมุดครบ ${MAX_PINNED_MESSAGES_PER_BOARD} ข้อความแล้วในกระดานนี้ กรุณากด “ถอดหมุด” ข้อความอื่นก่อน`
+          );
+          return;
+        }
+        await updateDoc(msgRef, { pinnedAt: new Date().toISOString(), pinnedByUid: currentUid });
+      }
+    } catch (err) {
+      setComposerError(
+        err instanceof Error
+          ? err.message
+          : msg.pinnedAt
+            ? 'ถอดหมุดข้อความไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
+            : 'ปักหมุดข้อความไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
+      );
+    } finally {
+      setPinBusyId(null);
+    }
+  };
+
+  const handleJumpToPinned = (msgId: string) => {
+    setMobileView('chat');
+    const scrollToMsg = () => {
+      const el = document.getElementById(`board-msg-${msgId}`);
+      if (!el) return false;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedPinId(msgId);
+      window.setTimeout(
+        () => setHighlightedPinId((prev) => (prev === msgId ? null : prev)),
+        2400
+      );
+      return true;
+    };
+    if (!scrollToMsg()) {
+      // Pinned message is older than the loaded page: load more, then retry.
+      setMsgLimit((n) => n + MESSAGE_PAGE_SIZE);
+      window.setTimeout(scrollToMsg, 450);
     }
   };
 
@@ -1223,6 +1324,64 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
               </div>
             )}
 
+            {pinnedMessages.length > 0 && (
+              <div className="border-b border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/20">
+                <button
+                  type="button"
+                  onClick={() => setShowPinned((v) => !v)}
+                  aria-expanded={showPinned}
+                  className="flex min-h-[44px] w-full items-center justify-between gap-2 px-4 py-2 text-left"
+                >
+                  <span className="flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                    <Pin className="h-4 w-4 shrink-0" />
+                    ข้อความปักหมุด ({pinnedMessages.length}/{MAX_PINNED_MESSAGES_PER_BOARD})
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-amber-700 transition-transform dark:text-amber-300 ${showPinned ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {showPinned && (
+                  <div className="max-h-60 space-y-1.5 overflow-y-auto px-4 pb-3">
+                    {pinnedMessages.map((pm) => {
+                      const preview = sanitizePlainText(pm.body);
+                      return (
+                        <div
+                          key={pm.id}
+                          className="flex items-center gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2 dark:border-amber-900/60 dark:bg-slate-900"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleJumpToPinned(pm.id)}
+                            className="min-h-[40px] min-w-0 flex-1 text-left"
+                            aria-label={`ดูข้อความปักหมุด: ${preview.slice(0, 60)}`}
+                          >
+                            <span className="block truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              {preview.length > 120 ? `${preview.slice(0, 120)}…` : preview}
+                            </span>
+                            <span className="block text-[11px] text-slate-500">
+                              {sanitizePlainText(pm.authorName)} · ปักหมุด {formatDateTimeDDMMYYYY(pm.pinnedAt || pm.createdAt)}
+                            </span>
+                          </button>
+                          {selectedBoard.status === 'active' &&
+                            canPinBoardMessage(pm, currentUid, isLeadOrAdmin) && (
+                              <button
+                                type="button"
+                                disabled={pinBusyId === pm.id}
+                                onClick={() => void handleTogglePin(pm)}
+                                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                              >
+                                <PinOff className="h-3.5 w-3.5" />
+                                {pinBusyId === pm.id ? 'กำลังดำเนินการ...' : 'ถอดหมุด'}
+                              </button>
+                            )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div ref={chatScrollRef} className="flex-1 space-y-4 overflow-y-auto p-4">
               {messages.length >= msgLimit && (
                 <div className="flex justify-center">
@@ -1266,7 +1425,14 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-start gap-3">
+                      <div
+                        id={`board-msg-${msg.id}`}
+                        className={`flex items-start gap-3 rounded-xl px-1 py-0.5 transition-colors ${
+                          highlightedPinId === msg.id
+                            ? 'bg-amber-100/80 ring-2 ring-amber-400 dark:bg-amber-950/40'
+                            : ''
+                        }`}
+                      >
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-xs font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
                           {msg.authorName.slice(0, 2).toUpperCase()}
                         </div>
@@ -1281,6 +1447,11 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                             </span>
                             {msg.editedAt && !msg.deletedAt && (
                               <span className="text-xs text-slate-400">(แก้ไขแล้ว)</span>
+                            )}
+                            {!!msg.pinnedAt && !msg.deletedAt && (
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                                <Pin className="h-3 w-3" /> ปักหมุดแล้ว
+                              </span>
                             )}
                           </div>
 
@@ -1382,6 +1553,36 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                                 </span>
                               )}
                             </button>
+
+                            {selectedBoard.status === 'active' &&
+                              canPinBoardMessage(msg, currentUid, isLeadOrAdmin) && (
+                                <button
+                                  type="button"
+                                  disabled={pinBusyId === msg.id}
+                                  onClick={() => void handleTogglePin(msg)}
+                                  aria-label={
+                                    msg.pinnedAt
+                                      ? `ถอดหมุดข้อความของ ${sanitizePlainText(msg.authorName)}`
+                                      : `ปักหมุดข้อความของ ${sanitizePlainText(msg.authorName)}`
+                                  }
+                                  className={`inline-flex min-h-[36px] items-center gap-1 font-medium hover:underline disabled:opacity-50 ${
+                                    msg.pinnedAt
+                                      ? 'text-amber-700 dark:text-amber-300'
+                                      : 'text-slate-500 hover:text-slate-800'
+                                  }`}
+                                >
+                                  {msg.pinnedAt ? (
+                                    <PinOff className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Pin className="h-3.5 w-3.5" />
+                                  )}
+                                  {pinBusyId === msg.id
+                                    ? 'กำลังดำเนินการ...'
+                                    : msg.pinnedAt
+                                      ? 'ถอดหมุด'
+                                      : 'ปักหมุด'}
+                                </button>
+                              )}
 
                             {canEditSelf && (
                               <button

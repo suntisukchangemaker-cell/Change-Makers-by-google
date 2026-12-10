@@ -37,10 +37,12 @@ import {
 import {
   BOARD_MESSAGE_DELETE_WINDOW_MS,
   BOARD_MESSAGE_EDIT_WINDOW_MS,
+  MAX_PINNED_MESSAGES_PER_BOARD,
   boardMessageWritePayload,
   canCreateNewBoard,
   canDeleteBoardMessage,
   canEditBoardMessage,
+  canPinBoardMessage,
   computeBoardUnreadCount,
   getThreadPreview,
   validateBoardInput,
@@ -831,6 +833,18 @@ describe('News full-text search & 30-minute board chat delete window', () => {
     expect(canEditBoardMessage(fresh, null, now)).toBe(false);
     expect(canEditBoardMessage({ ...fresh, deletedAt: '2026-12-08T09:50:00Z' }, 'u1', now)).toBe(false);
     expect(canEditBoardMessage(null, 'u1', now)).toBe(false);
+  });
+
+  it('pin: author or lead/admin can pin a root message, replies and deleted cannot, cap is 10', () => {
+    const root = { authorUid: 'u1', parentId: null };
+    expect(MAX_PINNED_MESSAGES_PER_BOARD).toBe(10);
+    expect(canPinBoardMessage(root, 'u1', false)).toBe(true);
+    expect(canPinBoardMessage(root, 'u2', false)).toBe(false);
+    expect(canPinBoardMessage(root, 'u2', true)).toBe(true);
+    expect(canPinBoardMessage({ ...root, parentId: 'm_parent' }, 'u1', true)).toBe(false);
+    expect(canPinBoardMessage({ ...root, deletedAt: '2026-12-08T09:50:00Z' }, 'u1', true)).toBe(false);
+    expect(canPinBoardMessage(root, null, true)).toBe(false);
+    expect(canPinBoardMessage(null, 'u1', true)).toBe(false);
   });
 
   it('boardMessageWritePayload keeps parentId null because rules require the key', () => {

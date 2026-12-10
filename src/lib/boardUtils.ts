@@ -7,6 +7,24 @@ export const MAX_BOARD_MESSAGE_CHARS = 2000;
 export const BOARD_RATE_LIMIT_PER_MIN = 20;
 export const BOARD_MESSAGE_DELETE_WINDOW_MS = 30 * 60 * 1000;
 export const BOARD_MESSAGE_EDIT_WINDOW_MS = 30 * 60 * 1000;
+/** Maximum pinned messages per board discussion. */
+export const MAX_PINNED_MESSAGES_PER_BOARD = 10;
+
+/**
+ * Pinning is for root messages only (thread replies cannot be pinned).
+ * The message author may pin/unpin their own message at any time (no
+ * 30-minute window, unlike edit/delete); leads/admins may moderate pins
+ * on anyone's root message.
+ */
+export function canPinBoardMessage(
+  msg: Pick<BoardMessage, 'authorUid' | 'parentId' | 'deletedAt'> | null | undefined,
+  uid: string | null,
+  isLeadOrAdmin: boolean
+): boolean {
+  if (!msg || !uid || msg.deletedAt) return false;
+  if (msg.parentId !== null) return false;
+  return msg.authorUid === uid || isLeadOrAdmin;
+}
 
 /**
  * Own messages can be edited only during the first 30 minutes (FR-BOARD chat),

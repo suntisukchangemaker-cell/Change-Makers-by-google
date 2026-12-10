@@ -223,6 +223,9 @@ export interface BoardMessage {
   createdAt: string;
   editedAt?: string;
   deletedAt?: string;
+  /** Pin state (root messages only, max 10 pinned per board). */
+  pinnedAt?: string | null;
+  pinnedByUid?: string | null;
 }
 
 export interface BoardRead {

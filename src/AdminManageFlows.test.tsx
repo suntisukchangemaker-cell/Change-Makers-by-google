@@ -614,6 +614,96 @@ describe('Admin E2E · CmsBoardsView (admin)', () => {
     ).toBeNull();
   });
 
+  it('BOARD-05f: pinning a root message shows it in the pinned section and unpinning clears it', async () => {
+    fakeDb.seed('boards/b_general', {
+      id: 'b_general',
+      orgId: 'org_alpha',
+      name: '#ทั่วไป',
+      normalizedName: 'ทั่วไป',
+      isDefault: true,
+      status: 'active',
+      createdByUid: 'usr_admin',
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+    fakeDb.seed('boards/b_general/messages/m_pin', {
+      id: 'm_pin',
+      orgId: 'org_alpha',
+      boardId: 'b_general',
+      parentId: null,
+      authorUid: 'usr_admin',
+      authorName: 'Admin Suntisuk',
+      authorRole: 'admin',
+      body: 'ประกาศสำคัญของทีม',
+      replyCount: 0,
+      createdAt: '2026-12-09T09:00:00Z',
+    });
+
+    renderBoards();
+    expect(await screen.findByText('ประกาศสำคัญของทีม')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'ปักหมุดข้อความของ Admin Suntisuk' }));
+    await waitFor(() => {
+      const doc = fakeDb.docs.get('boards/b_general/messages/m_pin');
+      expect(doc?.pinnedByUid).toBe('usr_admin');
+      expect(typeof doc?.pinnedAt).toBe('string');
+    });
+    expect(await screen.findByText(/ข้อความปักหมุด \(1\/10\)/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'ถอดหมุดข้อความของ Admin Suntisuk' }));
+    await waitFor(() => {
+      const doc = fakeDb.docs.get('boards/b_general/messages/m_pin');
+      expect(doc?.pinnedAt).toBeNull();
+      expect(doc?.pinnedByUid).toBeNull();
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/ข้อความปักหมุด \(/)).toBeNull();
+    });
+  });
+
+  it('BOARD-05g: pinning is refused with a Thai error once 10 messages are pinned', async () => {
+    fakeDb.seed('boards/b_general', {
+      id: 'b_general',
+      orgId: 'org_alpha',
+      name: '#ทั่วไป',
+      normalizedName: 'ทั่วไป',
+      isDefault: true,
+      status: 'active',
+      createdByUid: 'usr_admin',
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+    const baseMsg = {
+      orgId: 'org_alpha',
+      boardId: 'b_general',
+      parentId: null,
+      authorUid: 'usr_admin',
+      authorName: 'Admin Suntisuk',
+      authorRole: 'admin',
+      replyCount: 0,
+      createdAt: '2026-12-09T09:00:00Z',
+    };
+    for (let i = 0; i < 10; i += 1) {
+      fakeDb.seed(`boards/b_general/messages/m_pin${i}`, {
+        ...baseMsg,
+        id: `m_pin${i}`,
+        body: `ข้อความปักหมุดที่ ${i + 1}`,
+        pinnedAt: `2026-12-09T10:0${i}:00.000Z`,
+        pinnedByUid: 'usr_admin',
+      });
+    }
+    fakeDb.seed('boards/b_general/messages/m_free', {
+      ...baseMsg,
+      id: 'm_free',
+      body: 'ข้อความที่ยังไม่ปักหมุด',
+    });
+
+    renderBoards();
+    expect(await screen.findByText(/ข้อความปักหมุด \(10\/10\)/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'ปักหมุดข้อความของ Admin Suntisuk' }));
+    expect(await screen.findByText(/ปักหมุดครบ 10 ข้อความแล้ว/)).toBeTruthy();
+    expect(fakeDb.docs.get('boards/b_general/messages/m_free')?.pinnedAt).toBeFalsy();
+  });
+
   it('BOARD-06: rejects a message longer than 2000 characters', async () => {
     fakeDb.seed('boards/b_general', {
       id: 'b_general',

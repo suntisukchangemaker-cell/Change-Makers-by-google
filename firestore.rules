@@ -311,7 +311,7 @@ service cloud.firestore {
 
     function isValidBoardMessage(data, messageId, boardId) {
       return data.keys().hasAll(['id', 'orgId', 'boardId', 'parentId', 'authorUid', 'authorName', 'authorRole', 'body', 'replyCount', 'createdAt', 'createdAtMs'])
-        && data.keys().hasOnly(['id', 'orgId', 'boardId', 'parentId', 'authorUid', 'authorName', 'authorPhotoURL', 'authorRole', 'body', 'links', 'replyCount', 'lastReplyAt', 'createdAt', 'createdAtMs', 'editedAt', 'deletedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'boardId', 'parentId', 'authorUid', 'authorName', 'authorPhotoURL', 'authorRole', 'body', 'links', 'replyCount', 'lastReplyAt', 'createdAt', 'createdAtMs', 'editedAt', 'deletedAt', 'pinnedAt', 'pinnedByUid'])
         && data.id == messageId && data.boardId == boardId
         && isValidId(data.id) && isValidId(data.boardId) && isValidId(data.orgId)
         && (data.parentId == null || isValidId(data.parentId))
@@ -326,7 +326,9 @@ service cloud.firestore {
         && data.createdAt is string && data.createdAt.size() <= 60
         && data.createdAtMs is int && data.createdAtMs >= 0
         && (!('editedAt' in data) || (data.editedAt is string && data.editedAt.size() <= 60))
-        && (!('deletedAt' in data) || (data.deletedAt is string && data.deletedAt.size() <= 60));
+        && (!('deletedAt' in data) || (data.deletedAt is string && data.deletedAt.size() <= 60))
+        && (!('pinnedAt' in data) || data.pinnedAt == null || (data.pinnedAt is string && data.pinnedAt.size() <= 60))
+        && (!('pinnedByUid' in data) || data.pinnedByUid == null || isValidId(data.pinnedByUid));
     }
 
     function isValidBoardRead(data, readId) {
@@ -838,6 +840,17 @@ service cloud.firestore {
               existing().parentId == null &&
               incoming().diff(existing()).affectedKeys().hasOnly(['replyCount', 'lastReplyAt']) &&
               get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'active'
+            ) ||
+            (
+              existing().parentId == null &&
+              !('deletedAt' in existing()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['pinnedAt', 'pinnedByUid']) &&
+              get(/databases/$(database)/documents/boards/$(boardId)).data.status == 'active' &&
+              (existing().authorUid == request.auth.uid || isOrgLeadOrAdmin(existing().orgId)) &&
+              (
+                (incoming().pinnedAt == null && incoming().pinnedByUid == null) ||
+                incoming().pinnedByUid == request.auth.uid
+              )
             )
           );
         allow delete: if isValidId(boardId) && isValidId(messageId)
