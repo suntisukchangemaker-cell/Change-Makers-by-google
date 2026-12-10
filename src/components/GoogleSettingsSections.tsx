@@ -432,7 +432,13 @@ export const EventGoogleActions: React.FC<EventGoogleActionsProps> = ({
       const token = await tokenWithConsentFallback(CALENDAR_SCOPES);
       const newId = await createGoogleCalendarEvent(token, priv?.googleCalendarId || 'primary', event);
       const nextIds = { ...(priv?.googleCalendarEventIds || {}), [event.id]: newId };
-      await updateUserPrivate(uid, { googleCalendarEventIds: nextIds });
+      try {
+        await updateUserPrivate(uid, { googleCalendarEventIds: nextIds });
+      } catch {
+        // Never leave a remote event we cannot remember (and thus cannot delete).
+        await deleteGoogleCalendarEvent(token, priv?.googleCalendarId || 'primary', newId).catch(() => undefined);
+        throw new Error('บันทึกการเชื่อมโยงกับ Google Calendar ไม่สำเร็จ รายการที่เพิ่งเพิ่มจึงถูกลบออกแล้ว กรุณาลองใหม่อีกครั้ง');
+      }
       setPriv((p) => (p ? { ...p, googleCalendarEventIds: nextIds } : p));
       setMsgKind('success');
       setMsg('เพิ่มกิจกรรมลง Google Calendar ของท่านเรียบร้อยแล้ว');

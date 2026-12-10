@@ -369,7 +369,17 @@ export async function tryAutoAddToGoogleCalendar(params: {
     const token = await requestGoogleAccessToken(CALENDAR_SCOPES, { prompt: '' });
     const googleEventId = await createGoogleCalendarEvent(token, calendarId, event);
     const nextIds = { ...(priv.googleCalendarEventIds || {}), [event.id]: googleEventId };
-    await updateUserPrivate(uid, { googleCalendarEventIds: nextIds }).catch(() => undefined);
+    try {
+      await updateUserPrivate(uid, { googleCalendarEventIds: nextIds });
+    } catch {
+      // The remote event exists but we could not remember its id, so a later
+      // cancellation could never delete it. Roll the remote event back.
+      await deleteGoogleCalendarEvent(token, calendarId, googleEventId).catch(() => undefined);
+      return {
+        status: 'failed',
+        reason: 'บันทึกการเชื่อมโยงกับ Google Calendar ไม่สำเร็จ รายการที่เพิ่งเพิ่มจึงถูกลบออกแล้ว',
+      };
+    }
     return { status: 'created', googleEventId };
   } catch (err) {
     return { status: 'failed', reason: friendlyGoogleError(err) };
