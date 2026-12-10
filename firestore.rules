@@ -136,28 +136,47 @@ service cloud.firestore {
     // 2. Entity Validation Helpers
     function isValidUserPublic(data, uid) {
       return data.keys().hasAll(['uid', 'displayName', 'authProvider', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'department', 'primaryOrgId', 'authProvider', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'photoIsCustom', 'department', 'primaryOrgId', 'authProvider', 'salutation', 'customSalutation', 'firstName', 'middleName', 'lastName', 'displayNameIsCustom', 'updatedAt'])
         && data.uid == uid
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && data.authProvider in ['email', 'google', 'line']
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('photoIsCustom' in data) || data.photoIsCustom is bool)
         && (!('department' in data) || (data.department is string && data.department.size() <= 80))
         && (!('primaryOrgId' in data) || data.primaryOrgId == null || (data.primaryOrgId is string && isValidId(data.primaryOrgId)))
+        && (!('salutation' in data) || (data.salutation is string && data.salutation.size() <= 20))
+        && (!('customSalutation' in data) || (data.customSalutation is string && data.customSalutation.size() <= 20))
+        && (!('firstName' in data) || (data.firstName is string && data.firstName.size() <= 60))
+        && (!('middleName' in data) || (data.middleName is string && data.middleName.size() <= 60))
+        && (!('lastName' in data) || (data.lastName is string && data.lastName.size() <= 60))
+        && (!('displayNameIsCustom' in data) || data.displayNameIsCustom is bool)
         && data.updatedAt is string && data.updatedAt.size() <= 60;
     }
 
     function isValidUserPrivate(data, uid) {
       return data.keys().hasAll(['uid', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'phone', 'lineUserId', 'pdpaAccepted', 'pdpaVersion', 'pdpaAcceptedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'lineUserId', 'lineContactId', 'contactEmail', 'pdpaAccepted', 'pdpaVersion', 'pdpaAcceptedAt', 'notifyOnRegistration', 'notifyOnCancellation', 'notifyBeforeEvent', 'googleCalendarId', 'googleCalendarSummary', 'googleCalendarAutoSync', 'googleCalendarEventIds', 'googleDriveEnabled', 'googleDriveFolderId', 'googleDriveFolderName', 'createdAt', 'updatedAt'])
         && data.uid == uid
         && isValidId(data.uid)
         && (!('email' in data) || (data.email is string && data.email.size() <= 160))
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
         && (!('lineUserId' in data) || (data.lineUserId is string && data.lineUserId.size() <= 128))
+        && (!('lineContactId' in data) || (data.lineContactId is string && data.lineContactId.size() <= 128))
+        && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 160))
         && (!('pdpaAccepted' in data) || data.pdpaAccepted is bool)
         && (!('pdpaVersion' in data) || (data.pdpaVersion is string && data.pdpaVersion.size() <= 32))
         && (!('pdpaAcceptedAt' in data) || (data.pdpaAcceptedAt is string && data.pdpaAcceptedAt.size() <= 60))
+        && (!('notifyOnRegistration' in data) || data.notifyOnRegistration is bool)
+        && (!('notifyOnCancellation' in data) || data.notifyOnCancellation is bool)
+        && (!('notifyBeforeEvent' in data) || data.notifyBeforeEvent is bool)
+        && (!('googleCalendarId' in data) || (data.googleCalendarId is string && data.googleCalendarId.size() <= 256))
+        && (!('googleCalendarSummary' in data) || (data.googleCalendarSummary is string && data.googleCalendarSummary.size() <= 120))
+        && (!('googleCalendarAutoSync' in data) || data.googleCalendarAutoSync is bool)
+        && (!('googleCalendarEventIds' in data) || (data.googleCalendarEventIds is map && data.googleCalendarEventIds.size() <= 100))
+        && (!('googleDriveEnabled' in data) || data.googleDriveEnabled is bool)
+        && (!('googleDriveFolderId' in data) || (data.googleDriveFolderId is string && data.googleDriveFolderId.size() <= 128))
+        && (!('googleDriveFolderName' in data) || (data.googleDriveFolderName is string && data.googleDriveFolderName.size() <= 120))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 60))
         && data.updatedAt is string && data.updatedAt.size() <= 60;
     }

@@ -419,6 +419,62 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
     }
   });
 
+  // Personal avatar upload: any signed-in user (no org membership needed).
+  // Stored under media/avatars_{uid}/... so profile photos never need org staff rights.
+  app.post('/api/media/avatar', async (req, res) => {
+    const user = await authenticate(req);
+    if (!user) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const { dataUrl } = (req.body || {}) as { dataUrl?: string };
+    let parsed: ParsedImage;
+    try {
+      parsed = parseImageDataUrl(dataUrl);
+    } catch (err) {
+      res.status(400).json({
+        error: 'INVALID_IMAGE',
+        message: err instanceof Error ? err.message : 'รูปภาพไม่ถูกต้อง',
+      });
+      return;
+    }
+
+    const limitResult = mediaUploadLimiter.consume(user.uid);
+    res.setHeader('X-RateLimit-Remaining', String(limitResult.remaining));
+    if (!limitResult.allowed) {
+      res.setHeader('Retry-After', String(limitResult.retryAfterSec));
+      res.status(429).json({
+        error: 'RATE_LIMITED',
+        retryAfterSec: limitResult.retryAfterSec,
+        message: `อัปโหลดรูปเกิน 20 ครั้งต่อนาที กรุณารอ ${limitResult.retryAfterSec} วินาที`,
+      });
+      return;
+    }
+
+    try {
+      if (options.mediaUploadOverride) {
+        const uploaded = await options.mediaUploadOverride({
+          orgId: `avatars_${user.uid}`,
+          parsed,
+        });
+        res.json({ ok: true, path: uploaded.path, url: uploaded.url });
+        return;
+      }
+      const bucketName = firebaseConfig.storageBucket;
+      if (!bucketName) throw new Error('Firebase Storage bucket is not configured');
+      const objectPath = buildMediaObjectPath(`avatars_${user.uid}`, parsed.ext);
+      const bucket = getStorage(adminApp).bucket(bucketName);
+      await uploadMediaObject(bucket, objectPath, parsed);
+      res.json({ ok: true, path: objectPath, url: buildMediaPublicUrl(bucketName, objectPath) });
+    } catch {
+      res.status(503).json({
+        error: 'UPLOAD_FAILED',
+        message: 'ไม่สามารถอัปโหลดรูปโปรไฟล์ได้ กรุณาลองใหม่หรือติดต่อผู้ดูแลระบบ',
+      });
+    }
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,

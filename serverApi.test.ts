@@ -205,6 +205,32 @@ describe('Express Server Security & API Contracts (P2-03, P2-04, P2-05, P2-20, P
     expect(mediaUploads[0].bytes).toBeGreaterThan(0);
   });
 
+  it('avatar upload: any signed-in user can upload without org membership', async () => {
+    const post = (body: unknown, token?: string) =>
+      fetch(`${baseUrl}/api/media/avatar`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    expect((await post({ dataUrl: TINY_JPEG_DATA_URL })).status).toBe(401);
+    expect(
+      (await post({ dataUrl: 'data:text/html;base64,PHNjcmlwdD4=' }, 'fresh-avatar-user')).status
+    ).toBe(400);
+
+    mediaUploads.length = 0;
+    const res = await post({ dataUrl: TINY_JPEG_DATA_URL }, 'fresh-avatar-user');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok?: boolean; url?: string; path?: string };
+    expect(body.ok).toBe(true);
+    // Avatar storage is scoped to the caller, never to an org.
+    expect(body.path).toContain('avatars_fresh-avatar-user');
+    expect(mediaUploads[0].orgId).toContain('avatars_fresh-avatar-user');
+  });
+
   it('media upload: the uploaded image can be read back byte-for-byte through its URL', async () => {
     const originalBytes = Buffer.from(TINY_JPEG_DATA_URL.split(',')[1], 'base64');
 

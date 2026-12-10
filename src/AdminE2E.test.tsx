@@ -180,8 +180,10 @@ describe('Admin E2E · full App', () => {
     goTo('/hub');
     render(<App />);
 
-    const signOutBtn = await screen.findByTitle(/ออกจากระบบ/, {}, { timeout: 8000 });
-    fireEvent.click(signOutBtn);
+    // The avatar now opens a user menu; signing out lives inside it.
+    const userMenuBtn = await screen.findByRole('button', { name: 'เมนูผู้ใช้' }, { timeout: 8000 });
+    fireEvent.click(userMenuBtn);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /ออกจากระบบ/ }));
 
     expect((await screen.findAllByRole('button', { name: 'เข้าสู่ระบบ' })).length).toBeGreaterThan(0);
     expect(fakeAuth.currentUser).toBeNull();

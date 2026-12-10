@@ -26,9 +26,20 @@ export interface UserPublic {
   uid: string;
   displayName: string;
   photoURL?: string;
+  /** True when the user uploaded/cleared the avatar in profile settings;
+   * provider photos must not overwrite it on later logins. */
+  photoIsCustom?: boolean;
   department?: string;
   primaryOrgId?: string | null;
   authProvider: AuthProviderType;
+  /** คำนำหน้าชื่อ: นาย / นาง / นางสาว / อื่นๆ */
+  salutation?: string;
+  customSalutation?: string;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  /** True once the user sets their own display name; login sync keeps it. */
+  displayNameIsCustom?: boolean;
   updatedAt: string;
 }
 
@@ -37,9 +48,27 @@ export interface UserPrivate {
   email?: string;
   phone?: string;
   lineUserId?: string;
+  /** LINE ID the user publishes for contact (separate from the login id). */
+  lineContactId?: string;
+  /** Contact email the user sets in profile (separate from the login email). */
+  contactEmail?: string;
   pdpaAccepted?: boolean;
   pdpaVersion?: string;
   pdpaAcceptedAt?: string;
+  /** Notification preferences (stored now; sending is wired later). */
+  notifyOnRegistration?: boolean;
+  notifyOnCancellation?: boolean;
+  notifyBeforeEvent?: boolean;
+  /** Google Calendar preferences. Access tokens are never stored. */
+  googleCalendarId?: string;
+  googleCalendarSummary?: string;
+  googleCalendarAutoSync?: boolean;
+  /** eventId -> Google Calendar event id, so cancels can delete remotely. */
+  googleCalendarEventIds?: Record<string, string>;
+  /** Google Drive preferences. Access tokens are never stored. */
+  googleDriveEnabled?: boolean;
+  googleDriveFolderId?: string;
+  googleDriveFolderName?: string;
   createdAt?: string;
   updatedAt: string;
 }

@@ -43,6 +43,37 @@ async function postMedia(orgId: string, dataUrl: string): Promise<string> {
 }
 
 /**
+ * Uploads a personal profile avatar. Any signed-in user may do this (no org
+ * membership needed); the server stores it under media/avatars/{uid}/.
+ */
+export async function uploadAvatarImage(file: File): Promise<string> {
+  const token = await getFirebaseIdToken();
+  if (!token) throw new Error('กรุณาเข้าสู่ระบบก่อนอัปโหลดรูป');
+
+  const dataUrl = await validateAndProcessImageFile(file, 'inline');
+  const res = await fetch('/api/media/avatar', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ dataUrl }),
+  });
+
+  let data: { url?: string; error?: string; message?: string } = {};
+  try {
+    data = (await res.json()) as typeof data;
+  } catch {
+    // Non-JSON error falls through below.
+  }
+
+  if (!res.ok || !data.url) {
+    throw new Error(data.message || data.error || 'อัปโหลดรูปโปรไฟล์ไม่สำเร็จ');
+  }
+  return data.url;
+}
+
+/**
  * Compresses/validates the image in the browser, then uploads it through the
  * Express media endpoint. The browser never writes to Firebase Storage directly
  * (Storage Rules deny client writes). Returns the public download URL.

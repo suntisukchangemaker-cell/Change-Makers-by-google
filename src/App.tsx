@@ -38,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
+import { UserProfileModal } from './components/UserProfileModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { NewsWeb } from './components/NewsWeb';
 
@@ -350,6 +351,11 @@ export default function App() {
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
   const orgDropdownRef = useRef<HTMLDivElement | null>(null);
 
+  // User menu (avatar dropdown) & profile settings popup
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
+
   // Create Primary Org Modal (1 Person = 1 Primary Org)
   const [showCreateOrgModal, setShowCreateOrgModal] = useState(false);
   const [newOrgName, setNewOrgName] = useState('');
@@ -410,6 +416,24 @@ export default function App() {
     };
   }, [orgDropdownOpen]);
 
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUserMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [userMenuOpen]);
+
   const navigateToPath = useCallback((targetPath: string, options?: { replace?: boolean }) => {
     const currentFull = `${window.location.pathname}${window.location.search}`;
     if (currentFull !== targetPath) {
@@ -468,14 +492,44 @@ export default function App() {
       try {
         const pubRef = doc(db, 'users_public', fbUser.uid);
         const pubSnap = await getDoc(pubRef);
-        const existingPrimary = pubSnap.exists()
-          ? ((pubSnap.data().primaryOrgId as string | null | undefined) ?? null)
-          : null;
+        const existingData = pubSnap.exists()
+          ? (pubSnap.data() as unknown as Record<string, unknown>)
+          : {};
+        const existingPrimary =
+          (existingData.primaryOrgId as string | null | undefined) ?? null;
+
+        // Never overwrite a name/photo the user set in profile settings:
+        // login sync only refreshes provider-derived values when the user
+        // has not customised them, and merges instead of replacing the doc
+        // (replacing used to erase department and every profile field).
+        const existingDisplayName =
+          typeof existingData.displayName === 'string' && existingData.displayName.trim()
+            ? existingData.displayName.slice(0, 100)
+            : null;
+        const effectiveDisplayName =
+          existingData.displayNameIsCustom === true && existingDisplayName
+            ? existingDisplayName
+            : displayName;
+        const keepCustomPhoto = existingData.photoIsCustom === true;
+        const effectivePhoto = keepCustomPhoto
+          ? typeof existingData.photoURL === 'string' && existingData.photoURL
+            ? existingData.photoURL
+            : undefined
+          : safePhoto;
+
+        const preserved: Record<string, unknown> = {};
+        for (const key of ['salutation', 'customSalutation', 'firstName', 'middleName', 'lastName', 'department'] as const) {
+          const v = existingData[key];
+          if (typeof v === 'string' && v) preserved[key] = v;
+        }
+        if (existingData.displayNameIsCustom === true) preserved.displayNameIsCustom = true;
+        if (keepCustomPhoto) preserved.photoIsCustom = true;
 
         const publicProfile: UserPublic = {
+          ...(preserved as Partial<UserPublic>),
           uid: fbUser.uid,
-          displayName,
-          ...(safePhoto ? { photoURL: safePhoto } : {}),
+          displayName: effectiveDisplayName,
+          ...(effectivePhoto ? { photoURL: effectivePhoto } : {}),
           primaryOrgId: existingPrimary,
           authProvider: provider,
           updatedAt: now,
@@ -488,13 +542,16 @@ export default function App() {
         await setDoc(
           pubRef,
           stripUndefined({
+            ...preserved,
             uid: fbUser.uid,
-            displayName,
-            photoURL: safePhoto,
+            displayName: effectiveDisplayName,
+            photoURL: effectivePhoto,
+            photoIsCustom: keepCustomPhoto ? true : undefined,
             primaryOrgId: existingPrimary,
             authProvider: provider,
             updatedAt: now,
-          })
+          }),
+          { merge: true }
         );
 
         await setDoc(
@@ -520,14 +577,14 @@ export default function App() {
               stripUndefined({
                 uid: fbUser.uid,
                 role: 'admin',
-                displayName,
+                displayName: effectiveDisplayName,
                 email: safeEmail,
                 updatedAt: now,
               })
             );
           }
 
-          await ensureStarterPlatformData(fbUser.uid, displayName);
+          await ensureStarterPlatformData(fbUser.uid, effectiveDisplayName);
 
           const mainMemberRef = doc(db, 'organizations', DEFAULT_ORG_ID, 'members', fbUser.uid);
           const mainMemberSnap = await getDoc(mainMemberRef);
@@ -585,20 +642,25 @@ export default function App() {
     }
   }, [currentUser, pendingReturnPath, navigateToPath]);
 
-  // Live primaryOrgId subscription
+  // Live profile subscription: keeps header name/avatar and primaryOrgId
+  // in sync when the user edits their profile in the settings popup.
   useEffect(() => {
     if (!currentUser) return;
     const unsub = onSnapshot(
       doc(db, 'users_public', currentUser.uid),
       (snap) => {
         if (snap.exists()) {
-          setPrimaryOrgId((snap.data().primaryOrgId as string | null | undefined) ?? null);
+          const data = snap.data() as UserPublic;
+          setPrimaryOrgId(data.primaryOrgId ?? null);
+          setCurrentUser((prev) => (prev ? { ...data, uid: prev.uid } : prev));
         }
       },
       () => undefined
     );
     return () => unsub();
-  }, [currentUser]);
+    // Subscribe once per user id; profile edits arrive via the snapshot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid]);
 
   // Multi-org membership listener
   useEffect(() => {
@@ -1229,6 +1291,16 @@ export default function App() {
 
   const displayRoleLabel = !currentUser ? 'guest' : activeOrgRole || globalRole;
 
+  const isOrgMemberUser =
+    joinedOrgs.length > 0 ||
+    ['member', 'editor', 'lead', 'admin'].includes(globalRole);
+  const authProviderLabelThai =
+    currentUser?.authProvider === 'google'
+      ? ' Google'
+      : currentUser?.authProvider === 'line'
+        ? ' LINE'
+        : ' อีเมล';
+
   const orgPosts = useMemo(
     () => (activeOrg ? allPosts.filter((p) => p.orgId === activeOrg.id) : []),
     [allPosts, activeOrg]
@@ -1413,32 +1485,102 @@ export default function App() {
               {!authReady ? (
                 <span className="whitespace-nowrap text-xs text-slate-400">กำลังตรวจสอบ...</span>
               ) : currentUser ? (
-                <button
-                  type="button"
-                  onClick={() => void handleSignOut()}
-                  title={`ออกจากระบบ (${currentUser.displayName} · ${displayRoleLabel})`}
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 py-1 pl-1 pr-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:min-h-[44px] sm:gap-2 sm:pl-1.5 sm:pr-2.5 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  {currentUser.photoURL ? (
-                    <img
-                      src={currentUser.photoURL}
-                      alt={currentUser.displayName}
-                      referrerPolicy="no-referrer"
-                      className="h-7 w-7 rounded-full object-cover"
-                    />
-                  ) : (
-                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
-                      {initials}
+                <div ref={userMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setUserMenuOpen((v) => !v)}
+                    aria-haspopup="menu"
+                    aria-expanded={userMenuOpen}
+                    aria-label="เมนูผู้ใช้"
+                    title={`เมนูผู้ใช้ (${currentUser.displayName} · ${displayRoleLabel})`}
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 py-1 pl-1 pr-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:min-h-[44px] sm:gap-2 sm:pl-1.5 sm:pr-2.5 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    {currentUser.photoURL ? (
+                      <img
+                        src={currentUser.photoURL}
+                        alt={currentUser.displayName}
+                        referrerPolicy="no-referrer"
+                        className="h-7 w-7 rounded-full object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
+                        {initials}
+                      </span>
+                    )}
+                    <span className="hidden max-w-[100px] truncate sm:inline">
+                      {currentUser.displayName}
                     </span>
+                    <span className="hidden font-mono text-blue-600 sm:inline">
+                      {displayRoleLabel}
+                    </span>
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                  </button>
+
+                  {userMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="เมนูผู้ใช้"
+                      className="absolute right-0 top-full z-50 mt-2 w-64 space-y-1 rounded-2xl border border-slate-200 bg-white p-2 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <div className="px-2.5 py-2">
+                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {currentUser.displayName}
+                        </p>
+                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {displayRoleLabel}
+                          {userEmail ? ` · ${userEmail}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          setProfileModalOpen(true);
+                        }}
+                        className="flex min-h-[48px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Users className="h-4 w-4 shrink-0 text-blue-600" />
+                        ตั้งค่าโปรไฟล์ของฉัน
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          navigateToPath('/events');
+                        }}
+                        className="flex min-h-[48px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <Calendar className="h-4 w-4 shrink-0 text-blue-600" />
+                        บัตรกิจกรรมของฉัน
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => setDarkMode((d) => !d)}
+                        className="flex min-h-[48px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        {darkMode ? <Sun className="h-4 w-4 shrink-0 text-blue-600" /> : <Moon className="h-4 w-4 shrink-0 text-blue-600" />}
+                        {darkMode ? 'เปลี่ยนเป็นโหมดสว่าง' : 'เปลี่ยนเป็นโหมดสีเข้ม'}
+                      </button>
+                      <div className="border-t border-slate-100 pt-1 dark:border-slate-800">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            void handleSignOut();
+                          }}
+                          className="flex min-h-[48px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                        >
+                          <LogOut className="h-4 w-4 shrink-0" />
+                          ออกจากระบบ
+                        </button>
+                      </div>
+                    </div>
                   )}
-                  <span className="hidden max-w-[100px] truncate sm:inline">
-                    {currentUser.displayName}
-                  </span>
-                  <span className="hidden font-mono text-blue-600 sm:inline">
-                    {displayRoleLabel}
-                  </span>
-                  <LogOut className="h-3.5 w-3.5 text-slate-400" />
-                </button>
+                </div>
               ) : (
                 <button
                   type="button"
@@ -1935,6 +2077,23 @@ export default function App() {
             setReauthSuccessNonce((n) => n + 1);
           }}
         />
+
+        {currentUser && (
+          <UserProfileModal
+            open={profileModalOpen}
+            onClose={() => setProfileModalOpen(false)}
+            currentUser={currentUser}
+            loginEmail={userEmail}
+            authProviderLabel={authProviderLabelThai}
+            roleLabel={displayRoleLabel}
+            isOrgMember={isOrgMemberUser}
+            darkMode={darkMode}
+            onToggleDarkMode={() => setDarkMode((d) => !d)}
+            onNavigateMyEvents={() => navigateToPath('/events')}
+            onSignOut={() => void handleSignOut()}
+            onUserUpdated={(u) => setCurrentUser(u)}
+          />
+        )}
       </div>
     </ErrorBoundary>
   );
