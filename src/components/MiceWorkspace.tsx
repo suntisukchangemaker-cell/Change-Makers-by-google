@@ -78,7 +78,9 @@ import { isSafeHttpUrl, isSafeImageUrl, sanitizePlainText } from '../lib/sanitiz
 import { buildEventShareUrl, shareOrCopyLink } from '../lib/shareUtils';
 import { uploadMediaImage } from '../lib/mediaClient';
 import { parseArticleTextToBlocks } from '../lib/postContentParser';
-import { friendlyRegistrationError, registerForEvent } from '../lib/eventRegistration';
+import { calendarOutcomeNote, friendlyRegistrationError, registerForEvent } from '../lib/eventRegistration';
+import { tryDeleteFromGoogleCalendar } from '../lib/googleClient';
+import { EventGoogleActions } from './GoogleSettingsSections';
 import { PostBodyRenderer } from './PostBodyRenderer';
 import { MentionInput } from './MentionInput';
 
@@ -210,6 +212,13 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   const selectedEvent = useMemo(
     () => (selectedEventId ? events.find((e) => e.id === selectedEventId) : undefined),
     [events, selectedEventId]
+  );
+
+  // Google Drive saving is an Org Members (and above) feature.
+  const isDriveEligibleUser = Boolean(
+    currentUid &&
+      (Object.values(orgRoleMap).some((r) => r && r !== 'web_member') ||
+        (activeOrgRole && activeOrgRole !== 'web_member'))
   );
 
   // Subscribe to current user's registration on selected event
@@ -364,11 +373,12 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     setActionError(null);
     setActionMsg(null);
     try {
-      await registerForEvent({
+      const { calendarOutcome } = await registerForEvent({
         event,
         uid: currentUid,
         displayName: currentDisplayName,
       });
+      const calNote = calendarOutcomeNote(calendarOutcome);
       if (viaCard) {
         // Stay on the list: the card itself shows the new status right away.
         setCardRegisteredIds((prev) =>
@@ -378,11 +388,11 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           ...prev,
           [event.id]: {
             kind: 'success',
-            text: 'ลงทะเบียนสำเร็จแล้ว ขอบคุณที่เข้าร่วม กดปุ่มด้านบนเพื่อดูบัตร QR ของคุณ',
+            text: `ลงทะเบียนสำเร็จแล้ว ขอบคุณที่เข้าร่วม${calNote} กดปุ่มด้านบนเพื่อดูบัตร QR ของคุณ`,
           },
         }));
       } else {
-        setActionMsg('ลงทะเบียนสำเร็จ! กำลังแสดงบัตร QR Pass');
+        setActionMsg(`ลงทะเบียนสำเร็จ!${calNote} กำลังแสดงบัตร QR Pass`);
         onNavigateEventPass(event.id);
       }
     } catch (err) {
@@ -557,7 +567,18 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           updatedAt: now,
         });
       });
-      setActionMsg('ยกเลิกการลงทะเบียนแล้ว ที่นั่งถูกคืนสู่ระบบทันที');
+      // If this registration had been auto-added to the user's Google
+      // Calendar, remove it there too and say so immediately.
+      const calDelete = await tryDeleteFromGoogleCalendar({
+        uid: currentUid,
+        eventId: event.id,
+      }).catch(() => ({ deleted: false, reason: '' }));
+      const calSuffix = calDelete.deleted
+        ? ' และลบออกจาก Google Calendar ของท่านแล้ว'
+        : calDelete.reason && !calDelete.reason.includes('ไม่มีรายการนี้')
+          ? ` ลบออกจาก Google Calendar ไม่สำเร็จ (${calDelete.reason}) ท่านลบเองใน Google Calendar ได้`
+          : '';
+      setActionMsg(`ยกเลิกการลงทะเบียนแล้ว ที่นั่งถูกคืนสู่ระบบทันที${calSuffix}`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'ยกเลิกการลงทะเบียนไม่สำเร็จ');
     } finally {
@@ -1198,6 +1219,13 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                       <Calendar className="h-4 w-4" />
                       เพิ่มลง Google Calendar
                     </a>
+                    <EventGoogleActions
+                      event={selectedEvent}
+                      uid={currentUid}
+                      isOrgMember={isDriveEligibleUser}
+                      qrDataUrl={qrDataUrl}
+                      showDrive
+                    />
                     <button
                       type="button"
                       onClick={() => handleDownloadIcs(selectedEvent)}
@@ -1480,6 +1508,11 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                     <Calendar className="h-4 w-4" />
                     เพิ่มลง Google Calendar
                   </a>
+                  <EventGoogleActions
+                    event={selectedEvent}
+                    uid={currentUid}
+                    isOrgMember={isDriveEligibleUser}
+                  />
                   <button
                     type="button"
                     onClick={() => handleDownloadIcs(selectedEvent)}

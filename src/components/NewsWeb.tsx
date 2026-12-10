@@ -28,7 +28,7 @@ import {
 import { isSafeImageUrl, sanitizePlainText } from '../lib/sanitize';
 import { buildPostShareUrl, buildEventShareUrl, shareOrCopyLink } from '../lib/shareUtils';
 import { db, stripUndefined } from '../lib/firebase';
-import { friendlyRegistrationError, registerForEvent } from '../lib/eventRegistration';
+import { calendarOutcomeNote, friendlyRegistrationError, registerForEvent } from '../lib/eventRegistration';
 import { PostBodyRenderer } from './PostBodyRenderer';
 
 const PAGE_SIZE = 12;
@@ -136,12 +136,14 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
 
   const registerOnEvent = async (targetEvent: CivicEvent) => {
     if (!currentUid) return;
-    await registerForEvent({
+    const { calendarOutcome } = await registerForEvent({
       event: targetEvent,
       uid: currentUid,
       displayName: currentDisplayName || currentUid,
     });
-    setRegisterMsg('ลงทะเบียนสำเร็จ! เปิดหน้ากิจกรรมเพื่อดูบัตร QR Pass ของคุณ');
+    setRegisterMsg(
+      `ลงทะเบียนสำเร็จ!${calendarOutcomeNote(calendarOutcome)} เปิดหน้ากิจกรรมเพื่อดูบัตร QR Pass ของคุณ`
+    );
   };
 
   const handleRegisterLinkedEvent = async (targetEvent: CivicEvent) => {
@@ -182,7 +184,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
     if (!currentUid) return;
     setCardBusyId(targetEvent.id);
     try {
-      await registerForEvent({
+      const { calendarOutcome } = await registerForEvent({
         event: targetEvent,
         uid: currentUid,
         displayName: currentDisplayName || currentUid,
@@ -194,7 +196,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
         ...prev,
         [targetEvent.id]: {
           kind: 'success',
-          text: 'ลงทะเบียนสำเร็จแล้ว ขอบคุณที่เข้าร่วม กดปุ่มด้านบนเพื่อดูรายละเอียดและบัตร QR ของคุณ',
+          text: `ลงทะเบียนสำเร็จแล้ว ขอบคุณที่เข้าร่วม${calendarOutcomeNote(calendarOutcome)} กดปุ่มด้านบนเพื่อดูรายละเอียดและบัตร QR ของคุณ`,
         },
       }));
     } catch (err) {

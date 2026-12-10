@@ -2,6 +2,20 @@ import { doc, runTransaction } from 'firebase/firestore';
 import type { CivicEvent, EventRegistration } from '../types';
 import { db } from './firebase';
 import { generateOpaqueQrToken, getEventPhase, getSafeActiveCount, hasUnlimitedCapacity } from './eventUtils';
+import { tryAutoAddToGoogleCalendar, type CalendarSyncOutcome } from './googleClient';
+
+export interface RegisterForEventResult {
+  calendarOutcome: CalendarSyncOutcome;
+}
+
+/** Thai suffix for registration feedback, or '' when calendar sync is off. */
+export function calendarOutcomeNote(outcome: CalendarSyncOutcome): string {
+  if (outcome.status === 'created') return ' เพิ่มลง Google Calendar ให้ท่านแล้ว';
+  if (outcome.status === 'failed') {
+    return ` เพิ่มลง Google Calendar อัตโนมัติไม่สำเร็จ (${outcome.reason}) ท่านเพิ่มเองได้จากหน้าบัตรกิจกรรม`;
+  }
+  return '';
+}
 
 /**
  * Firestore errors are raw English ("Missing or insufficient permissions");
@@ -41,7 +55,7 @@ export async function registerForEvent(params: {
   event: CivicEvent;
   uid: string;
   displayName: string;
-}): Promise<void> {
+}): Promise<RegisterForEventResult> {
   const { event, uid, displayName } = params;
   const qrToken = generateOpaqueQrToken(event.id);
   const now = new Date().toISOString();
@@ -83,4 +97,18 @@ export async function registerForEvent(params: {
       updatedAt: now,
     });
   });
+
+  // Members Portal and above may opt in to automatic Google Calendar sync.
+  // Silent token only: never pop a consent window the user did not ask for
+  // right now; failures are reported, registration itself already succeeded.
+  const calendarOutcome = await tryAutoAddToGoogleCalendar({
+    uid,
+    event: { ...event, activeCount: getSafeActiveCount(event) + 1 },
+  }).catch(
+    (err): CalendarSyncOutcome => ({
+      status: 'failed',
+      reason: err instanceof Error ? err.message : 'ไม่ทราบสาเหตุ',
+    })
+  );
+  return { calendarOutcome };
 }

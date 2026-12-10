@@ -39,6 +39,7 @@ import {
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { UserProfileModal } from './components/UserProfileModal';
+import { GoogleCalendarSection, GoogleDriveSection } from './components/GoogleSettingsSections';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { NewsWeb } from './components/NewsWeb';
 
@@ -2092,7 +2093,10 @@ export default function App() {
             onNavigateMyEvents={() => navigateToPath('/events')}
             onSignOut={() => void handleSignOut()}
             onUserUpdated={(u) => setCurrentUser(u)}
-          />
+          >
+            <GoogleCalendarSection uid={currentUser.uid} />
+            <GoogleDriveSection uid={currentUser.uid} isOrgMember={isOrgMemberUser} />
+          </UserProfileModal>
         )}
       </div>
     </ErrorBoundary>
