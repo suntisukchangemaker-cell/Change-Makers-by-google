@@ -182,6 +182,24 @@ describe('Profile settings popup (Phase 1)', () => {
     });
   });
 
+  it('PROFILE-05: saving contact with empty optional fields does not crash (deleteField regression)', async () => {
+    await openProfileModal();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'แก้ไขข้อมูลติดต่อ' }));
+    // LINE ID left empty on purpose: the save sends deleteField() for it.
+    fireEvent.change(screen.getByLabelText('เบอร์โทรศัพท์'), { target: { value: '0812345678' } });
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึกข้อมูลติดต่อ' }));
+
+    expect(await screen.findByText('บันทึกข้อมูลติดต่อเรียบร้อยแล้ว')).toBeTruthy();
+    await waitFor(() => {
+      const saved = fakeDb.docs.get(`users_private/${ADMIN_UID}`) as Record<string, unknown>;
+      expect(saved.phone).toBe('0812345678');
+      expect(saved.lineContactId).toBeUndefined();
+    });
+    // Summary re-renders with the saved phone instead of crashing.
+    expect(await screen.findByText('0812345678')).toBeTruthy();
+  });
+
   it('PROFILE-04: withdrawing PDPA consent needs confirmation and then reports immediately', async () => {
     await openProfileModal();
 

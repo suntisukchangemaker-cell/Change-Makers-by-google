@@ -176,7 +176,27 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       stripUndefined({ uid: currentUser.uid, ...patch, updatedAt: now } as Record<string, unknown>),
       { merge: true }
     );
-    setPrivateData((prev) => ({ ...(prev || { uid: currentUser.uid, updatedAt: now }), ...patch, updatedAt: now } as UserPrivate));
+    // deleteField() sentinels must never enter React state: they would be
+    // rendered as objects and crash the page. Drop those keys locally too.
+    setPrivateData((prev) => {
+      const next: Record<string, unknown> = {
+        ...(prev || { uid: currentUser.uid, updatedAt: now }),
+      };
+      for (const [key, value] of Object.entries(patch)) {
+        const isDeleteSentinel =
+          value !== null &&
+          typeof value === 'object' &&
+          ('_methodName' in (value as Record<string, unknown>) ||
+            '__deleteField' in (value as Record<string, unknown>));
+        if (isDeleteSentinel) {
+          delete next[key];
+        } else {
+          next[key] = value;
+        }
+      }
+      next.updatedAt = now;
+      return next as unknown as UserPrivate;
+    });
   };
 
   const handleSavePersonal = async (e: React.FormEvent) => {
