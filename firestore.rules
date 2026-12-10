@@ -156,7 +156,7 @@ service cloud.firestore {
 
     function isValidUserPrivate(data, uid) {
       return data.keys().hasAll(['uid', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'phone', 'lineUserId', 'lineContactId', 'contactEmail', 'pdpaAccepted', 'pdpaVersion', 'pdpaAcceptedAt', 'notifyOnRegistration', 'notifyOnCancellation', 'notifyBeforeEvent', 'googleCalendarId', 'googleCalendarSummary', 'googleCalendarAutoSync', 'googleCalendarEventIds', 'googleDriveEnabled', 'googleDriveFolderId', 'googleDriveFolderName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'lineUserId', 'lineContactId', 'contactEmail', 'pdpaAccepted', 'pdpaVersion', 'pdpaAcceptedAt', 'notifyOnRegistration', 'notifyOnCancellation', 'notifyBeforeEvent', 'googleCalendarId', 'googleCalendarSummary', 'googleCalendarAutoSync', 'googleCalendarPromptDismissedAt', 'googleCalendarEventIds', 'googleDriveEnabled', 'googleDriveFolderId', 'googleDriveFolderName', 'createdAt', 'updatedAt'])
         && data.uid == uid
         && isValidId(data.uid)
         && (!('email' in data) || (data.email is string && data.email.size() <= 160))
@@ -173,6 +173,7 @@ service cloud.firestore {
         && (!('googleCalendarId' in data) || (data.googleCalendarId is string && data.googleCalendarId.size() <= 256))
         && (!('googleCalendarSummary' in data) || (data.googleCalendarSummary is string && data.googleCalendarSummary.size() <= 120))
         && (!('googleCalendarAutoSync' in data) || data.googleCalendarAutoSync is bool)
+        && (!('googleCalendarPromptDismissedAt' in data) || (data.googleCalendarPromptDismissedAt is string && data.googleCalendarPromptDismissedAt.size() <= 60))
         && (!('googleCalendarEventIds' in data) || (data.googleCalendarEventIds is map && data.googleCalendarEventIds.size() <= 100))
         && (!('googleDriveEnabled' in data) || data.googleDriveEnabled is bool)
         && (!('googleDriveFolderId' in data) || (data.googleDriveFolderId is string && data.googleDriveFolderId.size() <= 128))
@@ -373,7 +374,7 @@ service cloud.firestore {
 
     function isValidEventRegistration(data, uid, eventId) {
       return data.keys().hasAll(['eventId', 'orgId', 'uid', 'displayName', 'status', 'qrToken', 'createdAt'])
-        && data.keys().hasOnly(['eventId', 'orgId', 'uid', 'displayName', 'status', 'qrToken', 'createdAt', 'cancelledAt', 'checkedInAt', 'checkedInByUid'])
+        && data.keys().hasOnly(['eventId', 'orgId', 'uid', 'displayName', 'status', 'qrToken', 'createdAt', 'cancelledAt', 'checkedInAt', 'checkedInByUid', 'firstName', 'middleName', 'lastName', 'phone', 'lineContactId', 'contactEmail', 'email'])
         && data.eventId == eventId && data.uid == uid
         && isValidId(data.eventId) && isValidId(data.orgId) && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -382,7 +383,14 @@ service cloud.firestore {
         && data.createdAt is string && data.createdAt.size() <= 60
         && (!('cancelledAt' in data) || (data.cancelledAt is string && data.cancelledAt.size() <= 60))
         && (!('checkedInAt' in data) || (data.checkedInAt is string && data.checkedInAt.size() <= 60))
-        && (!('checkedInByUid' in data) || isValidId(data.checkedInByUid));
+        && (!('checkedInByUid' in data) || isValidId(data.checkedInByUid))
+        && (!('firstName' in data) || (data.firstName is string && data.firstName.size() <= 60))
+        && (!('middleName' in data) || (data.middleName is string && data.middleName.size() <= 60))
+        && (!('lastName' in data) || (data.lastName is string && data.lastName.size() <= 60))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && (!('lineContactId' in data) || (data.lineContactId is string && data.lineContactId.size() <= 128))
+        && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 160))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160));
     }
 
     function isEventCheckInStaff(eventId) {
@@ -403,13 +411,14 @@ service cloud.firestore {
 
     function isValidProject(data, projectId) {
       return data.keys().hasAll(['id', 'orgId', 'title', 'category', 'status', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'orgId', 'title', 'description', 'category', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'title', 'description', 'category', 'status', 'ownerId', 'driveAttachments', 'createdAt', 'updatedAt'])
         && data.id == projectId && isValidId(data.id) && isValidId(data.orgId)
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
         && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && data.status in ['planning', 'active', 'completed', 'archived']
         && isValidId(data.ownerId)
+        && (!('driveAttachments' in data) || (data.driveAttachments is list && data.driveAttachments.size() <= 5))
         && data.createdAt is string && data.createdAt.size() <= 60
         && data.updatedAt is string && data.updatedAt.size() <= 60;
     }
@@ -425,7 +434,7 @@ service cloud.firestore {
 
     function isValidProjectTask(data, taskId, projectId) {
       return data.keys().hasAll(['id', 'projectId', 'orgId', 'title', 'status', 'priority', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'projectId', 'orgId', 'title', 'description', 'status', 'priority', 'assigneeIds', 'assigneeNames', 'startDate', 'endDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'projectId', 'orgId', 'title', 'description', 'status', 'priority', 'assigneeIds', 'assigneeNames', 'startDate', 'endDate', 'driveAttachments', 'createdBy', 'createdAt', 'updatedAt'])
         && data.id == taskId && data.projectId == projectId
         && isValidId(data.id) && isValidId(data.projectId) && isValidId(data.orgId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
@@ -434,6 +443,7 @@ service cloud.firestore {
         && data.priority in ['low', 'medium', 'high', 'urgent']
         && (!('assigneeIds' in data) || (data.assigneeIds is list && data.assigneeIds.size() <= 50))
         && (!('assigneeNames' in data) || (data.assigneeNames is list && data.assigneeNames.size() <= 50))
+        && (!('driveAttachments' in data) || (data.driveAttachments is list && data.driveAttachments.size() <= 5))
         && (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 40))
         && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 40))
         && (!('startDate' in data) || !('endDate' in data) || data.startDate == '' || data.endDate == '' || data.endDate >= data.startDate)

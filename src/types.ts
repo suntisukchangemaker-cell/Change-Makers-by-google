@@ -63,6 +63,8 @@ export interface UserPrivate {
   googleCalendarId?: string;
   googleCalendarSummary?: string;
   googleCalendarAutoSync?: boolean;
+  /** Set when the signup Calendar connect prompt is finished or postponed. */
+  googleCalendarPromptDismissedAt?: string;
   /** eventId -> Google Calendar event id, so cancels can delete remotely. */
   googleCalendarEventIds?: Record<string, string>;
   /** Google Drive preferences. Access tokens are never stored. */
@@ -188,10 +190,21 @@ export interface Board {
   archivedAt?: string;
 }
 
+/** A file referenced from the owner's Google Drive (attachment). */
+export interface DriveAttachmentRef {
+  fileId: string;
+  name: string;
+  mimeType?: string;
+  url: string;
+}
+
 export interface BoardMessageLink {
-  type: 'post' | 'event' | 'task';
+  type: 'post' | 'event' | 'task' | 'file';
   refId: string;
   title?: string;
+  /** Drive view URL for type 'file'. */
+  url?: string;
+  mimeType?: string;
 }
 
 export interface BoardMessage {
@@ -263,6 +276,19 @@ export interface EventRegistration {
   cancelledAt?: string;
   checkedInAt?: string;
   checkedInByUid?: string;
+  /**
+   * Contact snapshot copied at registration time so the on-site check-in
+   * desk can find the attendee by name/phone/LINE/email without anyone
+   * else being able to read the user's private profile document.
+   * Only visible inside the staff roster panel for this event.
+   */
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  phone?: string;
+  lineContactId?: string;
+  contactEmail?: string;
+  email?: string;
 }
 
 export interface Project {
@@ -273,6 +299,8 @@ export interface Project {
   category: string;
   status: 'planning' | 'active' | 'completed' | 'archived';
   ownerId: string;
+  /** Files referenced from the creator's Google Drive. */
+  driveAttachments?: DriveAttachmentRef[];
   createdAt: string;
   updatedAt: string;
 }
@@ -289,6 +317,8 @@ export interface ProjectTask {
   assigneeNames?: string[];
   startDate?: string;
   endDate?: string;
+  /** Files referenced from the creator's Google Drive. */
+  driveAttachments?: DriveAttachmentRef[];
   createdBy: string;
   createdAt: string;
   updatedAt: string;

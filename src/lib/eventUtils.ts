@@ -329,6 +329,65 @@ export function parseScannedQrToken(
   return { valid: true, token: trimmed };
 }
 
+/** Live profile/contact fields looked up for the check-in desk search. */
+export interface RegistrationSearchContact {
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  displayName?: string;
+  phone?: string;
+  lineContactId?: string;
+  lineUserId?: string;
+  email?: string;
+  contactEmail?: string;
+}
+
+const digitsOnly = (v: string) => v.replace(/\D/g, '');
+
+/**
+ * Check-in desk search: matches the check-in code (qrToken), first/middle/
+ * last name, display name, phone, LINE ID and email — from the registration
+ * snapshot taken at register time and from the live profile/contact lookup.
+ * Phone matching ignores spaces and dashes (typed "081-234" finds "081234").
+ */
+export function registrationMatchesSearch(
+  reg: EventRegistration,
+  contact: RegistrationSearchContact | undefined,
+  term: string
+): boolean {
+  const needle = term.trim().toLowerCase();
+  if (!needle) return true;
+  const fields = [
+    reg.qrToken,
+    reg.uid,
+    reg.displayName,
+    reg.firstName,
+    reg.middleName,
+    reg.lastName,
+    reg.phone,
+    reg.lineContactId,
+    reg.contactEmail,
+    reg.email,
+    contact?.firstName,
+    contact?.middleName,
+    contact?.lastName,
+    contact?.displayName,
+    contact?.phone,
+    contact?.lineContactId,
+    contact?.lineUserId,
+    contact?.email,
+    contact?.contactEmail,
+  ];
+  if (fields.some((f) => typeof f === 'string' && f.toLowerCase().includes(needle))) return true;
+  const needleDigits = digitsOnly(needle);
+  if (needleDigits.length >= 3) {
+    return fields.some(
+      (f) => typeof f === 'string' && digitsOnly(f).includes(needleDigits)
+    );
+  }
+  return false;
+}
+
 function toUtcCompactFormat(iso: string): string {
   const d = new Date(iso);
   if (!Number.isFinite(d.getTime())) return '';

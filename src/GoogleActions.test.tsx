@@ -28,6 +28,7 @@ vi.mock('./lib/googleClient', () => mocks);
 import {
   EventGoogleActions,
   GoogleCalendarSection,
+  GoogleCalendarSignupPrompt,
   GoogleDriveSection,
 } from './components/GoogleSettingsSections';
 import type { CivicEvent } from './types';
@@ -162,6 +163,35 @@ describe('Profile Google sections', () => {
     render(<GoogleDriveSection uid={UID} isOrgMember={false} />);
     expect(await screen.findByText(/Google Drive เปิดใช้สำหรับสมาชิกองค์กร/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /เชื่อมต่อ Google Drive/ })).toBeNull();
+  });
+
+  it('GA-07: signup prompt connects the primary calendar and remembers being asked', async () => {
+    const onClose = vi.fn();
+    render(<GoogleCalendarSignupPrompt uid={UID} open onClose={onClose} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'เชื่อมต่อ Google Calendar เลย' }));
+
+    expect(await screen.findByText(/เชื่อมต่อ Google Calendar เรียบร้อยแล้ว/)).toBeTruthy();
+    expect(mocks.updateUserPrivate).toHaveBeenCalledWith(
+      UID,
+      expect.objectContaining({ googleCalendarId: 'primary', googleCalendarPromptDismissedAt: expect.any(String) })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'เรียบร้อย ปิดหน้าต่าง' }));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('GA-08: signup prompt "ภายหลัง" is remembered so it is not shown again', async () => {
+    const onClose = vi.fn();
+    render(<GoogleCalendarSignupPrompt uid={UID} open onClose={onClose} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /ภายหลัง/ }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(mocks.updateUserPrivate).toHaveBeenCalledWith(
+      UID,
+      expect.objectContaining({ googleCalendarPromptDismissedAt: expect.any(String) })
+    );
+    expect(mocks.requestGoogleAccessToken).not.toHaveBeenCalled();
   });
 
   it('GA-06: calendar connect saves the primary calendar as the default', async () => {

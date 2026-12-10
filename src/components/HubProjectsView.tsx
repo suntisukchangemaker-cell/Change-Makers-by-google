@@ -3,6 +3,7 @@ import {
   CheckSquare,
   Copy,
   Edit3,
+  HardDrive,
   Kanban,
   Link2,
   List,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { deleteDoc, deleteField, doc, setDoc, updateDoc } from 'firebase/firestore';
 import type {
+  DriveAttachmentRef,
   OrgInvite,
   OrgMember,
   OrgRoleType,
@@ -28,6 +30,7 @@ import { db, stripUndefined } from '../lib/firebase';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '../lib/dateFormat';
 import { sanitizePlainText } from '../lib/sanitize';
 import { MentionInput } from './MentionInput';
+import { DriveAttachButton } from './DriveAttachButton';
 
 interface HubProjectsViewProps {
   section: 'projects' | 'team';
@@ -87,11 +90,13 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
   const [projTitle, setProjTitle] = useState('');
   const [projCategory, setProjCategory] = useState('สิ่งแวดล้อมเมือง');
   const [projDesc, setProjDesc] = useState('');
+  const [projDriveFiles, setProjDriveFiles] = useState<DriveAttachmentRef[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>(projects[0]?.id || '');
 
   const [taskViewMode, setTaskViewMode] = useState<'list' | 'board'>('list');
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDesc, setTaskDesc] = useState('');
+  const [taskDriveFiles, setTaskDriveFiles] = useState<DriveAttachmentRef[]>([]);
   const [taskPriority, setTaskPriority] = useState<ProjectTask['priority']>('medium');
   const [taskStart, setTaskStart] = useState('');
   const [taskEnd, setTaskEnd] = useState('');
@@ -105,6 +110,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
   const [editingTask, setEditingTask] = useState<ProjectTask | null>(null);
   const [editTaskTitle, setEditTaskTitle] = useState('');
   const [editTaskDesc, setEditTaskDesc] = useState('');
+  const [editTaskDriveFiles, setEditTaskDriveFiles] = useState<DriveAttachmentRef[]>([]);
   const [editTaskStatus, setEditTaskStatus] = useState<ProjectTask['status']>('todo');
   const [editTaskPriority, setEditTaskPriority] = useState<ProjectTask['priority']>('medium');
   const [editTaskStart, setEditTaskStart] = useState('');
@@ -160,6 +166,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
         category: sanitizePlainText(projCategory) || 'ทั่วไป',
         status: 'active',
         ownerId: currentUid,
+        driveAttachments: projDriveFiles.length > 0 ? projDriveFiles : undefined,
         createdAt: now,
         updatedAt: now,
       };
@@ -169,6 +176,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
       );
       setProjTitle('');
       setProjDesc('');
+      setProjDriveFiles([]);
       setSelectedProjectId(id);
       setProjMsg(`สร้างโครงการ "${clean}" เรียบร้อยแล้ว`);
     } catch (err) {
@@ -222,6 +230,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
           validAssigneeIds.length > 0 ? resolveAssigneeNames(validAssigneeIds) : undefined,
         startDate: taskStart || undefined,
         endDate: taskEnd || undefined,
+        driveAttachments: taskDriveFiles.length > 0 ? taskDriveFiles : undefined,
         createdBy: currentUid,
         createdAt: now,
         updatedAt: now,
@@ -232,6 +241,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
       );
       setTaskTitle('');
       setTaskDesc('');
+      setTaskDriveFiles([]);
       setTaskStart('');
       setTaskEnd('');
       setTaskAssignees([]);
@@ -263,6 +273,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     setEditingTask(task);
     setEditTaskTitle(task.title);
     setEditTaskDesc(task.description || '');
+    setEditTaskDriveFiles(task.driveAttachments || []);
     setEditTaskStatus(task.status);
     setEditTaskPriority(task.priority);
     setEditTaskStart(task.startDate || '');
@@ -313,6 +324,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
             validAssignees.length > 0 ? resolveAssigneeNames(validAssignees) : deleteField(),
           startDate: editTaskStart || deleteField(),
           endDate: editTaskEnd || deleteField(),
+          driveAttachments: editTaskDriveFiles.length > 0 ? editTaskDriveFiles : deleteField(),
           updatedAt: new Date().toISOString(),
         })
       );
@@ -728,6 +740,51 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     (t) => t.orgId === activeOrg.id && (!activeProjectId || t.projectId === activeProjectId)
   );
 
+  const renderDriveAttachmentChips = (
+    list: DriveAttachmentRef[] | undefined,
+    onRemove?: (fileId: string) => void
+  ) => {
+    if (!list || list.length === 0) return null;
+    return (
+      <div className="flex flex-wrap gap-1.5">
+        {list.map((att) => (
+          <span
+            key={att.fileId}
+            className="inline-flex max-w-full items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-xs text-blue-800 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200"
+          >
+            <HardDrive className="h-3.5 w-3.5 shrink-0" />
+            <a href={att.url} target="_blank" rel="noopener noreferrer" className="truncate font-medium underline-offset-2 hover:underline">
+              {att.name}
+            </a>
+            {onRemove && (
+              <button
+                type="button"
+                aria-label={`เอาไฟล์ ${att.name} ออก`}
+                onClick={() => onRemove(att.fileId)}
+                className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded text-blue-700 hover:bg-blue-100 dark:text-blue-200 dark:hover:bg-blue-900"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </span>
+        ))}
+      </div>
+    );
+  };
+
+  const appendDriveFile = (
+    att: DriveAttachmentRef,
+    setter: React.Dispatch<React.SetStateAction<DriveAttachmentRef[]>>,
+    current: DriveAttachmentRef[],
+    onFull: () => void
+  ) => {
+    if (current.length >= 5) {
+      onFull();
+      return;
+    }
+    setter((prev) => (prev.some((f) => f.fileId === att.fileId) ? prev : [...prev, att]));
+  };
+
   const renderTaskCard = (task: ProjectTask) => (
     <div
       key={task.id}
@@ -772,6 +829,8 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
           {sanitizePlainText(task.description)}
         </div>
       )}
+
+      {renderDriveAttachmentChips(task.driveAttachments)}
 
       <div className="flex flex-wrap justify-end gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800">
         <button
@@ -885,6 +944,23 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
             className="min-h-[40px] w-full rounded-lg border border-slate-300 px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
           />
         </div>
+        <div className="flex flex-wrap items-center gap-2 sm:col-span-4">
+          <DriveAttachButton
+            uid={currentUid}
+            isOrgMember={isOrgTeamStaff}
+            orgId={activeOrg.id}
+            kind="any"
+            label="แนบไฟล์จาก Google Drive"
+            onSelectAttachment={(att) =>
+              appendDriveFile(att, setProjDriveFiles, projDriveFiles, () =>
+                setProjErr('แนบไฟล์ในโครงการได้สูงสุด 5 ไฟล์')
+              )
+            }
+          />
+          {renderDriveAttachmentChips(projDriveFiles, (fileId) =>
+            setProjDriveFiles((prev) => prev.filter((f) => f.fileId !== fileId))
+          )}
+        </div>
       </form>
 
       {orgProjects.length > 0 && (
@@ -921,6 +997,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                   {sanitizePlainText(activeProject.description)}
                 </p>
               )}
+              <div className="mt-2">{renderDriveAttachmentChips(activeProject.driveAttachments)}</div>
             </div>
           )}
 
@@ -962,6 +1039,23 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                 placeholder="รายละเอียดงาน (ไม่บังคับ)..."
                 className="w-full rounded-lg border border-slate-300 p-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
               />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 sm:col-span-4">
+              <DriveAttachButton
+                uid={currentUid}
+                isOrgMember={isOrgTeamStaff}
+                orgId={activeOrg.id}
+                kind="any"
+                label="แนบไฟล์จาก Google Drive"
+                onSelectAttachment={(att) =>
+                  appendDriveFile(att, setTaskDriveFiles, taskDriveFiles, () =>
+                    setProjErr('แนบไฟล์ในงานได้สูงสุด 5 ไฟล์')
+                  )
+                }
+              />
+              {renderDriveAttachmentChips(taskDriveFiles, (fileId) =>
+                setTaskDriveFiles((prev) => prev.filter((f) => f.fileId !== fileId))
+              )}
             </div>
             <div className="sm:col-span-2">
               <label className="text-xs text-slate-500">วันเริ่ม (ถ้ามี)</label>
@@ -1076,6 +1170,27 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                 onChange={(e) => setEditTaskDesc(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
               />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold">ไฟล์แนบจาก Google Drive</label>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <DriveAttachButton
+                  uid={currentUid}
+                  isOrgMember={isOrgTeamStaff}
+                  orgId={activeOrg.id}
+                  kind="any"
+                  label="แนบไฟล์จาก Google Drive"
+                  onSelectAttachment={(att) =>
+                    appendDriveFile(att, setEditTaskDriveFiles, editTaskDriveFiles, () =>
+                      setEditTaskErr('แนบไฟล์ในงานได้สูงสุด 5 ไฟล์')
+                    )
+                  }
+                />
+                {renderDriveAttachmentChips(editTaskDriveFiles, (fileId) =>
+                  setEditTaskDriveFiles((prev) => prev.filter((f) => f.fileId !== fileId))
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">

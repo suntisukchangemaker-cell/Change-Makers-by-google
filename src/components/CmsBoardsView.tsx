@@ -10,6 +10,7 @@ import {
   Edit3,
   FileText,
   FolderInput,
+  HardDrive,
   Hash,
   Link2,
   MessageSquare,
@@ -73,6 +74,7 @@ import {
   validateChatExportTarget,
 } from '../lib/chatExportUtils';
 import { sanitizePlainText } from '../lib/sanitize';
+import { DriveAttachButton } from './DriveAttachButton';
 
 interface CmsBoardsViewProps {
   activeOrg: Organization;
@@ -618,6 +620,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       if (l.type === 'post') return orgPosts.some((p) => p.id === l.refId && p.orgId === activeOrg.id);
       if (l.type === 'event') return orgEvents.some((e) => e.id === l.refId && e.orgId === activeOrg.id);
       if (l.type === 'task') return orgTasks.some((t) => t.id === l.refId && t.orgId === activeOrg.id);
+      if (l.type === 'file') return typeof l.url === 'string' && l.url.startsWith('https://drive.google.com/');
       return false;
     });
 
@@ -935,7 +938,24 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
           const evObj = lk.type === 'event' ? orgEvents.find((e) => e.id === lk.refId) : undefined;
           const taskObj = lk.type === 'task' ? orgTasks.find((t) => t.id === lk.refId) : undefined;
           const displayTitle = postObj?.title || evObj?.title || taskObj?.title || lk.title || lk.refId;
-          const Icon = lk.type === 'post' ? FileText : lk.type === 'event' ? Calendar : CheckSquare;
+          const Icon = lk.type === 'post' ? FileText : lk.type === 'event' ? Calendar : lk.type === 'file' ? HardDrive : CheckSquare;
+
+          if (lk.type === 'file' && lk.url) {
+            return (
+              <a
+                key={`${lk.refId}_${idx}`}
+                href={lk.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[36px] max-w-xs items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs hover:border-blue-500 dark:border-slate-700 dark:bg-slate-800/70"
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                <span className="truncate font-medium text-slate-800 dark:text-slate-200">
+                  {displayTitle}
+                </span>
+              </a>
+            );
+          }
 
           return (
             <button
@@ -1432,6 +1452,26 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                   >
                     <Link2 className="h-4 w-4" />
                   </button>
+                  <DriveAttachButton
+                    uid={currentUid}
+                    isOrgMember={orgRole !== 'web_member'}
+                    orgId={activeOrg.id}
+                    kind="any"
+                    compact
+                    label="แนบไฟล์จาก Google Drive"
+                    disabled={sending}
+                    onSelectAttachment={(att) => {
+                      if (draftLinks.length >= 5) {
+                        setComposerError('แนบลิงก์ในข้อความได้สูงสุด 5 รายการ');
+                        return;
+                      }
+                      setComposerError(null);
+                      setDraftLinks((prev) => [
+                        ...prev,
+                        { type: 'file', refId: att.fileId, title: att.name, url: att.url, mimeType: att.mimeType },
+                      ]);
+                    }}
+                  />
                   <textarea
                     rows={1}
                     value={draftText}
@@ -1464,7 +1504,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                 {showLinkPicker && (
                   <div className="mt-2 max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs dark:border-slate-700 dark:bg-slate-950">
                     <p className="font-semibold text-slate-600 dark:text-slate-400">
-                      แนบลิงก์ภายในองค์กร {activeOrg.name} (ไม่รองรับอัปโหลดไฟล์/รูปภาพ)
+                      แนบลิงก์ภายในองค์กร {activeOrg.name} (ไฟล์จาก Google Drive ใช้ปุ่ม Drive ข้างช่องพิมพ์ข้อความ)
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       {orgPosts

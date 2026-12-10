@@ -1123,7 +1123,7 @@ describe('Admin E2E · MiceWorkspace event management', () => {
     fireEvent.click(await screen.findByRole('button', { name: /รายชื่อ & เช็กอิน/ }));
     expect(await screen.findByText('ผู้ร่วมงาน ทดสอบ')).toBeTruthy();
     fireEvent.change(
-      screen.getByPlaceholderText('วาง QR Token หรือ JSON payload เพื่อเช็กอิน...'),
+      screen.getByPlaceholderText('วาง QR / รหัสเช็กอิน หรือพิมพ์ชื่อ เบอร์โทร LINE ID อีเมลเพื่อค้นหา...'),
       { target: { value: 'tok_ok_123' } }
     );
     fireEvent.click(screen.getByRole('button', { name: 'ตรวจเช็กอิน' }));
@@ -1141,12 +1141,59 @@ describe('Admin E2E · MiceWorkspace event management', () => {
     renderEvents({ events: [ongoing] });
     fireEvent.click(await screen.findByRole('button', { name: /รายชื่อ & เช็กอิน/ }));
     fireEvent.change(
-      screen.getByPlaceholderText('วาง QR Token หรือ JSON payload เพื่อเช็กอิน...'),
+      screen.getByPlaceholderText('วาง QR / รหัสเช็กอิน หรือพิมพ์ชื่อ เบอร์โทร LINE ID อีเมลเพื่อค้นหา...'),
       { target: { value: 'tok_unknown' } }
     );
     fireEvent.click(screen.getByRole('button', { name: 'ตรวจเช็กอิน' }));
 
     expect(await screen.findByText(/QR Code ไม่ถูกต้อง|ไม่พบบัตรลงทะเบียนนี้/)).toBeTruthy();
+  });
+
+  it('EVENT-06b: desk search finds attendee by phone/name/LINE/email and typed email checks them in', async () => {
+    const ongoing = makeOngoingEvent({ id: 'ev_search', title: 'อีเวนต์ค้นหาเช็กอิน', capacity: 10, activeCount: 1 });
+    fakeDb.seed('events/ev_search', { ...ongoing });
+    fakeDb.seed('events/ev_search/registrations/usr_part2', {
+      uid: 'usr_part2',
+      eventId: 'ev_search',
+      orgId: 'org_alpha',
+      displayName: 'ชายรัก ใจดี',
+      firstName: 'สมชาย',
+      lastName: 'ใจดี',
+      phone: '081-234-5678',
+      lineContactId: 'somchai.line',
+      email: 'somchai@example.com',
+      status: 'registered',
+      qrToken: 'tok_search_1',
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+
+    renderEvents({ events: [ongoing] });
+    fireEvent.click(await screen.findByRole('button', { name: /รายชื่อ & เช็กอิน/ }));
+    expect(await screen.findByText(/ชายรัก ใจดี/)).toBeTruthy();
+
+    const search = screen.getByLabelText('ค้นหาผู้ลงทะเบียน');
+    fireEvent.change(search, { target: { value: '081234' } });
+    expect(screen.getByText(/ชายรัก ใจดี/)).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'ใจดี' } });
+    expect(screen.getByText(/ชายรัก ใจดี/)).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'somchai.line' } });
+    expect(screen.getByText(/ชายรัก ใจดี/)).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'ไม่มีคนนี้' } });
+    expect(screen.queryByText(/ชายรัก ใจดี/)).toBeNull();
+    fireEvent.change(search, { target: { value: '' } });
+    expect(await screen.findByText(/ชายรัก ใจดี/)).toBeTruthy();
+
+    // Typing the email in the check-in box identifies exactly one person.
+    fireEvent.change(
+      screen.getByPlaceholderText('วาง QR / รหัสเช็กอิน หรือพิมพ์ชื่อ เบอร์โทร LINE ID อีเมลเพื่อค้นหา...'),
+      { target: { value: 'somchai@example.com' } }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'ตรวจเช็กอิน' }));
+
+    await waitFor(() => {
+      const reg = fakeDb.docs.get('events/ev_search/registrations/usr_part2');
+      expect(reg?.status).toBe('checked_in');
+    });
   });
 
   it('EVENT-07: exports the registration roster as CSV', async () => {

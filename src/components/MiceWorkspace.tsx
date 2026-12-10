@@ -44,6 +44,8 @@ import type {
   OrgRoleType,
   Organization,
   Post,
+  UserPrivate,
+  UserPublic,
 } from '../types';
 import { db, stripUndefined } from '../lib/firebase';
 import {
@@ -70,6 +72,8 @@ import {
   hasUnlimitedCapacity,
   isWithinCheckInWindow,
   parseScannedQrToken,
+  registrationMatchesSearch,
+  type RegistrationSearchContact,
   PDPA_CONSENT_VERSION,
   validateEventInput,
 } from '../lib/eventUtils';
@@ -81,6 +85,7 @@ import { parseArticleTextToBlocks } from '../lib/postContentParser';
 import { calendarOutcomeNote, friendlyRegistrationError, registerForEvent } from '../lib/eventRegistration';
 import { tryDeleteFromGoogleCalendar } from '../lib/googleClient';
 import { EventGoogleActions } from './GoogleSettingsSections';
+import { DriveAttachButton } from './DriveAttachButton';
 import { PostBodyRenderer } from './PostBodyRenderer';
 import { MentionInput } from './MentionInput';
 
@@ -136,6 +141,10 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
 
   // Staff Roster & Check-in Desk state
   const [roster, setRoster] = useState<EventRegistration[]>([]);
+  // Live name/contact lookup per attendee, merged over the registration
+  // snapshot for the check-in desk search (private doc reads fail silently
+  // for staff who may not open it; the snapshot still covers the search).
+  const [rosterContacts, setRosterContacts] = useState<Record<string, RegistrationSearchContact>>({});
   const [rosterSearch, setRosterSearch] = useState('');
   const [manualQrInput, setManualQrInput] = useState('');
   const [cameraActive, setCameraActive] = useState(false);
@@ -300,6 +309,60 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     );
   }, [manageRosterEventId]);
 
+  // Look up live profile/contact details for everyone on the roster so the
+  // check-in search can match first/last name, display name, phone, LINE ID
+  // and email even when the registration snapshot predates those fields.
+  const rosterUidKey = useMemo(
+    () => Array.from(new Set(roster.map((r) => r.uid))).sort().join(','),
+    [roster]
+  );
+  useEffect(() => {
+    if (!manageRosterEventId || !rosterUidKey) {
+      setRosterContacts({});
+      return;
+    }
+    let cancelled = false;
+    const uids = rosterUidKey.split(',');
+    void (async () => {
+      const entries = await Promise.all(
+        uids.map(async (uid) => {
+          const contact: RegistrationSearchContact = {};
+          try {
+            const pubSnap = await getDoc(doc(db, 'users_public', uid));
+            if (pubSnap.exists()) {
+              const pub = pubSnap.data() as UserPublic;
+              contact.firstName = pub.firstName;
+              contact.middleName = pub.middleName;
+              contact.lastName = pub.lastName;
+              contact.displayName = pub.displayName;
+            }
+          } catch {
+            // Public profile unreadable: snapshot fields still apply.
+          }
+          try {
+            const privSnap = await getDoc(doc(db, 'users_private', uid));
+            if (privSnap.exists()) {
+              const priv = privSnap.data() as UserPrivate;
+              contact.phone = priv.phone;
+              contact.lineContactId = priv.lineContactId;
+              contact.lineUserId = priv.lineUserId;
+              contact.email = priv.email;
+              contact.contactEmail = priv.contactEmail;
+            }
+          } catch {
+            // Private profile is owner/admin-only by design; the snapshot
+            // taken at registration time covers phone/LINE/email instead.
+          }
+          return [uid, contact] as const;
+        })
+      );
+      if (!cancelled) setRosterContacts(Object.fromEntries(entries));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [manageRosterEventId, rosterUidKey]);
+
   // Trigger login redirect when visiting QR pass directly as guest (avoid setState during render)
   useEffect(() => {
     if (
@@ -353,7 +416,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         };
         rafId = requestAnimationFrame(tick);
       } catch {
-        setActionError('ไม่สามารถเข้าถึงกล้องได้ กรุณากรอกรหัส QR หรือค้นหาชื่อผู้เข้าร่วม');
+        setActionError('ไม่สามารถเข้าถึงกล้องได้ กรุณากรอกรหัสเช็กอิน หรือค้นหาด้วยชื่อ นามสกุล เบอร์โทร LINE ID หรืออีเมล');
         setCameraActive(false);
       }
     };
@@ -587,7 +650,12 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   };
 
   // Staff Check-in (FR-MICE-08, TC-MICE-09)
-  const handleProcessQrCheckIn = async (event: CivicEvent, rawQrOrUid: string, byUid = false) => {
+  const handleProcessQrCheckIn = async (
+    event: CivicEvent,
+    rawQrOrUid: string,
+    byUid = false,
+    allowSearchFallback = false
+  ) => {
     if (!currentUid) return;
     if (!canUserStaffCheckIn(event, currentUid, orgRoleMap[event.orgId] || activeOrgRole || null)) {
       setActionError('ไม่มีสิทธิ์เช็กอินผู้เข้าร่วม');
@@ -609,6 +677,22 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         return;
       }
       matchedReg = roster.find((r) => r.qrToken === parsed.token);
+      if (!matchedReg && allowSearchFallback) {
+        // Typed (not scanned) input may be a check-in code, name, phone,
+        // LINE ID or email: check in only when it identifies one person.
+        const hits = roster.filter((r) =>
+          registrationMatchesSearch(r, rosterContacts[r.uid], rawQrOrUid)
+        );
+        if (hits.length === 1) {
+          matchedReg = hits[0];
+        } else if (hits.length > 1) {
+          setRosterSearch(rawQrOrUid.trim());
+          setActionError(
+            `พบ ${hits.length} คนจากคำค้นหา กรุณากดปุ่ม “เช็กอิน” ของคนที่ถูกต้องในรายชื่อด้านล่าง`
+          );
+          return;
+        }
+      }
     }
 
     if (!matchedReg) {
@@ -2016,6 +2100,18 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                       className="hidden"
                     />
                   </label>
+                  <DriveAttachButton
+                    uid={currentUid}
+                    isOrgMember={isDriveEligibleUser}
+                    orgId={activeOrg?.id}
+                    kind="image"
+                    label="รูปหน้าปกจาก Google Drive"
+                    disabled={evCoverUploading}
+                    onSelectImage={(url) => {
+                      setEvCoverImage(url);
+                      setEvFormErrors((prev) => ({ ...prev, coverImage: '' }));
+                    }}
+                  />
                   {evCoverImage && (
                     <button
                       type="button"
@@ -2283,6 +2379,14 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           (r) => r.status === 'registered' || r.status === 'checked_in'
         ).length;
         const countMismatch = actualActiveCount !== getSafeActiveCount(targetManageEvent);
+        const visibleRoster = roster.filter((r) =>
+          registrationMatchesSearch(r, rosterContacts[r.uid], rosterSearch)
+        );
+        const panelCanCheckIn = canUserStaffCheckIn(
+          targetManageEvent,
+          currentUid,
+          orgRoleMap[targetManageEvent.orgId] || activeOrgRole || null
+        );
         return (
         <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
@@ -2348,17 +2452,22 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   type="text"
                   value={manualQrInput}
                   onChange={(e) => setManualQrInput(e.target.value)}
-                  placeholder="วาง QR Token หรือ JSON payload เพื่อเช็กอิน..."
+                  placeholder="วาง QR / รหัสเช็กอิน หรือพิมพ์ชื่อ เบอร์โทร LINE ID อีเมลเพื่อค้นหา..."
+                  aria-label="รหัสเช็กอินหรือคำค้นหาผู้เข้าร่วม"
                   className="min-h-[44px] flex-1 rounded-lg border border-slate-300 bg-white px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
                 />
                 <button
                   type="button"
-                  onClick={() => void handleProcessQrCheckIn(targetManageEvent, manualQrInput)}
+                  onClick={() => void handleProcessQrCheckIn(targetManageEvent, manualQrInput, false, true)}
                   className="min-h-[44px] rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white"
                 >
                   ตรวจเช็กอิน
                 </button>
               </div>
+
+              <p className="text-xs text-slate-500">
+                สแกนบัตร QR ด้วยกล้อง หรือค้นหาด้วยรหัสเช็กอิน ชื่อ นามสกุล ชื่อแสดงผล เบอร์โทร LINE ID หรืออีเมล แล้วกด “ตรวจเช็กอิน” (ถ้าพบหลายคน ระบบจะกรองรายชื่อด้านล่างให้กดเลือก)
+              </p>
 
               {cameraActive && (
                 <div className="mt-2">
@@ -2380,17 +2489,20 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   type="search"
                   value={rosterSearch}
                   onChange={(e) => setRosterSearch(e.target.value)}
-                  placeholder="ค้นหาชื่อผู้ลงทะเบียน..."
+                  placeholder="ค้นหาด้วยรหัสเช็กอิน ชื่อ นามสกุล ชื่อแสดงผล เบอร์โทร LINE ID หรืออีเมล..."
+                  aria-label="ค้นหาผู้ลงทะเบียน"
                   className="min-h-[44px] w-full rounded-lg border border-slate-300 pl-9 pr-3 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
               </div>
+              {visibleRoster.length === 0 && (
+                <p className="text-sm text-slate-500">
+                  {rosterSearch.trim()
+                    ? `ไม่พบผู้ลงทะเบียนที่ตรงกับ “${rosterSearch.trim()}” กรุณาตรวจสอบรหัสเช็กอิน ชื่อ เบอร์โทร LINE ID หรืออีเมลอีกครั้ง`
+                    : 'ยังไม่มีผู้ลงทะเบียนในกิจกรรมนี้'}
+                </p>
+              )}
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {roster
-                  .filter((r) =>
-                    (r.displayName || r.uid || '')
-                      .toLowerCase()
-                      .includes(rosterSearch.trim().toLowerCase())
-                  )
+                {visibleRoster
                   .map((r) => (
                     <div
                       key={r.uid}
@@ -2403,6 +2515,22 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                         <p className="text-xs text-slate-500">
                           สถานะ: {r.status} · ลงทะเบียน {formatDateTimeDDMMYYYY(r.createdAt)}
                         </p>
+                        {panelCanCheckIn && (() => {
+                          const c = rosterContacts[r.uid];
+                          const parts: string[] = [];
+                          const fullName = [r.firstName || c?.firstName, r.middleName || c?.middleName, r.lastName || c?.lastName]
+                            .filter(Boolean)
+                            .join(' ');
+                          if (fullName && fullName !== r.displayName) parts.push(fullName);
+                          const phone = r.phone || c?.phone;
+                          if (phone) parts.push(`โทร ${phone}`);
+                          const line = r.lineContactId || c?.lineContactId || c?.lineUserId;
+                          if (line) parts.push(`LINE ID: ${line}`);
+                          const email = r.contactEmail || r.email || c?.contactEmail || c?.email;
+                          if (email) parts.push(`อีเมล ${email}`);
+                          if (parts.length === 0) return null;
+                          return <p className="text-xs text-slate-500">{parts.join(' · ')}</p>;
+                        })()}
                       </div>
                       {canUserStaffCheckIn(targetManageEvent, currentUid, orgRoleMap[targetManageEvent.orgId] || activeOrgRole || null) &&
                         r.status === 'registered' && (

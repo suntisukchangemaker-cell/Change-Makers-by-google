@@ -22,6 +22,17 @@ export const CALENDAR_SCOPES = [
 
 export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
 
+/**
+ * Scopes asked only when an Org Member actually uses the Drive file picker
+ * (pick an existing file to reference in a board post, project, event or
+ * news article). drive.readonly lets the picker list/read their files;
+ * drive.file keeps uploads limited to files this app creates.
+ */
+export const DRIVE_READ_SCOPES = [
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/drive.file',
+] as const;
+
 export const DRIVE_FOLDER_NAME = 'Change makers';
 
 interface GoogleTokenResponse {
@@ -165,6 +176,19 @@ export async function requestGoogleAccessToken(
       }
     }
   });
+}
+
+/**
+ * Requests a token silently first; when Google has not granted these scopes
+ * yet (the usual case when a feature is used for the first time), retries
+ * with the consent screen. Used at the moment of use, never on page load.
+ */
+export async function requestGoogleTokenWithConsent(scopes: readonly string[]): Promise<string> {
+  try {
+    return await requestGoogleAccessToken(scopes, { prompt: '' });
+  } catch {
+    return requestGoogleAccessToken(scopes, { prompt: 'consent', forceFresh: true });
+  }
 }
 
 async function googleFetch(token: string, url: string, init: RequestInit = {}): Promise<Response> {
@@ -319,6 +343,68 @@ export async function uploadFileToDriveFolder(
   }
   const data = (await res.json().catch(() => ({}))) as { id?: string; name?: string };
   return data.id || '';
+}
+
+export interface DriveFileSummary {
+  id: string;
+  name: string;
+  mimeType?: string;
+  /** Size in bytes as a string (Drive API quirk); undefined for Google Docs. */
+  size?: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+}
+
+export function driveViewUrl(fileId: string): string {
+  return `https://drive.google.com/file/d/${fileId}/view`;
+}
+
+/** Lists the user's own recent Drive files (picker). Needs DRIVE_READ_SCOPES. */
+export async function listDriveFiles(
+  token: string,
+  options: { imageOnly?: boolean } = {}
+): Promise<DriveFileSummary[]> {
+  const parts = ['trashed = false', "mimeType != 'application/vnd.google-apps.folder'"];
+  if (options.imageOnly) parts.push("mimeType contains 'image/'");
+  const q = encodeURIComponent(parts.join(' and '));
+  const data = await googleJson<{ files?: DriveFileSummary[] }>(
+    token,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)&orderBy=modifiedTime%20desc&pageSize=30`
+  );
+  return data.files || [];
+}
+
+/** Downloads a file the user picked (needs DRIVE_READ_SCOPES). */
+export async function downloadDriveFile(token: string, fileId: string): Promise<Blob> {
+  const res = await googleFetch(
+    token,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`
+  );
+  if (!res.ok) {
+    throw new Error(`โหลดไฟล์จาก Google Drive ไม่สำเร็จ (รหัส ${res.status}) กรุณาลองใหม่อีกครั้ง`);
+  }
+  return res.blob();
+}
+
+/**
+ * Returns the user's saved "Change makers" Drive folder id, creating the
+ * folder (and saving the preference) on first use.
+ */
+export async function ensureDriveFolderForUser(
+  uid: string,
+  token: string
+): Promise<{ id: string; name: string }> {
+  const priv = await readUserPrivate(uid).catch(() => null);
+  if (priv?.googleDriveFolderId) {
+    return { id: priv.googleDriveFolderId, name: priv.googleDriveFolderName || DRIVE_FOLDER_NAME };
+  }
+  const folder = await findOrCreateDriveFolder(token);
+  await updateUserPrivate(uid, {
+    googleDriveEnabled: true,
+    googleDriveFolderId: folder.id,
+    googleDriveFolderName: folder.name,
+  });
+  return folder;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
-import { doc, runTransaction } from 'firebase/firestore';
-import type { CivicEvent, EventRegistration } from '../types';
+import { doc, getDoc, runTransaction } from 'firebase/firestore';
+import type { CivicEvent, EventRegistration, UserPrivate, UserPublic } from '../types';
 import { db } from './firebase';
 import { generateOpaqueQrToken, getEventPhase, getSafeActiveCount, hasUnlimitedCapacity } from './eventUtils';
 import { tryAutoAddToGoogleCalendar, type CalendarSyncOutcome } from './googleClient';
@@ -60,6 +60,41 @@ export async function registerForEvent(params: {
   const qrToken = generateOpaqueQrToken(event.id);
   const now = new Date().toISOString();
 
+  // Snapshot the attendee's name/contact details onto the registration so
+  // the on-site check-in desk can find them by first/last name, display
+  // name, phone, LINE ID or email. The private profile document itself
+  // stays readable by its owner (and platform admin) only; the snapshot is
+  // visible solely in this event's staff roster. Best-effort: a failed
+  // lookup must never block registration.
+  const clean = (v: unknown, max: number): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const t = v.trim().slice(0, max);
+    return t.length > 0 ? t : undefined;
+  };
+  let contactSnapshot: Partial<EventRegistration> = {};
+  try {
+    const [pubSnap, privSnap] = await Promise.all([
+      getDoc(doc(db, 'users_public', uid)),
+      getDoc(doc(db, 'users_private', uid)),
+    ]);
+    const pub = pubSnap.exists() ? (pubSnap.data() as UserPublic) : null;
+    const priv = privSnap.exists() ? (privSnap.data() as UserPrivate) : null;
+    contactSnapshot = {
+      firstName: clean(pub?.firstName, 60),
+      middleName: clean(pub?.middleName, 60),
+      lastName: clean(pub?.lastName, 60),
+      phone: clean(priv?.phone, 32),
+      lineContactId: clean(priv?.lineContactId, 128),
+      contactEmail: clean(priv?.contactEmail, 160),
+      email: clean(priv?.email, 160),
+    };
+    for (const k of Object.keys(contactSnapshot) as Array<keyof typeof contactSnapshot>) {
+      if (contactSnapshot[k] === undefined) delete contactSnapshot[k];
+    }
+  } catch {
+    contactSnapshot = {};
+  }
+
   await runTransaction(db, async (tx) => {
     const evRef = doc(db, 'events', event.id);
     const regRef = doc(db, 'events', event.id, 'registrations', uid);
@@ -90,6 +125,7 @@ export async function registerForEvent(params: {
       status: 'registered',
       qrToken,
       createdAt: now,
+      ...contactSnapshot,
     };
     tx.set(regRef, nextReg);
     tx.update(evRef, {

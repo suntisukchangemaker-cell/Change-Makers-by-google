@@ -342,7 +342,7 @@ export const GoogleDriveSection: React.FC<{ uid: string; isOrgMember: boolean }>
         <HardDrive className="h-4 w-4 text-blue-600" /> Google Drive ของฉัน
       </h3>
       <p className="mt-1 text-xs leading-relaxed text-slate-500">
-        สำหรับสมาชิกองค์กร (Org Members) ขึ้นไป บันทึกเฉพาะไฟล์ที่ท่านกดบันทึกเอง เช่น บัตร QR ลงโฟลเดอร์ใน Drive ของท่าน ระบบไม่มีวันนำรหัสผ่านจาก Vault ขึ้น Drive
+        สำหรับสมาชิกองค์กร (Org Members) ขึ้นไป บันทึกเฉพาะไฟล์ที่ท่านกดบันทึกเอง เช่น บัตร QR ลงโฟลเดอร์ใน Drive ของท่าน ระบบไม่มีวันนำรหัสผ่านจาก Vault ขึ้น Drive ไฟล์แนบในกระดานพูดคุย โครงการ อีเวนต์ และข่าวสาร ใช้ปุ่ม “แนบไฟล์จาก Google Drive” ในแต่ละหน้า ระบบจะขออนุญาต Drive อีกครั้งตอนท่านกดใช้งานเท่านั้น
       </p>
       {!loaded ? (
         <p className="mt-2 text-sm text-slate-500">กำลังโหลดการตั้งค่า Drive...</p>
@@ -374,6 +374,104 @@ export const GoogleDriveSection: React.FC<{ uid: string; isOrgMember: boolean }>
       )}
       {msg && <StatusBox kind={msgKind} text={msg} />}
     </section>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Signup prompt: ask Members Portal users to connect Google Calendar right
+// after they register / first sign in. Shown once; "ภายหลัง" is remembered.
+// ---------------------------------------------------------------------------
+
+export const GoogleCalendarSignupPrompt: React.FC<{
+  uid: string;
+  open: boolean;
+  onClose: () => void;
+}> = ({ uid, open, onClose }) => {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [msgKind, setMsgKind] = useState<'success' | 'error'>('success');
+  const [done, setDone] = useState(false);
+
+  if (!open) return null;
+
+  const handleLater = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await updateUserPrivate(uid, { googleCalendarPromptDismissedAt: new Date().toISOString() }).catch(() => undefined);
+    } finally {
+      setBusy(false);
+      onClose();
+    }
+  };
+
+  const handleConnect = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const token = await tokenWithConsentFallback(CALENDAR_SCOPES);
+      const list = await listGoogleCalendars(token);
+      const primary = list.find((c) => c.primary) || list[0];
+      if (!primary) {
+        setMsgKind('error');
+        setMsg('ไม่พบปฏิทินในบัญชี Google ของท่าน กรุณาตรวจสอบบัญชี Google อีกครั้ง');
+        return;
+      }
+      await updateUserPrivate(uid, {
+        googleCalendarId: primary.id,
+        googleCalendarSummary: primary.summary,
+        googleCalendarAutoSync: false,
+        googleCalendarPromptDismissedAt: new Date().toISOString(),
+      });
+      setDone(true);
+      setMsgKind('success');
+      setMsg(`เชื่อมต่อ Google Calendar เรียบร้อยแล้ว ปฏิทินเริ่มต้นคือ “${primary.summary}” ท่านเปลี่ยนปฏิทินหรือเปิดการเพิ่มอัตโนมัติได้ภายหลังในหน้าโปรไฟล์ของฉัน`);
+    } catch (err) {
+      setMsgKind('error');
+      setMsg(friendlyGoogleError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/50 p-3 sm:items-center">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="เชื่อมต่อ Google Calendar"
+        className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl dark:bg-slate-900"
+      >
+        <h3 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-slate-100">
+          <CalendarDays className="h-5 w-5 text-blue-600" /> เชื่อมต่อ Google Calendar ของท่าน
+        </h3>
+        <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+          ผู้ใช้ที่สมัครสมาชิกเว็บ (Members Portal) ขึ้นไปเชื่อมต่อปฏิทินได้ตั้งแต่ตอนสมัคร
+          ปฏิทินเริ่มต้นคือ “My calendar” ของบัญชี Google ของท่านเอง เปลี่ยนปฏิทินที่ต้องการได้ภายหลัง
+          และเปิด “เพิ่มอัตโนมัติ” ได้ในหน้าโปรไฟล์ของฉัน
+        </p>
+        <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+          หากท่านเข้าสู่ระบบด้วย LINE หรืออีเมล ปุ่มนี้จะเปิดหน้าต่าง Google ให้ท่านเลือกบัญชี Google เพื่อเชื่อมต่อปฏิทิน
+        </p>
+        {msg && <StatusBox kind={msgKind} text={msg} />}
+        <div className="mt-4 flex flex-col gap-2">
+          {done ? (
+            <button type="button" onClick={onClose} className={primaryBtnCls}>
+              เรียบร้อย ปิดหน้าต่าง
+            </button>
+          ) : (
+            <>
+              <button type="button" disabled={busy} onClick={() => void handleConnect()} className={primaryBtnCls}>
+                {busy ? 'กำลังเชื่อมต่อ...' : 'เชื่อมต่อ Google Calendar เลย'}
+              </button>
+              <button type="button" disabled={busy} onClick={() => void handleLater()} className={secondaryBtnCls}>
+                ภายหลัง (เชื่อมต่อเองได้ในโปรไฟล์ของฉัน)
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
   );
 };
 

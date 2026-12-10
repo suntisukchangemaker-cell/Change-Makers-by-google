@@ -62,6 +62,7 @@ import {
 } from '../lib/postContentParser';
 import { PostBodyRenderer } from './PostBodyRenderer';
 import { SearchableSelect } from './SearchableSelect';
+import { DriveAttachButton } from './DriveAttachButton';
 
 interface CmsPostsViewProps {
   activeOrg: Organization;
@@ -763,6 +764,29 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     }
   };
 
+  // Image picked from the editor's Google Drive: the shared button already
+  // copied it into system media, so this inserts it like a local upload.
+  const handleDriveInlineImage = (url: string) => {
+    if (inlineImages.length >= MAX_INLINE_IMAGES) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        body: `แทรกรูปในเนื้อหาได้สูงสุด ${MAX_INLINE_IMAGES} รูป`,
+      }));
+      return;
+    }
+    const slot = nextInlineSlotRef.current;
+    nextInlineSlotRef.current += 1;
+    setInlineImages((prev) => [
+      ...prev,
+      { slot, id: `img_${Date.now()}_${slot}`, imageUrl: url, altText: '', isDecorative: false },
+    ]);
+    insertTextAtCursor(`\n\n[[รูปที่ ${slot}]]\n\n`);
+  };
+
+  const handleDriveInlineDocument = (att: { name: string; url: string }) => {
+    insertTextAtCursor(`\n\n[ไฟล์แนบ: ${att.name}](${att.url})\n\n`);
+  };
+
   const handleReplaceInlineImage = async (id: string, file: File | undefined) => {
     if (!file || replacingInlineId) return;
     setReplacingInlineId(id);
@@ -1197,6 +1221,19 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                       className="hidden"
                     />
                   </label>
+                  <DriveAttachButton
+                    uid={currentUid}
+                    isOrgMember={orgRole !== 'web_member'}
+                    orgId={activeOrg.id}
+                    kind="image"
+                    label="รูปหน้าปกจาก Google Drive"
+                    disabled={Boolean(isLockedForMember) || coverUploading}
+                    onSelectImage={(url) => {
+                      setCoverImage(url);
+                      setDirty(true);
+                      setFieldErrors((prev) => ({ ...prev, coverImage: '' }));
+                    }}
+                  />
                   {coverImage && (
                     <button
                       type="button"
@@ -1323,6 +1360,16 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                     className="hidden"
                   />
                 </label>
+                <DriveAttachButton
+                  uid={currentUid}
+                  isOrgMember={orgRole !== 'web_member'}
+                  orgId={activeOrg.id}
+                  kind="any"
+                  label="รูปหรือไฟล์จาก Drive"
+                  disabled={Boolean(isLockedForMember) || inlineUploading}
+                  onSelectImage={(url) => handleDriveInlineImage(url)}
+                  onSelectAttachment={(att) => handleDriveInlineDocument(att)}
+                />
               </div>
 
               {/* Inline Link Drawer (mobile-friendly, no markdown typing needed) */}

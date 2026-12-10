@@ -39,7 +39,8 @@ import {
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { UserProfileModal } from './components/UserProfileModal';
-import { GoogleCalendarSection, GoogleDriveSection } from './components/GoogleSettingsSections';
+import { GoogleCalendarSection, GoogleCalendarSignupPrompt, GoogleDriveSection } from './components/GoogleSettingsSections';
+import { readUserPrivate } from './lib/googleClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { NewsWeb } from './components/NewsWeb';
 
@@ -357,6 +358,11 @@ export default function App() {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
 
+  // Google Calendar connect prompt shown once right after signup/sign-in
+  // (Members Portal and above) when no calendar is connected yet.
+  const [showCalendarSignupPrompt, setShowCalendarSignupPrompt] = useState(false);
+  const calendarPromptCheckedRef = useRef<Set<string>>(new Set());
+
   // Create Primary Org Modal (1 Person = 1 Primary Org)
   const [showCreateOrgModal, setShowCreateOrgModal] = useState(false);
   const [newOrgName, setNewOrgName] = useState('');
@@ -662,6 +668,29 @@ export default function App() {
     // Subscribe once per user id; profile edits arrive via the snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser?.uid]);
+
+  // Calendar OAuth is asked from registration onward: every signed-in user
+  // (Members Portal and above) who has not connected a calendar and has not
+  // postponed sees the connect popup once per session, right after sign-in.
+  // Google Drive consent is deliberately NOT asked here; it is requested at
+  // the moment an Org Member actually uses a Drive feature.
+  useEffect(() => {
+    if (!currentUser || !authReady || authModalOpen || profileModalOpen) return;
+    const uid = currentUser.uid;
+    if (calendarPromptCheckedRef.current.has(uid)) return;
+    calendarPromptCheckedRef.current.add(uid);
+    let active = true;
+    readUserPrivate(uid)
+      .then((priv) => {
+        if (active && !priv?.googleCalendarId && !priv?.googleCalendarPromptDismissedAt) {
+          setShowCalendarSignupPrompt(true);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.uid, authReady, authModalOpen, profileModalOpen]);
 
   // Multi-org membership listener
   useEffect(() => {
@@ -2097,6 +2126,14 @@ export default function App() {
             <GoogleCalendarSection uid={currentUser.uid} />
             <GoogleDriveSection uid={currentUser.uid} isOrgMember={isOrgMemberUser} />
           </UserProfileModal>
+        )}
+
+        {currentUser && (
+          <GoogleCalendarSignupPrompt
+            uid={currentUser.uid}
+            open={showCalendarSignupPrompt}
+            onClose={() => setShowCalendarSignupPrompt(false)}
+          />
         )}
       </div>
     </ErrorBoundary>
