@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import type { CivicEvent, OrgRoleType, Post } from '../types';
-import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, formatTimeHHMM } from '../lib/dateFormat';
+import { formatThaiShortDate, formatThaiShortDateRange, formatThaiShortDateTime } from '../lib/dateFormat';
 import { canViewEvent, buildEventSearchText, formatSeatSummary, getEventFee, getEventPhase, getRegisterCtaLabel, PDPA_CONSENT_VERSION } from '../lib/eventUtils';
 import {
   POST_CATEGORIES,
@@ -142,7 +142,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
       displayName: currentDisplayName || currentUid,
     });
     setRegisterMsg(
-      `ลงทะเบียนสำเร็จ!${calendarOutcomeNote(calendarOutcome)} เปิดหน้ากิจกรรมเพื่อดูบัตร QR Pass ของคุณ`
+      `ลงทะเบียนสำเร็จ!${calendarOutcomeNote(calendarOutcome)} เปิดหน้ากิจกรรมเพื่อดูบัตร QR ของคุณ`
     );
   };
 
@@ -665,11 +665,11 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
               {sanitizePlainText(activeArticle.authorName)} · {sanitizePlainText(activeArticle.publisherName)}
             </span>
             <span>·</span>
-            <span>เผยแพร่ {formatDateTimeDDMMYYYY(activeArticle.publishedAt || activeArticle.createdAt)}</span>
+            <span>เผยแพร่ {formatThaiShortDateTime(activeArticle.publishedAt || activeArticle.createdAt)}</span>
             {activeArticle.updatedAt && activeArticle.updatedAt !== activeArticle.publishedAt && (
               <>
                 <span>·</span>
-                <span>แก้ไขล่าสุด {formatDateTimeDDMMYYYY(activeArticle.updatedAt)}</span>
+                <span>แก้ไขล่าสุด {formatThaiShortDateTime(activeArticle.updatedAt)}</span>
               </>
             )}
           </div>
@@ -728,8 +728,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                 <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
                   <span className="inline-flex items-center gap-1">
                     <Calendar className="h-3.5 w-3.5" />
-                    {formatDateDDMMYYYY(linkedEvent.startAt)} {formatTimeHHMM(linkedEvent.startAt)}–
-                    {formatTimeHHMM(linkedEvent.endAt)}
+                    {formatThaiShortDateRange(linkedEvent.startAt, linkedEvent.endAt)}
                   </span>
                   <span>·</span>
                   <span className="inline-flex items-center gap-1">
@@ -900,7 +899,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                               {ev.title}
                             </p>
                             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                              {formatDateDDMMYYYY(ev.startAt)} {formatTimeHHMM(ev.startAt)} ·{' '}
+                              {formatThaiShortDateTime(ev.startAt)} ·{' '}
                               {getEventFee(ev) > 0 ? 'มีค่าเข้าร่วม' : 'ฟรี'} · {formatSeatSummary(ev)}
                             </p>
                           </button>
@@ -919,6 +918,14 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6">
+      <div className="mb-5">
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+          ข่าวและกิจกรรมล่าสุด
+        </h1>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+          ข่าวสารและกิจกรรมที่กำลังจะมาถึงจาก Change makers
+        </p>
+      </div>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-4">
         {/* Desktop Sidebar Filters / Mobile Top Controls (FR-NEWS-11) */}
         <aside className="space-y-5 lg:col-span-1">
@@ -1119,8 +1126,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                             <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                               <span className="inline-flex items-center gap-1">
                                 <Calendar className="h-3.5 w-3.5" />
-                                {formatDateDDMMYYYY(ev.startAt)} {formatTimeHHMM(ev.startAt)}–
-                                {formatTimeHHMM(ev.endAt)}
+                                {formatThaiShortDateRange(ev.startAt, ev.endAt)}
                               </span>
                               <span>·</span>
                               <span className="inline-flex items-center gap-1">
@@ -1243,8 +1249,8 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                         <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
                           <div className="min-w-0 flex-1">
                             <span className="block truncate">{sanitizePlainText(post.publisherName)}</span>
-                            <span className="block text-[11px] tabular-nums">
-                              {formatDateDDMMYYYY(post.publishedAt || post.createdAt)}
+                            <span className="block text-xs tabular-nums">
+                              {formatThaiShortDate(post.publishedAt || post.createdAt)}
                             </span>
                           </div>
                           <button

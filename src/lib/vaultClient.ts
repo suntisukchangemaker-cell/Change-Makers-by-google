@@ -264,7 +264,7 @@ export async function revealVaultSecretFailClosed(params: {
         itemTitle: params.itemTitle,
       });
     } catch {
-      throw new Error('ไม่สามารถบันทึก Audit Log ได้ จึงระงับการเปิดดูรหัสผ่าน (Fail-Closed)');
+      throw new Error('ไม่สามารถบันทึกประวัติการใช้งานได้ จึงระงับการเปิดดูรหัสผ่านเพื่อความปลอดภัย');
     }
   }
 

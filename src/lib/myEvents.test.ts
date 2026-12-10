@@ -4,6 +4,7 @@ import {
   buildMyEventItems,
   countMyEventBuckets,
   filterMyEventItems,
+  filterMyEventsBySearch,
   formatMyEventTimeRange,
   formatThaiScheduleDayHeader,
   getMyEventStatusLabel,
@@ -125,6 +126,20 @@ describe('My events schedule buckets', () => {
     expect(groups).toHaveLength(1);
     expect(groups[0].dayKey).toBe('2026-12-10');
     expect(getMyEventStatusLabel(items[0], NOW)).toBe('กำลังจัดอยู่ตอนนี้');
+  });
+
+  it('searches my schedule by event title and venue', () => {
+    const a = makeEvent({ id: 'ev_a', title: 'เวิร์กชอปถ่ายภาพ', venueName: 'ศูนย์เรียนรู้' });
+    const b = makeEvent({ id: 'ev_b', title: 'ปลูกต้นไม้', venueName: 'สวนสาธารณะ' });
+    const items = buildMyEventItems(
+      [makeRegistration({ eventId: 'ev_a' }), makeRegistration({ eventId: 'ev_b' })],
+      [a, b],
+      NOW
+    );
+    expect(filterMyEventsBySearch(items, '')).toHaveLength(2);
+    expect(filterMyEventsBySearch(items, 'ถ่ายภาพ').map((i) => i.eventId)).toEqual(['ev_a']);
+    expect(filterMyEventsBySearch(items, 'สวนสาธารณะ').map((i) => i.eventId)).toEqual(['ev_b']);
+    expect(filterMyEventsBySearch(items, 'ไม่มีอยู่จริง')).toHaveLength(0);
   });
 
   it('keeps registrations whose event document is unreadable visible as upcoming', () => {

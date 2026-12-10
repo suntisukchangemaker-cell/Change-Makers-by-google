@@ -1096,7 +1096,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             คลังบัญชีและรหัสผ่านทีม (Vault)
           </h1>
           <p className="text-xs text-slate-500">
-            องค์กร: {activeOrg.name} · เข้ารหัส AES-256-GCM · ล็อกอัตโนมัติเมื่อไม่ใช้งาน 15 นาที
+            องค์กร: {activeOrg.name} · เข้ารหัสลับแน่นหนา · ล็อกอัตโนมัติเมื่อไม่ใช้งาน 15 นาที
           </p>
         </div>
 
@@ -1112,7 +1112,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
               }`}
             >
               <History className="h-4 w-4" />
-              {showAuditTab ? 'กลับหน้า Vault' : 'Audit Log (admin)'}
+              {showAuditTab ? 'กลับหน้าคลังรหัสผ่าน' : 'ประวัติการใช้งาน (ผู้ดูแล)'}
             </button>
           )}
         </div>
@@ -1156,7 +1156,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
 
       {showAuditTab && isAdmin ? (
         <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="text-base font-bold">ประวัติการใช้งาน Vault (Append-Only Audit Log)</h2>
+          <h2 className="text-base font-bold">ประวัติการใช้งานคลังรหัสผ่าน</h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
             <input
               type="text"

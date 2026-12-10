@@ -20,19 +20,24 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   where,
 } from 'firebase/firestore';
 import type { CivicEvent, EventRegistration } from '../types';
 import { db } from '../lib/firebase';
-import { formatDateTimeDDMMYYYY, toBangkokDayKey } from '../lib/dateFormat';
+import { formatThaiShortDateTime, toBangkokDayKey } from '../lib/dateFormat';
 import {
   buildGoogleCalendarUrl,
+  canSelfCancelRegistration,
+  getSafeActiveCount,
 } from '../lib/eventUtils';
+import { tryDeleteFromGoogleCalendar } from '../lib/googleClient';
 import { isSafeHttpUrl } from '../lib/sanitize';
 import {
   buildMyEventItems,
   countMyEventBuckets,
   filterMyEventItems,
+  filterMyEventsBySearch,
   formatMyEventFee,
   formatMyEventTimeRange,
   formatThaiDayNumber,
@@ -87,8 +92,17 @@ export const MyEventsPage: React.FC<MyEventsPageProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [filter, setFilter] = useState<MyEventsFilter>('upcoming');
+  const [searchQuery, setSearchQuery] = useState('');
   const [extraEvents, setExtraEvents] = useState<Record<string, CivicEvent>>({});
   const fetchedExtraRef = useRef<Set<string>>(new Set());
+  // Self-cancel from a schedule card: confirm popup + outcome banner.
+  const [cancelTarget, setCancelTarget] = useState<MyEventItem | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelFeedback, setCancelFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Load every registration belonging to the signed-in user. The collection
   // group query only matches documents whose uid is the caller (Firestore
@@ -213,7 +227,10 @@ export const MyEventsPage: React.FC<MyEventsPageProps> = ({
     [registrations, allKnownEvents, now]
   );
   const counts = useMemo(() => countMyEventBuckets(items), [items]);
-  const visibleItems = useMemo(() => filterMyEventItems(items, filter), [items, filter]);
+  const visibleItems = useMemo(
+    () => filterMyEventItems(filterMyEventsBySearch(items, searchQuery), filter),
+    [items, filter, searchQuery]
+  );
   const groups = useMemo(() => groupMyEventsByDay(visibleItems, now), [visibleItems, now]);
   const todayKey = toBangkokDayKey(now);
   const hasToday = visibleItems.some((item) => isMyEventToday(item, now));
@@ -221,6 +238,56 @@ export const MyEventsPage: React.FC<MyEventsPageProps> = ({
   const scrollToToday = () => {
     const el = document.getElementById(`my-events-day-${todayKey}`);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleConfirmCancel = async () => {
+    const item = cancelTarget;
+    if (!currentUid || !item?.event) return;
+    const event = item.event;
+    setCancelBusy(true);
+    setCancelError(null);
+    try {
+      const nowIso = new Date().toISOString();
+      await runTransaction(db, async (tx) => {
+        const evRef = doc(db, 'events', event.id);
+        const regRef = doc(db, 'events', event.id, 'registrations', currentUid);
+        const evSnap = await tx.get(evRef);
+        const regSnap = await tx.get(regRef);
+        if (!evSnap.exists() || !regSnap.exists()) {
+          throw new Error('ไม่พบข้อมูลการลงทะเบียน');
+        }
+        const liveEv = evSnap.data() as CivicEvent;
+        const liveReg = regSnap.data() as EventRegistration;
+        if (liveReg.status !== 'registered') {
+          throw new Error('ไม่สามารถยกเลิกสถานะปัจจุบันได้');
+        }
+        tx.update(regRef, { status: 'cancelled', cancelledAt: nowIso });
+        tx.update(evRef, {
+          activeCount: Math.max(0, getSafeActiveCount(liveEv) - 1),
+          updatedAt: nowIso,
+        });
+      });
+      const calDelete = await tryDeleteFromGoogleCalendar({
+        uid: currentUid,
+        eventId: event.id,
+      }).catch(() => ({ deleted: false, reason: '' }));
+      const calSuffix = calDelete.deleted
+        ? ' และลบออกจาก Google Calendar ของท่านแล้ว'
+        : calDelete.reason && !calDelete.reason.includes('ไม่มีรายการนี้')
+          ? ` ลบออกจาก Google Calendar ไม่สำเร็จ (${calDelete.reason}) ท่านลบเองใน Google Calendar ได้`
+          : '';
+      setCancelFeedback({
+        kind: 'success',
+        text: `ยกเลิกการลงทะเบียน “${event.title}” แล้ว ที่นั่งถูกคืนสู่ระบบทันที${calSuffix}`,
+      });
+      setCancelTarget(null);
+    } catch (err) {
+      setCancelError(
+        err instanceof Error ? err.message : 'ยกเลิกการลงทะเบียนไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
+      );
+    } finally {
+      setCancelBusy(false);
+    }
   };
 
   if (!currentUid) {
@@ -254,16 +321,19 @@ export const MyEventsPage: React.FC<MyEventsPageProps> = ({
     );
   }
 
-  const emptyTitle =
-    items.length === 0
+  const isSearching = searchQuery.trim().length > 0;
+  const emptyTitle = isSearching
+    ? 'ไม่พบกิจกรรมที่ค้นหา'
+    : items.length === 0
       ? 'ยังไม่มีกิจกรรมที่ลงทะเบียน'
       : filter === 'past'
         ? 'ยังไม่มีกิจกรรมที่ผ่านมา'
         : filter === 'cancelled'
           ? 'ไม่มีรายการที่ยกเลิกไว้'
           : 'ไม่มีกิจกรรมในหมวดนี้';
-  const emptyHint =
-    items.length === 0
+  const emptyHint = isSearching
+    ? `ไม่พบกิจกรรมที่ตรงกับ “${searchQuery.trim()}” ลองพิมพ์ชื่อกิจกรรมหรือสถานที่ให้สั้นลง หรือล้างคำค้นหาแล้วลองใหม่`
+    : items.length === 0
       ? 'เมื่อท่านลงทะเบียนเข้าร่วมกิจกรรม กำหนดการและบัตร QR จะมาแสดงที่นี่ตามวันเวลา'
       : filter === 'past'
         ? 'กิจกรรมที่จบไปแล้วจะมาแสดงในหมวดนี้'
@@ -293,6 +363,25 @@ export const MyEventsPage: React.FC<MyEventsPageProps> = ({
           </button>
         )}
       </div>
+
+      {items.length >= 10 && (
+        <div className="mt-4">
+          <label
+            htmlFor="my-events-search"
+            className="block text-sm font-semibold text-slate-700 dark:text-slate-200"
+          >
+            ค้นหากิจกรรมของฉัน
+          </label>
+          <input
+            id="my-events-search"
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ค้นหาชื่อกิจกรรมหรือสถานที่..."
+            className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          />
+        </div>
+      )}
 
       {/* Filter tabs: large touch targets, readable Thai, counts included. */}
       <div
@@ -342,6 +431,19 @@ export const MyEventsPage: React.FC<MyEventsPageProps> = ({
             ลองโหลดใหม่
           </button>
         </div>
+      )}
+
+      {cancelFeedback && (
+        <p
+          role="status"
+          className={`mt-4 rounded-2xl border p-3.5 text-sm font-medium ${
+            cancelFeedback.kind === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300'
+              : 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300'
+          }`}
+        >
+          {cancelFeedback.text}
+        </p>
       )}
 
       {loading ? (
@@ -406,13 +508,13 @@ export const MyEventsPage: React.FC<MyEventsPageProps> = ({
                         : 'border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
                     }`}
                   >
-                    <span className="text-[11px] font-semibold leading-tight">
+                    <span className="text-xs font-semibold leading-tight">
                       {formatThaiWeekdayShort(group.dayMs)}
                     </span>
                     <span className="text-2xl font-bold leading-none tabular-nums">
                       {formatThaiDayNumber(group.dayMs)}
                     </span>
-                    <span className="text-[11px] font-medium leading-tight">
+                    <span className="text-xs font-medium leading-tight">
                       {formatThaiMonthShort(group.dayMs)}
                     </span>
                   </div>
@@ -427,12 +529,66 @@ export const MyEventsPage: React.FC<MyEventsPageProps> = ({
                       nowMs={now}
                       onOpenPass={() => onNavigateEventPass(item.eventId)}
                       onOpenDetail={() => onNavigateEventDetail(item.eventId)}
+                      onRequestCancel={() => {
+                        setCancelError(null);
+                        setCancelTarget(item);
+                      }}
                     />
                   ))}
                 </div>
               </div>
             </section>
           ))}
+        </div>
+      )}
+
+      {cancelTarget?.event && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="ยืนยันการยกเลิกการลงทะเบียน"
+            className="w-full space-y-4 rounded-t-3xl border border-slate-200 bg-white p-6 shadow-xl sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="mx-auto h-1 w-10 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              ยกเลิกการลงทะเบียน?
+            </h2>
+            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+              ท่านต้องการยกเลิกการลงทะเบียนกิจกรรม{' '}
+              <strong className="text-slate-900 dark:text-slate-100">
+                {cancelTarget.event.title}
+              </strong>{' '}
+              ({formatMyEventTimeRange(cancelTarget.event)}) ใช่หรือไม่
+              ที่นั่งของท่านจะถูกคืนให้ผู้อื่นทันที และบัตร QR ของท่านจะใช้ไม่ได้
+            </p>
+            {cancelError && (
+              <p
+                role="alert"
+                className="rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/30 dark:text-rose-300"
+              >
+                {cancelError}
+              </p>
+            )}
+            <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                disabled={cancelBusy}
+                onClick={() => setCancelTarget(null)}
+                className="min-h-[48px] rounded-xl border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                ไม่ยกเลิก เก็บการลงทะเบียนไว้
+              </button>
+              <button
+                type="button"
+                disabled={cancelBusy}
+                onClick={() => void handleConfirmCancel()}
+                className="min-h-[48px] rounded-xl bg-rose-600 px-4 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {cancelBusy ? 'กำลังยกเลิก...' : 'ยืนยันยกเลิกการลงทะเบียน'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
@@ -444,7 +600,8 @@ const MyEventScheduleCard: React.FC<{
   nowMs: number;
   onOpenPass: () => void;
   onOpenDetail: () => void;
-}> = ({ item, nowMs, onOpenPass, onOpenDetail }) => {
+  onRequestCancel: () => void;
+}> = ({ item, nowMs, onOpenPass, onOpenDetail, onRequestCancel }) => {
   const { event, registration } = item;
   const statusLabel = getMyEventStatusLabel(item, nowMs);
   const isMuted = registration.status === 'cancelled' || item.bucket === 'past';
@@ -518,10 +675,10 @@ const MyEventScheduleCard: React.FC<{
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             ค่าเข้าร่วม: {formatMyEventFee(event)}
             {registration.checkedInAt
-              ? ` · เช็กอินเมื่อ ${formatDateTimeDDMMYYYY(registration.checkedInAt)}`
+              ? ` · เช็กอินเมื่อ ${formatThaiShortDateTime(registration.checkedInAt)}`
               : registration.cancelledAt
-                ? ` · ยกเลิกเมื่อ ${formatDateTimeDDMMYYYY(registration.cancelledAt)}`
-                : ` · ลงทะเบียนเมื่อ ${formatDateTimeDDMMYYYY(registration.createdAt)}`}
+                ? ` · ยกเลิกเมื่อ ${formatThaiShortDateTime(registration.cancelledAt)}`
+                : ` · ลงทะเบียนเมื่อ ${formatThaiShortDateTime(registration.createdAt)}`}
           </p>
 
           {event.status === 'cancelled' && (
@@ -556,6 +713,20 @@ const MyEventScheduleCard: React.FC<{
               </button>
             </div>
           )}
+          {registration.status === 'registered' &&
+            event.status === 'scheduled' &&
+            canSelfCancelRegistration(event, registration, nowMs).allowed && (
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={onRequestCancel}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-rose-300 px-4 py-2.5 text-sm font-semibold text-rose-600 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                >
+                  <XCircle className="h-4 w-4 shrink-0" />
+                  ยกเลิกการลงทะเบียน
+                </button>
+              </div>
+            )}
           {registration.status === 'cancelled' && event.status === 'scheduled' && (
             <div className="mt-4">
               <button
@@ -605,7 +776,7 @@ const MyEventScheduleCard: React.FC<{
               : ' ท่านยังเปิดบัตร QR จากหน้ารายละเอียดกิจกรรมได้หากกิจกรรมยังเปิดอยู่'}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            ลงทะเบียนเมื่อ {formatDateTimeDDMMYYYY(registration.createdAt)}
+            ลงทะเบียนเมื่อ {formatThaiShortDateTime(registration.createdAt)}
           </p>
           {registration.status !== 'cancelled' && (
             <button

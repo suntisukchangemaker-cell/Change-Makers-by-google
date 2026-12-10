@@ -233,7 +233,7 @@ export const DriveAttachButton: React.FC<DriveAttachButtonProps> = ({
             </span>
 
             <p className="mt-2 text-xs leading-relaxed text-slate-500">
-              สำหรับสมาชิกองค์กร (Org Members) เท่านั้น ระบบจะขออนุญาตเข้าถึง Google Drive
+              สำหรับสมาชิกองค์กรเท่านั้น ระบบจะขออนุญาตเข้าถึง Google Drive
               เฉพาะตอนท่านกดใช้งาน ไฟล์รูปภาพจะถูกสำเนาเข้าระบบเพื่อให้ผู้อ่านทุกคนเห็นได้
               ส่วนเอกสารจะแนบเป็นลิงก์ไปยังไฟล์ใน Drive ของท่าน
               ผู้อื่นจะเปิดเอกสารได้ตามสิทธิ์แชร์ไฟล์นั้นใน Google Drive

@@ -1422,7 +1422,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     const createObjUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock');
     const revokeObjUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    fireEvent.click(screen.getByRole('button', { name: /Export \.md/ }));
+    fireEvent.click(screen.getByRole('button', { name: /ส่งออกข้อความ/ }));
     expect(screen.getByText(/ดาวน์โหลดไฟล์ chat-\d{4}-\d{2}-\d{2}\.md/)).toBeTruthy();
     createObjUrlSpy.mockRestore();
     revokeObjUrlSpy.mockRestore();

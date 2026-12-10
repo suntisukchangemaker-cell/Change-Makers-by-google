@@ -153,7 +153,7 @@ export const MentionInput: React.FC<MentionInputProps> = ({
                       {sanitizePlainText(m.displayName || m.uid)}
                     </span>
                     {m.email && (
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">{m.email}</span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">{m.email}</span>
                     )}
                   </button>
                 </li>
@@ -162,7 +162,7 @@ export const MentionInput: React.FC<MentionInputProps> = ({
           )}
         </div>
       </div>
-      {hint && <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{hint}</p>}
+      {hint && <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{hint}</p>}
       {error && <p className="mt-1 text-xs text-rose-600">{error}</p>}
     </div>
   );

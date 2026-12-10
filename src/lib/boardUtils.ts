@@ -152,7 +152,7 @@ export function validateThreadTarget(targetMessage: BoardMessage | undefined | n
   if (targetMessage.parentId !== null) {
     return {
       valid: false,
-      error: 'รองรับการตอบกลับในเธรดเพียง 1 ชั้นเท่านั้น ไม่สามารถแตกเธรดซ้อนได้',
+      error: 'ตอบกลับได้เพียงชั้นเดียวเท่านั้น ไม่สามารถตอบกลับซ้อนหลายชั้นได้',
     };
   }
   return { valid: true };

@@ -176,6 +176,58 @@ describe('กิจกรรมของฉัน schedule page', () => {
     expect(props.onNavigateEventsList).toHaveBeenCalledTimes(1);
   });
 
+  it('cancels a future registration from the card via the confirm popup and returns the seat', async () => {
+    seedRegistration(evNext, 'registered');
+    renderPage();
+
+    expect(await screen.findByText('เวิร์กชอปถ่ายภาพในอนาคต')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ยกเลิกการลงทะเบียน' }));
+    expect(await screen.findByText('ยกเลิกการลงทะเบียน?')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันยกเลิกการลงทะเบียน' }));
+
+    await waitFor(() => {
+      const reg = fakeDb.docs.get('events/ev_next/registrations/usr_admin') as Record<
+        string,
+        unknown
+      >;
+      expect(reg.status).toBe('cancelled');
+      expect((fakeDb.docs.get('events/ev_next') as Record<string, unknown>).activeCount).toBe(0);
+    });
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('ที่นั่งถูกคืนสู่ระบบทันที');
+    // The cancelled card leaves the default upcoming view.
+    await waitFor(() => {
+      expect(screen.queryByText('เวิร์กชอปถ่ายภาพในอนาคต')).toBeNull();
+    });
+  });
+
+  it('shows a search box once there are 10+ registrations and filters by title', async () => {
+    const many: CivicEvent[] = [];
+    for (let i = 0; i < 11; i += 1) {
+      const ev = makeEvent({
+        id: `ev_s${i}`,
+        title: i === 3 ? 'กิจกรรมค้นหาพิเศษ' : `กิจกรรมทั่วไปหมายเลข ${i}`,
+        startAt: '2026-12-20T02:00:00.000Z',
+        endAt: '2026-12-20T05:00:00.000Z',
+        registrationCloseAt: '2026-12-19T00:00:00.000Z',
+      });
+      many.push(ev);
+      seedRegistration(ev, 'registered');
+    }
+    renderPage({ events: many });
+
+    const search = await screen.findByLabelText('ค้นหากิจกรรมของฉัน');
+    expect(screen.getByText('กิจกรรมทั่วไปหมายเลข 0')).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'ค้นหาพิเศษ' } });
+    await waitFor(() => {
+      expect(screen.getByText('กิจกรรมค้นหาพิเศษ')).toBeTruthy();
+      expect(screen.queryByText('กิจกรรมทั่วไปหมายเลข 0')).toBeNull();
+    });
+
+    fireEvent.change(search, { target: { value: 'ไม่มีกิจกรรมนี้' } });
+    expect(await screen.findByText('ไม่พบกิจกรรมที่ค้นหา')).toBeTruthy();
+  });
+
   it('asks a signed-out visitor to log in before viewing the schedule', async () => {
     const props = renderPage({ currentUid: null });
     expect(await screen.findByText('เข้าสู่ระบบเพื่อดูกิจกรรมของฉัน')).toBeTruthy();

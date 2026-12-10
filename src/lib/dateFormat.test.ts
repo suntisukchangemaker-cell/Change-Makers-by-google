@@ -3,6 +3,9 @@ import {
   formatCampaignDateDisplay,
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY,
+  formatThaiShortDate,
+  formatThaiShortDateRange,
+  formatThaiShortDateTime,
   formatTimeHHMM,
   fromBangkokDateTimeLocalInput,
   toBangkokDateTimeLocalInput,
@@ -24,6 +27,19 @@ describe('UI Date Formatting (dd/mm/yyyy · Asia/Bangkok)', () => {
     expect(formatTimeHHMM('2026-12-03T09:05')).toBe('09:05');
     expect(formatDateTimeDDMMYYYY('2026-12-03T09:05')).toBe('03/12/2026 09:05');
     expect(formatDateTimeDDMMYYYY('2026-12-03T02:00:00.000Z')).toBe('03/12/2026 09:00');
+  });
+
+  it('formats short Thai dates with the Buddhist year for public cards', () => {
+    // 2026-12-20T02:00Z is 09:00 in Bangkok.
+    expect(formatThaiShortDate('2026-12-20T02:00:00.000Z')).toBe('20 ธ.ค. 2569');
+    expect(formatThaiShortDateTime('2026-12-20T02:00:00.000Z')).toBe('20 ธ.ค. 2569 09:00 น.');
+    expect(formatThaiShortDateRange('2026-12-20T02:00:00.000Z', '2026-12-20T05:00:00.000Z')).toBe(
+      '20 ธ.ค. 2569 เวลา 09:00-12:00 น.'
+    );
+    expect(formatThaiShortDateRange('2026-12-20T02:00:00.000Z', '2026-12-21T05:00:00.000Z')).toBe(
+      '20 ธ.ค. 2569 09:00 น. ถึง 21 ธ.ค. 2569 12:00 น.'
+    );
+    expect(formatThaiShortDate('')).toBe('');
   });
 
   it('converts between Asia/Bangkok datetime-local and UTC ISO reliably', () => {

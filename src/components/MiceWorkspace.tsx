@@ -52,6 +52,8 @@ import {
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY,
   formatTimeHHMM,
+  formatThaiShortDateRange,
+  formatThaiShortDateTime,
   fromBangkokDateTimeLocalInput,
   toBangkokDateTimeLocalInput,
 } from '../lib/dateFormat';
@@ -111,10 +113,10 @@ interface MiceWorkspaceProps {
 }
 
 const FLOW_LABEL: Record<FlowStage, string> = {
-  draft: 'ร่าง (Draft)',
-  members_portal: 'สมาชิกเว็บ (Members Portal)',
-  org_members: 'สมาชิกองค์กร (Org Members)',
-  public: 'สาธารณะ (Public)',
+  draft: 'ร่าง',
+  members_portal: 'สมาชิกเว็บ',
+  org_members: 'สมาชิกองค์กร',
+  public: 'สาธารณะ',
 };
 
 export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
@@ -212,7 +214,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       await shareOrCopyLink({
         url,
         title: event.title,
-        text: `${event.title} · ${formatDateDDMMYYYY(event.startAt)} ${formatTimeHHMM(event.startAt)}`,
+        text: `${event.title} · ${formatThaiShortDateTime(event.startAt)}`,
       });
       setSharedEventId(event.id);
       window.setTimeout(() => setSharedEventId((prev) => (prev === event.id ? null : prev)), 2500);
@@ -458,7 +460,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           },
         }));
       } else {
-        setActionMsg(`ลงทะเบียนสำเร็จ!${calNote} กำลังแสดงบัตร QR Pass`);
+        setActionMsg(`ลงทะเบียนสำเร็จ!${calNote} กำลังแสดงบัตร QR`);
         onNavigateEventPass(event.id);
       }
     } catch (err) {
@@ -1141,7 +1143,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           ความยินยอมคุ้มครองข้อมูลส่วนบุคคล (PDPA)
         </h2>
         <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-          Change makers จะบันทึกชื่อแสดงผลและข้อมูลการเข้าร่วมกิจกรรมของคุณเพื่อออกบัตร QR Pass และตรวจสอบสิทธิ์หน้างานตามนโยบาย PDPA เวอร์ชัน {PDPA_CONSENT_VERSION} (สามารถยกเลิกการลงทะเบียนได้ก่อนเวลาเริ่มงาน)
+          Change makers จะบันทึกชื่อแสดงผลและข้อมูลการเข้าร่วมกิจกรรมของคุณเพื่อออกบัตร QR และตรวจสอบสิทธิ์หน้างานตามนโยบาย PDPA เวอร์ชัน {PDPA_CONSENT_VERSION} (สามารถยกเลิกการลงทะเบียนได้ก่อนเวลาเริ่มงาน)
         </p>
         {pdpaError && (
           <p role="alert" className="rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
@@ -1201,7 +1203,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           <div className="mx-auto max-w-lg px-4 py-12 text-center">
             <h1 className="text-xl font-bold">ยังไม่มีบัตรสำหรับกิจกรรมนี้</h1>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              กรุณาลงทะเบียนเข้าร่วมกิจกรรมเพื่อรับ QR Pass ส่วนตัว
+              กรุณาลงทะเบียนเข้าร่วมกิจกรรมเพื่อรับบัตร QR ส่วนตัว
             </p>
             <button
               type="button"
@@ -1242,14 +1244,13 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           <div className="mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <div className="border-b border-slate-200 bg-slate-50 px-5 py-4 dark:border-slate-800 dark:bg-slate-950">
               <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">
-                Change makers QR Pass · บัตรของฉัน
+                บัตร QR ของฉัน
               </p>
               <h1 className="mt-1 text-lg font-bold text-slate-900 dark:text-slate-100">
                 {selectedEvent.title}
               </h1>
               <p className="mt-1 text-xs text-slate-500">
-                {formatDateDDMMYYYY(selectedEvent.startAt)} {formatTimeHHMM(selectedEvent.startAt)}–
-                {formatTimeHHMM(selectedEvent.endAt)} · {selectedEvent.venueName}
+                {formatThaiShortDateRange(selectedEvent.startAt, selectedEvent.endAt)} · {selectedEvent.venueName}
               </p>
             </div>
 
@@ -1272,7 +1273,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               <p className="mt-1 text-xs font-medium text-slate-500">
                 สถานะ:{' '}
                 {myRegistration.status === 'checked_in'
-                  ? `เช็กอินแล้วเมื่อ ${formatDateTimeDDMMYYYY(myRegistration.checkedInAt)}`
+                  ? `เช็กอินแล้วเมื่อ ${formatThaiShortDateTime(myRegistration.checkedInAt)}`
                   : myRegistration.status === 'cancelled'
                   ? 'ยกเลิกการลงทะเบียนแล้ว'
                   : 'ลงทะเบียนสำเร็จ (พร้อมเช็กอิน)'}
@@ -1283,7 +1284,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   {/* FR-MICE-14: QR Pass min 240px width */}
                   <img
                     src={qrDataUrl}
-                    alt="Event QR Pass"
+                    alt="รูปบัตร QR ของฉัน"
                     className="h-60 w-60 min-w-[240px]"
                   />
                 </div>
@@ -1459,7 +1460,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               {selectedEvent.changedNoticeAt && selectedEvent.status === 'scheduled' && (
                 <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
-                  <span>มีการเปลี่ยนแปลงกำหนดการหรือสถานที่ (อัปเดตล่าสุด {formatDateTimeDDMMYYYY(selectedEvent.changedNoticeAt)})</span>
+                  <span>มีการเปลี่ยนแปลงกำหนดการหรือสถานที่ (อัปเดตล่าสุด {formatThaiShortDateTime(selectedEvent.changedNoticeAt)})</span>
                 </div>
               )}
 
@@ -1476,8 +1477,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
                   <Calendar className="h-4 w-4 shrink-0 text-blue-600" />
                   <span>
-                    {formatDateDDMMYYYY(selectedEvent.startAt)} {formatTimeHHMM(selectedEvent.startAt)}–
-                    {formatTimeHHMM(selectedEvent.endAt)} (เวลาประเทศไทย)
+                    {formatThaiShortDateRange(selectedEvent.startAt, selectedEvent.endAt)} (เวลาประเทศไทย)
                   </span>
                 </p>
                 <p className="flex items-start gap-2 text-slate-700 dark:text-slate-300">
@@ -1557,7 +1557,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                   ค่าเข้าร่วม: {eventFee > 0 ? formatThaiBaht(eventFee) : 'ฟรี'}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  ปิดรับสมัคร: {formatDateTimeDDMMYYYY(selectedEvent.registrationCloseAt)}
+                  ปิดรับสมัคร: {formatThaiShortDateTime(selectedEvent.registrationCloseAt)}
                 </p>
 
                 {actionError && (
@@ -1574,7 +1574,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                       className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700"
                     >
                       <QrCode className="h-4 w-4" />
-                      ดูบัตร QR Pass ของฉัน
+                      ดูบัตร QR ของฉัน
                     </button>
                   ) : (
                     <button
@@ -1724,10 +1724,10 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-              กิจกรรมและอีเวนต์ (MICE Events)
+              กิจกรรมและอีเวนต์
             </h1>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              ลงทะเบียนเข้าร่วมกิจกรรม รับบัตร QR Pass ทันที พร้อมเพิ่มกำหนดการลงปฏิทิน
+              ลงทะเบียนเข้าร่วมกิจกรรม รับบัตร QR ทันที พร้อมเพิ่มกำหนดการลงปฏิทิน
             </p>
           </div>
           {currentUid && onNavigateMyEvents && (
@@ -1833,8 +1833,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                         {ev.title}
                       </h2>
                       <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                        {formatDateDDMMYYYY(ev.startAt)} {formatTimeHHMM(ev.startAt)}–
-                        {formatTimeHHMM(ev.endAt)}
+                        {formatThaiShortDateRange(ev.startAt, ev.endAt)}
                       </p>
                       <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
                         {ev.venueName}
@@ -2020,7 +2019,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                 onChange={(e) => setEvFee(e.target.value)}
                 className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
               />
-              <p className="mt-1 text-[11px] text-slate-500">
+              <p className="mt-1 text-xs text-slate-500">
                 {Number(evFee) > 0
                   ? `ปุ่มลงทะเบียนจะแสดง "ลงทะเบียน" · ${formatThaiBaht(Number(evFee))}`
                   : 'ปุ่มลงทะเบียนจะแสดง "ลงทะเบียนฟรี"'}
@@ -2685,7 +2684,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold">ยืนยันการแก้ไขกำหนดการ</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              กิจกรรมนี้มีผู้ลงทะเบียนอยู่แล้ว ระบบจะแสดงป้าย “มีการเปลี่ยนแปลง” บนหน้ากิจกรรมและบัตร QR Pass ของผู้สมัคร
+              กิจกรรมนี้มีผู้ลงทะเบียนอยู่แล้ว ระบบจะแสดงป้าย “มีการเปลี่ยนแปลง” บนหน้ากิจกรรมและบัตร QR ของผู้สมัคร
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button

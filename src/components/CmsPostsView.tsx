@@ -76,10 +76,10 @@ interface CmsPostsViewProps {
 }
 
 const FLOW_STAGE_LABEL: Record<FlowStage, string> = {
-  draft: 'ร่าง (Draft)',
-  members_portal: 'สมาชิกเว็บ (Members Portal)',
-  org_members: 'เฉพาะสมาชิกองค์กร (Org Members)',
-  public: 'สาธารณะ (Public)',
+  draft: 'ร่าง',
+  members_portal: 'สมาชิกเว็บ',
+  org_members: 'เฉพาะสมาชิกองค์กร',
+  public: 'สาธารณะ',
 };
 
 export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
@@ -1175,7 +1175,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                   <p className="mt-1 text-xs text-rose-600">{fieldErrors.category}</p>
                 )}
                 {!canPublish && (
-                  <p className="mt-1 text-[11px] text-slate-500">
+                  <p className="mt-1 text-xs text-slate-500">
                     เพิ่มหมวดหมู่ใหม่ได้ตั้งแต่ระดับ editor ขึ้นไป
                   </p>
                 )}
@@ -1518,7 +1518,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                               </div>
                             )}
                           </div>
-                          <p className="truncate text-[11px] text-slate-400" title={img.imageUrl || ''}>
+                          <p className="truncate text-xs text-slate-400" title={img.imageUrl || ''}>
                             {img.imageUrl
                               ? (img.imageUrl.startsWith('data:')
                                   ? `data:image (base64) · ${img.imageUrl.length.toLocaleString()} chars`

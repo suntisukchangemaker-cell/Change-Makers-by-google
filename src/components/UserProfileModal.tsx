@@ -527,7 +527,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               <div>
                 <label htmlFor="profile-display-name" className={labelCls}>ชื่อที่แสดงในระบบ *</label>
                 <input id="profile-display-name" type="text" required maxLength={100} value={displayName} onChange={(e) => setDisplayName(e.target.value)} className={inputCls} />
-                <p className="mt-1 text-[11px] text-slate-500">ชื่อนี้จะแสดงในกระดานพูดคุย รายชื่อผู้ลงทะเบียน และการกล่าวถึง (@)</p>
+                <p className="mt-1 text-sm text-slate-500">ชื่อนี้จะแสดงในกระดานพูดคุย รายชื่อผู้ลงทะเบียน และการกล่าวถึง (@)</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="submit" disabled={busy} className={primaryBtnCls}>{busy ? 'กำลังบันทึก...' : 'บันทึกข้อมูลส่วนตัว'}</button>
@@ -605,7 +605,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               <div>
                 <label htmlFor="profile-contact-email" className={labelCls}>อีเมลสำหรับติดต่อ</label>
                 <input id="profile-contact-email" type="email" maxLength={160} value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="name@example.com" className={inputCls} />
-                <p className="mt-1 text-[11px] text-slate-500">อีเมลนี้แยกจากอีเมลที่ใช้เข้าสู่ระบบ{loginEmail ? ` (${loginEmail})` : ''} ข้อมูลติดต่อเห็นเฉพาะท่านและผู้ดูแลระบบ</p>
+                <p className="mt-1 text-sm text-slate-500">อีเมลนี้แยกจากอีเมลที่ใช้เข้าสู่ระบบ{loginEmail ? ` (${loginEmail})` : ''} ข้อมูลติดต่อเห็นเฉพาะท่านและผู้ดูแลระบบ</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="submit" disabled={busy} className={primaryBtnCls}>{busy ? 'กำลังบันทึก...' : 'บันทึกข้อมูลติดต่อ'}</button>
@@ -650,7 +650,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                   {row.label}
                 </label>
               ))}
-              <p className="text-[11px] text-slate-500">ขณะนี้ระบบบันทึกค่าที่ท่านเลือกไว้ก่อน การส่งอีเมลแจ้งเตือนจริงจะเปิดใช้ในขั้นตอนถัดไป</p>
+              <p className="text-sm text-slate-500">ขณะนี้ระบบบันทึกค่าที่ท่านเลือกไว้ก่อน การส่งอีเมลแจ้งเตือนจริงจะเปิดใช้ในขั้นตอนถัดไป</p>
               <div className="flex flex-wrap gap-2">
                 <button type="submit" disabled={busy} className={primaryBtnCls}>{busy ? 'กำลังบันทึก...' : 'บันทึกการแจ้งเตือน'}</button>
                 <button type="button" disabled={busy} onClick={() => setEditSection(null)} className={secondaryBtnCls}>ยกเลิก</button>
@@ -713,7 +713,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             <button type="button" onClick={handleDownloadMyData} className={secondaryBtnCls}>
               <Download className="h-4 w-4" /> ดาวน์โหลดข้อมูลของฉัน (JSON)
             </button>
-            <p className="text-[11px] leading-relaxed text-slate-500">
+            <p className="text-xs leading-relaxed text-slate-500">
               ต้องการลบบัญชีหรือข้อสงสัยเรื่องข้อมูลส่วนตัว กรุณาติดต่อผู้ดูแลระบบ
               {isOrgMember ? ' ผ่านหัวหน้าองค์กรของท่าน' : 'ผ่านหน้าเข้าสู่ระบบ'} เพื่อดำเนินการให้ปลอดภัย
             </p>

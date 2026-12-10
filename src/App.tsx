@@ -41,6 +41,7 @@ import { AuthModal } from './components/AuthModal';
 import { UserProfileModal } from './components/UserProfileModal';
 import { GoogleCalendarSection, GoogleCalendarSignupPrompt, GoogleDriveSection } from './components/GoogleSettingsSections';
 import { hasCalendarPromptDismissedLocally, readUserPrivate } from './lib/googleClient';
+import { formatOrgRoleThai } from './lib/roleLabels';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { NewsWeb } from './components/NewsWeb';
 
@@ -1346,7 +1347,9 @@ export default function App() {
     ? currentUser.displayName.trim().slice(0, 2).toUpperCase()
     : 'CM';
 
-  const displayRoleLabel = !currentUser ? 'guest' : activeOrgRole || globalRole;
+  const displayRoleLabel = formatOrgRoleThai(
+    !currentUser ? 'guest' : activeOrgRole || globalRole
+  );
 
   const isOrgMemberUser =
     joinedOrgs.length > 0 ||
@@ -1405,7 +1408,7 @@ export default function App() {
 
                   {orgDropdownOpen && (
                     <div className="fixed inset-x-3 top-[52px] z-50 space-y-1.5 rounded-2xl border border-slate-200 bg-white p-2 shadow-lg md:absolute md:inset-x-auto md:left-0 md:top-full md:mt-1.5 md:w-72 dark:border-slate-700 dark:bg-slate-900">
-                      <p className="px-2.5 pt-1 text-[11px] font-medium text-slate-500">
+                      <p className="px-2.5 pt-1 text-xs font-medium text-slate-500">
                         องค์กรของคุณ ({joinedOrgs.length})
                       </p>
 
@@ -1433,8 +1436,8 @@ export default function App() {
                             >
                               <div className="min-w-0">
                                 <p className="truncate text-xs font-semibold">{entry.org.name}</p>
-                                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                  {effectiveEntryRole}
+                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                  {formatOrgRoleThai(effectiveEntryRole)}
                                   {isPrimary ? ' · องค์กรหลัก' : ''}
                                 </p>
                               </div>
@@ -1465,7 +1468,7 @@ export default function App() {
                             สร้างองค์กรหลักของฉัน (1 แห่ง)
                           </button>
                         ) : (
-                          <p className="px-2.5 py-1.5 text-[11px] text-slate-400">
+                          <p className="px-2.5 py-1.5 text-xs text-slate-400">
                             ใช้สิทธิ์สร้าง Primary Org แล้ว (1 คน 1 องค์กร)
                           </p>
                         )}
@@ -1512,7 +1515,7 @@ export default function App() {
                 }`}
               >
                 <Hash className="h-3.5 w-3.5" />
-                พื้นที่ทีม (CMS)
+                พื้นที่ทีม
               </button>
               <button
                 type="button"
@@ -1524,7 +1527,7 @@ export default function App() {
                 }`}
               >
                 <Lock className="h-3.5 w-3.5" />
-                Vault
+                คลังรหัสผ่าน
               </button>
             </nav>
 
@@ -1560,7 +1563,7 @@ export default function App() {
                         className="h-7 w-7 rounded-full object-cover"
                       />
                     ) : (
-                      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
+                      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
                         {initials}
                       </span>
                     )}
@@ -1583,7 +1586,7 @@ export default function App() {
                         <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                           {currentUser.displayName}
                         </p>
-                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                           {displayRoleLabel}
                           {userEmail ? ` · ${userEmail}` : ''}
                         </p>
@@ -1819,7 +1822,7 @@ export default function App() {
                   <div className="mx-auto max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 text-center dark:border-slate-800 dark:bg-slate-900">
                     <Hash className="mx-auto h-10 w-10 text-blue-600" />
                     <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                      พื้นที่ทำงานองค์กร Change makers (CMS)
+                      พื้นที่ทำงานองค์กร Change makers
                     </h1>
                     <p className="text-sm text-slate-600 dark:text-slate-300">
                       กรุณาเข้าสู่ระบบเพื่อเข้าถึงกระดานพูดคุย (Boards) การเขียนบทความ และการจัดการอีเวนต์ขององค์กร
@@ -1874,7 +1877,7 @@ export default function App() {
                           <h1 className="truncate text-base font-bold text-slate-900 sm:text-lg dark:text-slate-100">
                             {activeOrg.name}
                           </h1>
-                          <span className="shrink-0 rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                          <span className="shrink-0 rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                             {activeOrgRole}
                           </span>
                         </div>
@@ -2044,7 +2047,7 @@ export default function App() {
             },
             {
               id: 'vault',
-              label: 'Vault',
+              label: 'คลังรหัสผ่าน',
               icon: Lock,
               active: route.section === 'vault' && !route.joinInviteCode,
               path: '/vault',

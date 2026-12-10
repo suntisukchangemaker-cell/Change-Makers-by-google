@@ -139,7 +139,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                 >
                   <span className="min-w-0 flex-1 truncate">{o.label}</span>
                   {o.hint && (
-                    <span className="shrink-0 text-[11px] text-slate-400">{o.hint}</span>
+                    <span className="shrink-0 text-xs text-slate-400">{o.hint}</span>
                   )}
                   {o.value === value && <Check className="h-4 w-4 shrink-0 text-blue-600" />}
                 </button>

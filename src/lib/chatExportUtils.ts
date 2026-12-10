@@ -63,7 +63,7 @@ export function formatChatMessageForProjectTask(params: {
 
   if (includeReplies && activeReplies.length > 0) {
     lines.push('');
-    lines.push(`--- การตอบกลับในเธรด (${activeReplies.length}) ---`);
+    lines.push(`--- การตอบกลับ (${activeReplies.length}) ---`);
     for (const rep of activeReplies) {
       const repAuthor = sanitizePlainText(rep.authorName) || 'สมาชิก';
       const repBody = sanitizePlainText(rep.body);

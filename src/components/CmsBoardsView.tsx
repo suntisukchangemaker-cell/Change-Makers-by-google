@@ -80,6 +80,7 @@ import {
   validateChatExportTarget,
 } from '../lib/chatExportUtils';
 import { sanitizePlainText } from '../lib/sanitize';
+import { formatOrgRoleThai } from '../lib/roleLabels';
 import { DriveAttachButton } from './DriveAttachButton';
 
 interface CmsBoardsViewProps {
@@ -649,7 +650,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
       const parentMsg = messages.find((m) => m.id === parentId);
       const threadCheck = validateThreadTarget(parentMsg);
       if (!threadCheck.valid) {
-        setComposerError(threadCheck.error || 'ไม่สามารถตอบกลับเธรดนี้ได้');
+        setComposerError(threadCheck.error || 'ไม่สามารถตอบกลับข้อความนี้ได้');
         return;
       }
     }
@@ -696,7 +697,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
           if (!parentSnap.exists()) throw new Error('ไม่พบข้อความหลัก');
           const parentData = parentSnap.data() as BoardMessage;
           if (parentData.parentId !== null) {
-            throw new Error('รองรับ Thread เพียง 1 ชั้นเท่านั้น');
+            throw new Error('ตอบกลับได้เพียงชั้นเดียวเท่านั้น');
           }
           tx.set(
             doc(db, 'boards', selectedBoard.id, 'messages', msgId),
@@ -1048,7 +1049,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                 href={lk.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex min-h-[36px] max-w-xs items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs hover:border-blue-500 dark:border-slate-700 dark:bg-slate-800/70"
+                className="inline-flex min-h-[44px] max-w-xs items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs hover:border-blue-500 dark:border-slate-700 dark:bg-slate-800/70"
               >
                 <Icon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
                 <span className="truncate font-medium text-slate-800 dark:text-slate-200">
@@ -1066,7 +1067,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                 if (lk.type === 'post' && postObj) onNavigateLinkedPost(postObj.id);
                 if (lk.type === 'event') onNavigateLinkedEvent(lk.refId);
               }}
-              className="inline-flex min-h-[36px] max-w-xs items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs hover:border-blue-500 dark:border-slate-700 dark:bg-slate-800/70"
+              className="inline-flex min-h-[44px] max-w-xs items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs hover:border-blue-500 dark:border-slate-700 dark:bg-slate-800/70"
             >
               <Icon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
               <span className="truncate font-medium text-slate-800 dark:text-slate-200">
@@ -1125,7 +1126,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
           <button
             type="button"
             onClick={() => setShowArchived(false)}
-            className={`min-h-[40px] flex-1 ${
+            className={`min-h-[44px] flex-1 ${
               !showArchived
                 ? 'border-b-2 border-blue-600 text-blue-600'
                 : 'text-slate-500'
@@ -1136,7 +1137,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
           <button
             type="button"
             onClick={() => setShowArchived(true)}
-            className={`min-h-[40px] flex-1 ${
+            className={`min-h-[44px] flex-1 ${
               showArchived
                 ? 'border-b-2 border-blue-600 text-blue-600'
                 : 'text-slate-500'
@@ -1185,7 +1186,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                             setBoardDescInput(board.description || '');
                             setBoardFormError(null);
                           }}
-                          className="min-h-[36px] min-w-[36px] rounded p-1.5 text-slate-400 hover:text-slate-700"
+                          className="min-h-[44px] min-w-[44px] rounded p-1.5 text-slate-400 hover:text-slate-700"
                           title="แก้ไขกระดาน"
                         >
                           <Settings className="h-3.5 w-3.5" />
@@ -1194,7 +1195,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setArchiveConfirmBoard(board)}
-                            className="min-h-[36px] min-w-[36px] rounded p-1.5 text-slate-400 hover:text-amber-600"
+                            className="min-h-[44px] min-w-[44px] rounded p-1.5 text-slate-400 hover:text-amber-600"
                             title="เก็บถาวร"
                           >
                             <Archive className="h-3.5 w-3.5" />
@@ -1206,7 +1207,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleRestoreBoard(board)}
-                          className="min-h-[36px] min-w-[36px] rounded p-1.5 text-emerald-600 hover:bg-emerald-50"
+                          className="min-h-[44px] min-w-[44px] rounded p-1.5 text-emerald-600 hover:bg-emerald-50"
                           title="คืนค่ากระดาน"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
@@ -1219,7 +1220,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                               setPermDeleteConfirmName('');
                               setComposerError(null);
                             }}
-                            className="min-h-[36px] min-w-[36px] rounded p-1.5 text-rose-600 hover:bg-rose-50"
+                            className="min-h-[44px] min-w-[44px] rounded p-1.5 text-rose-600 hover:bg-rose-50"
                             title="ลบถาวร"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1273,7 +1274,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleCopyBoardTranscript()}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     title="คัดลอกบทสนทนาทั้งหมดในกระดานนี้"
                   >
                     {transcriptCopied ? (
@@ -1286,11 +1287,11 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                   <button
                     type="button"
                     onClick={handleDownloadBoardTranscript}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                    title="ส่งออกบทสนทนาเป็นไฟล์ Markdown"
+                    className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    title="ส่งออกบทสนทนาเป็นไฟล์ข้อความ"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>Export .md</span>
+                    <span>ส่งออกข้อความ</span>
                   </button>
                 </div>
               )}
@@ -1352,13 +1353,13 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleJumpToPinned(pm.id)}
-                            className="min-h-[40px] min-w-0 flex-1 text-left"
+                            className="min-h-[44px] min-w-0 flex-1 text-left"
                             aria-label={`ดูข้อความปักหมุด: ${preview.slice(0, 60)}`}
                           >
                             <span className="block truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
                               {preview.length > 120 ? `${preview.slice(0, 120)}…` : preview}
                             </span>
-                            <span className="block text-[11px] text-slate-500">
+                            <span className="block text-xs text-slate-500">
                               {sanitizePlainText(pm.authorName)} · ปักหมุด {formatDateTimeDDMMYYYY(pm.pinnedAt || pm.createdAt)}
                             </span>
                           </button>
@@ -1368,7 +1369,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                                 type="button"
                                 disabled={pinBusyId === pm.id}
                                 onClick={() => void handleTogglePin(pm)}
-                                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                                className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-sm font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
                               >
                                 <PinOff className="h-3.5 w-3.5" />
                                 {pinBusyId === pm.id ? 'กำลังดำเนินการ...' : 'ถอดหมุด'}
@@ -1388,7 +1389,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setMsgLimit((n) => n + MESSAGE_PAGE_SIZE)}
-                    className="min-h-[40px] rounded-lg border border-slate-200 px-4 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                    className="min-h-[44px] rounded-lg border border-slate-200 px-4 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
                   >
                     โหลดข้อความเก่ากว่า
                   </button>
@@ -1441,7 +1442,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                             <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
                               {sanitizePlainText(msg.authorName)}
                             </span>
-                            <span className="text-xs text-slate-500">{msg.authorRole}</span>
+                            <span className="text-xs text-slate-500">{formatOrgRoleThai(msg.authorRole)}</span>
                             <span className="text-xs text-slate-400 tabular-nums">
                               {formatDateTimeDDMMYYYY(msg.createdAt)}
                             </span>
@@ -1467,14 +1468,14 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => void handleSaveEditedMessage(msg)}
-                                  className="min-h-[36px] rounded bg-blue-600 px-3 text-xs font-semibold text-white"
+                                  className="min-h-[44px] rounded bg-blue-600 px-3 text-xs font-semibold text-white"
                                 >
                                   บันทึก
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setEditingMsgId(null)}
-                                  className="min-h-[36px] rounded border border-slate-300 px-3 text-xs"
+                                  className="min-h-[44px] rounded border border-slate-300 px-3 text-xs"
                                 >
                                   ยกเลิก
                                 </button>
@@ -1506,7 +1507,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                                   }}
                                   className="block w-full rounded-lg bg-slate-50 px-2.5 py-1.5 text-left hover:bg-slate-100 dark:bg-slate-900/70 dark:hover:bg-slate-800"
                                 >
-                                  <span className="flex flex-wrap items-baseline gap-1.5 text-[11px]">
+                                  <span className="flex flex-wrap items-baseline gap-1.5 text-xs">
                                     <span className="font-semibold text-slate-800 dark:text-slate-200">
                                       {sanitizePlainText(rep.authorName)}
                                     </span>
@@ -1529,21 +1530,21 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                                 setActiveThreadRootId(msg.id);
                                 setMobileView('thread');
                               }}
-                              className="mt-2 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300"
+                              className="mt-2 inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-blue-50 px-3 text-sm font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300"
                             >
                               <MessageSquare className="h-3.5 w-3.5" />
                               {threadPreview.count} การตอบกลับ
                             </button>
                           )}
 
-                          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+                          <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
                             <button
                               type="button"
                               onClick={() => {
                                 setActiveThreadRootId(msg.id);
                                 setMobileView('thread');
                               }}
-                              className="inline-flex min-h-[36px] items-center gap-1 font-medium text-blue-600 hover:underline dark:text-blue-400"
+                              className="inline-flex min-h-[44px] items-center gap-1 font-medium text-blue-600 hover:underline dark:text-blue-400"
                             >
                               <MessageSquare className="h-3.5 w-3.5" />
                               ตอบกลับ
@@ -1565,7 +1566,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                                       ? `ถอดหมุดข้อความของ ${sanitizePlainText(msg.authorName)}`
                                       : `ปักหมุดข้อความของ ${sanitizePlainText(msg.authorName)}`
                                   }
-                                  className={`inline-flex min-h-[36px] items-center gap-1 font-medium hover:underline disabled:opacity-50 ${
+                                  className={`inline-flex min-h-[44px] items-center gap-1 font-medium hover:underline disabled:opacity-50 ${
                                     msg.pinnedAt
                                       ? 'text-amber-700 dark:text-amber-300'
                                       : 'text-slate-500 hover:text-slate-800'
@@ -1591,7 +1592,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                                   setEditingMsgId(msg.id);
                                   setEditingMsgText(msg.body);
                                 }}
-                                className="inline-flex min-h-[36px] items-center gap-1 text-slate-500 hover:text-slate-800"
+                                className="inline-flex min-h-[44px] items-center gap-1 text-slate-500 hover:text-slate-800"
                               >
                                 <Edit3 className="h-3.5 w-3.5" />
                                 แก้ไข
@@ -1636,8 +1637,10 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setDraftLinks((prev) => prev.filter((_, idx) => idx !== i))}
+                          aria-label={`เอาลิงก์ ${lk.title || lk.refId} ออก`}
+                          className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded hover:bg-blue-100 dark:hover:bg-blue-950/50"
                         >
-                          <X className="h-3 w-3" />
+                          <X className="h-4 w-4" />
                         </button>
                       </span>
                     ))}
@@ -1701,6 +1704,10 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                     <Send className="h-4 w-4" />
                   </button>
                 </div>
+                <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  กดปุ่มส่งเพื่อส่งข้อความ
+                  <span className="hidden sm:inline"> บนคอมพิวเตอร์กด Enter เพื่อส่งได้เลย</span>
+                </p>
 
                 {showLinkPicker && (
                   <div className="mt-2 max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs dark:border-slate-700 dark:bg-slate-950">
@@ -1723,7 +1730,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                               );
                               setShowLinkPicker(false);
                             }}
-                            className="rounded border border-slate-300 bg-white px-2 py-1 hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
+                            className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
                           >
                             [โพสต์] {p.title.slice(0, 32)}
                           </button>
@@ -1743,7 +1750,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                               );
                               setShowLinkPicker(false);
                             }}
-                            className="rounded border border-slate-300 bg-white px-2 py-1 hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
+                            className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
                           >
                             [อีเวนต์] {ev.title.slice(0, 32)}
                           </button>
@@ -1763,7 +1770,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                               );
                               setShowLinkPicker(false);
                             }}
-                            className="rounded border border-slate-300 bg-white px-2 py-1 hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
+                            className="inline-flex min-h-[44px] items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
                           >
                             [งาน] {tk.title.slice(0, 32)}
                           </button>
@@ -1799,7 +1806,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                 <ArrowLeft className="h-4 w-4" />
               </button>
               <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Thread ({threadReplies.length} การตอบกลับ)
+                การตอบกลับ ({threadReplies.length} รายการ)
               </h4>
             </div>
             <button
@@ -1808,8 +1815,8 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                 setActiveThreadRootId(null);
                 setMobileView('chat');
               }}
-              className="hidden min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 md:inline-flex dark:hover:bg-slate-800"
-              aria-label="ปิดเธรด"
+              className="hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 md:inline-flex dark:hover:bg-slate-800"
+              aria-label="ปิดการตอบกลับ"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1850,7 +1857,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                       <span className="font-bold text-slate-900 dark:text-slate-100">
                         {sanitizePlainText(rep.authorName)}
                       </span>
-                      <span className="text-slate-500">{rep.authorRole}</span>
+                      <span className="text-slate-500">{formatOrgRoleThai(rep.authorRole)}</span>
                       <span className="text-slate-400">
                         {formatDateTimeDDMMYYYY(rep.createdAt)}
                       </span>
@@ -1891,7 +1898,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleSaveEditedMessage(rep)}
-                          className="min-h-[36px] rounded bg-blue-600 px-3 text-xs font-semibold text-white"
+                          className="min-h-[44px] rounded bg-blue-600 px-3 text-xs font-semibold text-white"
                         >
                           บันทึก
                         </button>
@@ -1901,7 +1908,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                             setEditingMsgId(null);
                             setEditingMsgText('');
                           }}
-                          className="min-h-[36px] rounded border border-slate-300 px-3 text-xs"
+                          className="min-h-[44px] rounded border border-slate-300 px-3 text-xs"
                         >
                           ยกเลิก
                         </button>
@@ -1924,7 +1931,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                   rows={2}
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
-                  placeholder="ตอบกลับในเธรด..."
+                  placeholder="ตอบกลับข้อความนี้..."
                   className="flex-1 resize-none rounded-lg border border-slate-300 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
                 />
                 <button
@@ -2128,7 +2135,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setExportTargetMsg(null)}
-                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                 aria-label="ปิดหน้าต่าง"
               >
                 <X className="h-4 w-4" />
@@ -2146,7 +2153,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                     type="button"
                     disabled={activeOrgProjects.length === 0}
                     onClick={() => setExportTargetMode('existing')}
-                    className={`min-h-[40px] rounded-lg border px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
+                    className={`min-h-[44px] rounded-lg border px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
                       exportTargetMode === 'existing'
                         ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
                         : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
@@ -2157,7 +2164,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setExportTargetMode('new')}
-                    className={`min-h-[40px] rounded-lg border px-3 text-xs font-semibold ${
+                    className={`min-h-[44px] rounded-lg border px-3 text-xs font-semibold ${
                       exportTargetMode === 'new'
                         ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
                         : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
@@ -2246,7 +2253,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                     onChange={(e) => handleToggleIncludeReplies(e.target.checked)}
                     className="h-4 w-4 rounded border-slate-300"
                   />
-                  รวมข้อความตอบกลับในเธรด ({getActiveRepliesForMessage(exportTargetMsg).length} ข้อความ)
+                  รวมข้อความตอบกลับ ({getActiveRepliesForMessage(exportTargetMsg).length} ข้อความ)
                 </label>
               )}
 
@@ -2277,7 +2284,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                     onChange={(e) =>
                       setExportTaskPriority(e.target.value as ProjectTask['priority'])
                     }
-                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
                   >
                     <option value="low">ต่ำ</option>
                     <option value="medium">กลาง</option>
@@ -2293,7 +2300,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                     type="date"
                     value={exportTaskStart}
                     onChange={(e) => setExportTaskStart(e.target.value)}
-                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
                 <div>
@@ -2304,7 +2311,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                     type="date"
                     value={exportTaskEnd}
                     onChange={(e) => setExportTaskEnd(e.target.value)}
-                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950"
                   />
                 </div>
               </div>

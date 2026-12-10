@@ -115,6 +115,23 @@ export function filterMyEventItems(
   return filtered.sort(byStartAsc);
 }
 
+/** Title/venue search over my schedule items (case-insensitive Thai). */
+export function filterMyEventsBySearch(items: MyEventItem[], term: string): MyEventItem[] {
+  const needle = term.trim().toLowerCase();
+  if (!needle) return items;
+  return items.filter((item) => {
+    const haystack = [
+      item.event?.title || '',
+      item.event?.venueName || '',
+      item.event?.venueAddress || '',
+      item.registration.displayName || '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(needle);
+  });
+}
+
 export function countMyEventBuckets(items: MyEventItem[]): Record<MyEventsFilter, number> {
   return {
     upcoming: items.filter((i) => i.bucket === 'upcoming').length,

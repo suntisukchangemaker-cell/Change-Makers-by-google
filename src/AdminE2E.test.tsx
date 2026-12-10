@@ -97,7 +97,7 @@ describe('Admin E2E · full App', () => {
     expect(screen.getByRole('button', { name: /จัดการอีเวนต์/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /โปรเจกต์/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /ทีม & เชิญ/ })).toBeTruthy();
-    expect(screen.getAllByText('admin').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('ผู้ดูแลระบบ').length).toBeGreaterThan(0);
   });
 
   it('APP-02: admin writes and saves a draft through the real CMS inside the app', async () => {

@@ -135,7 +135,7 @@ export const STARTER_EVENTS: CivicEvent[] = [
     startAtMs: Date.parse('2026-12-23T12:00:00.000Z'),
     endAtMs: Date.parse('2026-12-23T13:00:00.000Z'),
     venueName: 'ห้องประชุมออนไลน์ Change makers Live',
-    venueAddress: 'ลิงก์เข้าร่วมแสดงในบัตร QR Pass',
+    venueAddress: 'ลิงก์เข้าร่วมแสดงในบัตร QR',
     capacity: 100,
     activeCount: 0,
     registrationOpenAt: '2026-12-01T00:00:00.000Z',
@@ -182,7 +182,7 @@ export const STARTER_POSTS: Post[] = [
         type: 'bullet_list',
         items: [
           'ชุดคู่มือการวัดขนาดลำต้นและการประเมินสุขภาพต้นไม้เมือง',
-          'บัตรประจำตัวอาสาสมัครและบัตร QR Pass สำหรับเช็กอินหน้างาน',
+          'บัตรประจำตัวอาสาสมัครและบัตร QR สำหรับเช็กอินหน้างาน',
           'ข้อมูลเปิดที่รวบรวมได้จะเผยแพร่เป็น Open Data ให้ประชาชนนำไปใช้อ้างอิงได้',
         ],
       },

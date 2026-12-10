@@ -523,7 +523,7 @@ describe('System 4: Vault RBAC, Fail-Closed Reveal & Search (SRS TC-VAULT)', () 
           throw new Error('Firestore permission denied');
         },
       })
-    ).rejects.toThrow('Fail-Closed');
+    ).rejects.toThrow('ไม่สามารถบันทึกประวัติการใช้งานได้');
 
     expect(new VaultReauthError().name).toBe('VaultReauthError');
   });
@@ -695,7 +695,7 @@ describe('Canonical Share Links (change-makers.ai.studio)', () => {
     expect(formattedWithReplies.description).toContain('ส่งมาจากกระดาน: #ทั่วไป');
     expect(formattedWithReplies.description).toContain('Suntisuk');
     expect(formattedWithReplies.description).not.toContain('<script>');
-    expect(formattedWithReplies.description).toContain('การตอบกลับในเธรด (1)');
+    expect(formattedWithReplies.description).toContain('การตอบกลับ (1)');
     expect(formattedWithReplies.description).toContain('รับทราบ เดี๋ยวเบิกถุงดำเพิ่มให้ครับ');
 
     const longFormatted = formatChatMessageForProjectTask({

@@ -180,7 +180,7 @@ describe('Admin E2E · CmsPostsView (admin)', () => {
     fireEvent.change(screen.getByLabelText('เนื้อหาบทความ'), {
       target: { value: 'รายละเอียดกิจกรรมอาสาสมัคร' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'สาธารณะ (Public)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'สาธารณะ' }));
     fireEvent.click(screen.getByRole('button', { name: /บันทึกและอัปเดตสถานะ/ }));
 
     expect(await screen.findByText('บันทึกแล้ว')).toBeTruthy();
@@ -194,9 +194,9 @@ describe('Admin E2E · CmsPostsView (admin)', () => {
     renderPosts({ orgRole: 'member', currentUid: 'usr_member', currentDisplayName: 'Member Alpha' });
     fireEvent.click(screen.getByRole('button', { name: /เขียนโพสต์ใหม่/ }));
 
-    expect(screen.getByRole('button', { name: 'ร่าง (Draft)' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'สาธารณะ (Public)' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'สมาชิกเว็บ (Members Portal)' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'ร่าง' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'สาธารณะ' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'สมาชิกเว็บ' })).toBeNull();
   });
 
   it('POST-04: rejects javascript: links in the link drawer', async () => {
@@ -438,7 +438,7 @@ describe('Admin E2E · CmsBoardsView (admin)', () => {
     const rootId = rootEntry[0].split('/').pop();
 
     fireEvent.click(await screen.findByRole('button', { name: /ตอบกลับ/ }));
-    fireEvent.change(screen.getByPlaceholderText('ตอบกลับในเธรด...'), {
+    fireEvent.change(screen.getByPlaceholderText('ตอบกลับข้อความนี้...'), {
       target: { value: 'รับทราบครับ' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'ส่งคำตอบ' }));
@@ -952,9 +952,9 @@ describe('Admin E2E · VaultWorkspace (admin)', () => {
     });
 
     renderVault();
-    fireEvent.click(screen.getByRole('button', { name: /Audit Log \(admin\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /ประวัติการใช้งาน \(ผู้ดูแล\)/ }));
 
-    expect(await screen.findByText('ประวัติการใช้งาน Vault (Append-Only Audit Log)')).toBeTruthy();
+    expect(await screen.findByText('ประวัติการใช้งานคลังรหัสผ่าน')).toBeTruthy();
     expect(screen.getByText('บัญชี Facebook')).toBeTruthy();
     expect(screen.getByText('Admin Suntisuk')).toBeTruthy();
   });

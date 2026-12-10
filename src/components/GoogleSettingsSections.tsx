@@ -198,7 +198,7 @@ export const GoogleCalendarSection: React.FC<{ uid: string }> = ({ uid }) => {
         <CalendarDays className="h-4 w-4 text-blue-600" /> Google Calendar ของฉัน
       </h3>
       <p className="mt-1 text-xs leading-relaxed text-slate-500">
-        สำหรับสมาชิกเว็บ (Members Portal) ขึ้นไป เชื่อมต่อครั้งเดียวเพื่อเลือกปฏิทินปลายทาง เปิด “เพิ่มอัตโนมัติ” แล้วระบบจะเพิ่มกิจกรรมเมื่อท่านลงทะเบียนและลบออกเมื่อท่านยกเลิก
+        สำหรับสมาชิกเว็บขึ้นไป เชื่อมต่อครั้งเดียวเพื่อเลือกปฏิทินปลายทาง เปิด “เพิ่มอัตโนมัติ” แล้วระบบจะเพิ่มกิจกรรมเมื่อท่านลงทะเบียนและลบออกเมื่อท่านยกเลิก
       </p>
       {!loaded ? (
         <p className="mt-2 text-sm text-slate-500">กำลังโหลดการตั้งค่าปฏิทิน...</p>
@@ -293,7 +293,7 @@ export const GoogleDriveSection: React.FC<{ uid: string; isOrgMember: boolean }>
         </h3>
         <p className="mt-2 flex items-start gap-2 text-sm text-slate-600 dark:text-slate-300">
           <Lock className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
-          <span>Google Drive เปิดใช้สำหรับสมาชิกองค์กร (Org Members) ขึ้นไป บัญชีของท่านขณะนี้ยังเป็นสมาชิกเว็บ จึงยังบันทึกไฟล์ลง Drive ผ่านระบบนี้ไม่ได้</span>
+          <span>Google Drive เปิดใช้สำหรับสมาชิกองค์กรขึ้นไป บัญชีของท่านขณะนี้ยังเป็นสมาชิกเว็บ จึงยังบันทึกไฟล์ลง Drive ผ่านระบบนี้ไม่ได้</span>
         </p>
       </section>
     );
@@ -343,7 +343,7 @@ export const GoogleDriveSection: React.FC<{ uid: string; isOrgMember: boolean }>
         <HardDrive className="h-4 w-4 text-blue-600" /> Google Drive ของฉัน
       </h3>
       <p className="mt-1 text-xs leading-relaxed text-slate-500">
-        สำหรับสมาชิกองค์กร (Org Members) ขึ้นไป บันทึกเฉพาะไฟล์ที่ท่านกดบันทึกเอง เช่น บัตร QR ลงโฟลเดอร์ใน Drive ของท่าน ระบบไม่มีวันนำรหัสผ่านจาก Vault ขึ้น Drive ไฟล์แนบในกระดานพูดคุย โครงการ อีเวนต์ และข่าวสาร ใช้ปุ่ม “แนบไฟล์จาก Google Drive” ในแต่ละหน้า ระบบจะขออนุญาต Drive อีกครั้งตอนท่านกดใช้งานเท่านั้น
+        สำหรับสมาชิกองค์กรขึ้นไป บันทึกเฉพาะไฟล์ที่ท่านกดบันทึกเอง เช่น บัตร QR ลงโฟลเดอร์ใน Drive ของท่าน ระบบไม่มีวันนำรหัสผ่านจากคลังรหัสผ่านขึ้น Drive ไฟล์แนบในกระดานพูดคุย โครงการ อีเวนต์ และข่าวสาร ใช้ปุ่ม “แนบไฟล์จาก Google Drive” ในแต่ละหน้า ระบบจะขออนุญาต Drive อีกครั้งตอนท่านกดใช้งานเท่านั้น
       </p>
       {!loaded ? (
         <p className="mt-2 text-sm text-slate-500">กำลังโหลดการตั้งค่า Drive...</p>
@@ -451,7 +451,7 @@ export const GoogleCalendarSignupPrompt: React.FC<{
           <CalendarDays className="h-5 w-5 text-blue-600" /> เชื่อมต่อ Google Calendar ของท่าน
         </h3>
         <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-          ผู้ใช้ที่สมัครสมาชิกเว็บ (Members Portal) ขึ้นไปเชื่อมต่อปฏิทินได้ตั้งแต่ตอนสมัคร
+          ผู้ใช้ที่สมัครสมาชิกเว็บขึ้นไปเชื่อมต่อปฏิทินได้ตั้งแต่ตอนสมัคร
           ปฏิทินเริ่มต้นคือ “My calendar” ของบัญชี Google ของท่านเอง เปลี่ยนปฏิทินที่ต้องการได้ภายหลัง
           และเปิด “เพิ่มอัตโนมัติ” ได้ในหน้าโปรไฟล์ของฉัน
         </p>

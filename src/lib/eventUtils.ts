@@ -1,5 +1,5 @@
 import type { CivicEvent, EventRegistration, OrgRoleType } from '../types';
-import { formatDateTimeDDMMYYYY } from './dateFormat';
+import { formatDateTimeDDMMYYYY, formatThaiShortDateTime } from './dateFormat';
 import { isSafeHttpUrl, sanitizePlainText } from './sanitize';
 
 export type EventPhase =
@@ -92,7 +92,7 @@ export function getEventPhase(event: CivicEvent, nowMs = Date.now()): EventPhase
       phase: 'upcoming_open',
       canRegister: false,
       badgeText: 'ยังไม่เปิดรับ',
-      reason: `จะเปิดรับลงทะเบียนวันที่ ${formatDateTimeDDMMYYYY(event.registrationOpenAt)}`,
+      reason: `จะเปิดรับลงทะเบียนวันที่ ${formatThaiShortDateTime(event.registrationOpenAt)}`,
     };
   }
   const closeMs = event.registrationCloseAtMs ?? Date.parse(event.registrationCloseAt);
@@ -101,7 +101,7 @@ export function getEventPhase(event: CivicEvent, nowMs = Date.now()): EventPhase
       phase: 'closed',
       canRegister: false,
       badgeText: 'ปิดรับ',
-      reason: `ปิดรับลงทะเบียนเมื่อ ${formatDateTimeDDMMYYYY(event.registrationCloseAt)}`,
+      reason: `ปิดรับลงทะเบียนเมื่อ ${formatThaiShortDateTime(event.registrationCloseAt)}`,
     };
   }
   if (!hasUnlimitedCapacity(event) && getSafeActiveCount(event) >= event.capacity) {
@@ -273,7 +273,7 @@ export function isWithinCheckInWindow(
   if (nowMs < twoHoursBefore) {
     return {
       allowed: false,
-      reason: `เช็กอินได้ตั้งแต่ 2 ชั่วโมงก่อนเริ่มงาน (${formatDateTimeDDMMYYYY(twoHoursBefore)})`,
+      reason: `เช็กอินได้ตั้งแต่ 2 ชั่วโมงก่อนเริ่มงาน (${formatThaiShortDateTime(twoHoursBefore)})`,
     };
   }
   if (nowMs > endMs) {

@@ -127,6 +127,56 @@ export function formatCampaignDateDisplay(
   return fallback;
 }
 
+const thaiShortDateFormatter = new Intl.DateTimeFormat('th-TH', {
+  timeZone: 'Asia/Bangkok',
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+});
+
+/**
+ * Short Thai date for public cards, e.g. "20 ธ.ค. 2569" (Asia/Bangkok,
+ * Buddhist year). Easier for everyday readers than dd/mm/yyyy.
+ */
+export function formatThaiShortDate(value?: string | Date | number | null): string {
+  if (value === undefined || value === null || value === '') return '';
+  const ms =
+    value instanceof Date ? value.getTime() : typeof value === 'number' ? value : Date.parse(value);
+  if (!Number.isFinite(ms)) return typeof value === 'string' ? value : '';
+  return thaiShortDateFormatter.format(new Date(ms));
+}
+
+/** Short Thai date with time, e.g. "20 ธ.ค. 2569 09:00 น.". */
+export function formatThaiShortDateTime(value?: string | Date | number | null): string {
+  const datePart = formatThaiShortDate(value);
+  if (!datePart) return '';
+  const timePart = formatTimeHHMM(value);
+  return timePart ? `${datePart} ${timePart} น.` : datePart;
+}
+
+/**
+ * Event start-end range in short Thai:
+ * same day "20 ธ.ค. 2569 เวลา 09:00-12:00 น.",
+ * across days "20 ธ.ค. 2569 09:00 น. ถึง 21 ธ.ค. 2569 12:00 น.".
+ */
+export function formatThaiShortDateRange(
+  start?: string | Date | number | null,
+  end?: string | Date | number | null
+): string {
+  if (!start) return formatThaiShortDate(end);
+  if (!end) return formatThaiShortDate(start);
+  const startDay = toBangkokDayKey(start);
+  const endDay = toBangkokDayKey(end);
+  if (startDay && startDay === endDay) {
+    const startTime = formatTimeHHMM(start);
+    const endTime = formatTimeHHMM(end);
+    const datePart = formatThaiShortDate(start);
+    if (startTime && endTime) return `${datePart} เวลา ${startTime}-${endTime} น.`;
+    return datePart;
+  }
+  return `${formatThaiShortDateTime(start)} ถึง ${formatThaiShortDateTime(end)}`;
+}
+
 /**
  * Returns YYYY-MM-DD in Asia/Bangkok for grouping messages/logs by day.
  */
