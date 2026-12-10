@@ -26,6 +26,7 @@ import {
   normalizeTagInput,
 } from '../lib/postUtils';
 import { isSafeImageUrl, sanitizePlainText } from '../lib/sanitize';
+import { responsiveImageProps } from '../lib/responsiveImage';
 import { buildPostShareUrl, buildEventShareUrl, shareOrCopyLink } from '../lib/shareUtils';
 import { db, stripUndefined } from '../lib/firebase';
 import { calendarOutcomeNote, friendlyRegistrationError, registerForEvent } from '../lib/eventRegistration';
@@ -345,23 +346,48 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
     const prevTitle = document.title;
     document.title = `${activeArticle.title} · Change makers`;
 
-    let descMeta = document.querySelector('meta[name="description"]');
-    if (!descMeta) {
-      descMeta = document.createElement('meta');
-      descMeta.setAttribute('name', 'description');
-      document.head.appendChild(descMeta);
-    }
-    descMeta.setAttribute('content', activeArticle.subtitle || activeArticle.title);
+    const restores: Array<() => void> = [];
+    const upsertMeta = (attr: 'name' | 'property', key: string, content: string) => {
+      let el = document.head.querySelector(`meta[${attr}="${key}"]`);
+      const created = !el;
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      const prev = el.getAttribute('content');
+      el.setAttribute('content', content);
+      restores.push(() => {
+        if (created) el?.remove();
+        else if (prev === null) el?.removeAttribute('content');
+        else el?.setAttribute('content', prev);
+      });
+    };
 
-    let ogImg = document.querySelector('meta[property="og:image"]');
-    if (!ogImg) {
-      ogImg = document.createElement('meta');
-      ogImg.setAttribute('property', 'og:image');
-      document.head.appendChild(ogImg);
-    }
+    const description = activeArticle.subtitle || activeArticle.title;
+    const articlePath = `/news/${encodeURIComponent(activeArticle.slug || activeArticle.id)}`;
+    const articleUrl = `${window.location.origin}${articlePath}`;
+    upsertMeta('name', 'description', description);
+    upsertMeta('property', 'og:title', `${activeArticle.title} · Change makers`);
+    upsertMeta('property', 'og:description', description);
+    upsertMeta('property', 'og:url', articleUrl);
+    upsertMeta('property', 'og:type', 'article');
+    upsertMeta('name', 'twitter:title', `${activeArticle.title} · Change makers`);
+    upsertMeta('name', 'twitter:description', description);
     if (activeArticle.coverImage) {
-      ogImg.setAttribute('content', activeArticle.coverImage);
+      const img = activeArticle.coverImage.startsWith('http')
+        ? activeArticle.coverImage
+        : `${window.location.origin}${activeArticle.coverImage.startsWith('/') ? '' : '/'}${activeArticle.coverImage}`;
+      upsertMeta('property', 'og:image', img);
+      upsertMeta('name', 'twitter:image', img);
     }
+
+    const canonical = document.head.querySelector('link[rel="canonical"]');
+    const prevCanonical = canonical?.getAttribute('href') ?? null;
+    if (canonical) canonical.setAttribute('href', articleUrl);
+    restores.push(() => {
+      if (canonical && prevCanonical) canonical.setAttribute('href', prevCanonical);
+    });
 
     let robotsMeta = document.querySelector('meta[name="robots"]');
     if (activeArticle.flowStage === 'members_portal') {
@@ -377,6 +403,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
 
     return () => {
       document.title = prevTitle;
+      for (const restore of [...restores].reverse()) restore();
     };
   }, [activeSlug, activeArticle, articleAccess]);
 
@@ -679,9 +706,11 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
           <figure className="mt-5 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
             <div className="aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-900">
               <img
-                src={activeArticle.coverImage}
+                {...responsiveImageProps(activeArticle.coverImage, '(max-width: 1024px) 100vw, 1024px')}
                 alt={sanitizePlainText(activeArticle.coverCaption || activeArticle.title)}
                 className="h-full w-full object-cover"
+                decoding="async"
+                fetchPriority="high"
               />
             </div>
             {activeArticle.coverCaption && (
@@ -1089,10 +1118,11 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                           <div className="aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                             {isSafeImageUrl(ev.coverImage) ? (
                               <img
-                                src={ev.coverImage}
+                                {...responsiveImageProps(ev.coverImage)}
                                 alt={sanitizePlainText(ev.title)}
                                 className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
                                 loading="lazy"
+                                decoding="async"
                               />
                             ) : (
                               <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-xs text-slate-400">
@@ -1192,10 +1222,11 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                         <div className="aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                           {isSafeImageUrl(post.coverImage) ? (
                             <img
-                              src={post.coverImage}
+                              {...responsiveImageProps(post.coverImage)}
                               alt={sanitizePlainText(post.title)}
                               className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
                               loading="lazy"
+                              decoding="async"
                             />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center text-xs text-slate-400">

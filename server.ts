@@ -7,6 +7,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import fs from 'fs';
 import path from 'path';
+import { constants as zlibConstants } from 'zlib';
 import { fileURLToPath } from 'url';
 import {
   decryptVaultField,
@@ -295,6 +296,429 @@ function setNoStoreHeaders(res: express.Response): void {
   res.setHeader('Pragma', 'no-cache');
 }
 
+// --- SEO: canonical base, head injection, robots/sitemap -----------------
+export const CANONICAL_BASE = 'https://change-makers.ai.studio';
+
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function absoluteUrl(url: string | undefined | null): string {
+  const value = (url || '').trim();
+  if (!value) return '';
+  if (/^https?:\/\//i.test(value)) return value;
+  return value.startsWith('/') ? `${CANONICAL_BASE}${value}` : `${CANONICAL_BASE}/${value}`;
+}
+
+function truncateSeoText(value: string, max = 160): string {
+  const clean = value.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1).trim()}…` : clean;
+}
+
+function stripMarkdownLite(value: string): string {
+  return value
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#>*_`~-]{1,3}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function toIsoDateTime(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : new Date(ms).toISOString();
+}
+
+function setMetaTag(html: string, attr: 'name' | 'property', key: string, content: string): string {
+  const tag = `<meta ${attr}="${key}" content="${escapeHtml(content)}" />`;
+  const re = new RegExp(`<meta[^>]*${attr}="${key}"[^>]*>`, 'i');
+  if (re.test(html)) return html.replace(re, tag);
+  return html.replace('</head>', `    ${tag}\n  </head>`);
+}
+
+function setCanonicalTag(html: string, href: string): string {
+  const tag = `<link rel="canonical" href="${escapeHtml(href)}" />`;
+  const re = /<link[^>]*rel="canonical"[^>]*>/i;
+  if (re.test(html)) return html.replace(re, tag);
+  return html.replace('</head>', `    ${tag}\n  </head>`);
+}
+
+function setTitleTag(html: string, title: string): string {
+  const tag = `<title>${escapeHtml(title)}</title>`;
+  if (/<title>.*?<\/title>/i.test(html)) return html.replace(/<title>.*?<\/title>/is, tag);
+  return html.replace('</head>', `    ${tag}\n  </head>`);
+}
+
+function injectJsonLd(html: string, data: Record<string, unknown>): string {
+  const json = JSON.stringify(data).replace(/</g, '\\u003c');
+  return html.replace('</head>', `    <script type="application/ld+json">${json}</script>\n  </head>`);
+}
+
+function applyCommonSeo(
+  html: string,
+  opts: { title: string; description: string; url: string; image?: string; type?: string },
+): string {
+  let out = setTitleTag(html, opts.title);
+  out = setMetaTag(out, 'name', 'description', opts.description);
+  out = setMetaTag(out, 'property', 'og:title', opts.title);
+  out = setMetaTag(out, 'property', 'og:description', opts.description);
+  out = setMetaTag(out, 'property', 'og:url', opts.url);
+  out = setMetaTag(out, 'property', 'og:type', opts.type || 'website');
+  out = setMetaTag(out, 'name', 'twitter:title', opts.title);
+  out = setMetaTag(out, 'name', 'twitter:description', opts.description);
+  if (opts.image) {
+    out = setMetaTag(out, 'property', 'og:image', opts.image);
+    out = setMetaTag(out, 'name', 'twitter:image', opts.image);
+  }
+  out = setCanonicalTag(out, opts.url);
+  return out;
+}
+
+export interface SeoPostLike {
+  title: string;
+  subtitle?: string;
+  slug?: string;
+  coverImage?: string;
+  publishedAt?: string;
+  updatedAt?: string;
+  createdAt?: string;
+  authorName?: string;
+  publisherName?: string;
+}
+
+export function buildArticleHead(html: string, post: SeoPostLike): string {
+  const url = `${CANONICAL_BASE}/news/${encodeURIComponent(post.slug || '')}`;
+  const description = truncateSeoText(post.subtitle || post.title);
+  const image = absoluteUrl(post.coverImage);
+  let out = applyCommonSeo(html, {
+    title: `${post.title} · Change makers`,
+    description,
+    url,
+    image: image || undefined,
+    type: 'article',
+  });
+  const published = toIsoDateTime(post.publishedAt || post.createdAt);
+  const modified = toIsoDateTime(post.updatedAt);
+  if (published) out = setMetaTag(out, 'property', 'article:published_time', published);
+  if (modified) out = setMetaTag(out, 'property', 'article:modified_time', modified);
+  out = injectJsonLd(out, {
+    '@context': 'https://schema.org',
+    '@type': 'NewsArticle',
+    headline: post.title,
+    description,
+    ...(image ? { image: [image] } : {}),
+    ...(published ? { datePublished: published } : {}),
+    ...(modified ? { dateModified: modified } : {}),
+    ...(post.authorName ? { author: { '@type': 'Person', name: post.authorName } } : {}),
+    publisher: {
+      '@type': 'Organization',
+      name: post.publisherName || 'Change makers',
+      url: `${CANONICAL_BASE}/`,
+    },
+    mainEntityOfPage: url,
+    inLanguage: 'th',
+  });
+  return out;
+}
+
+export interface SeoEventLike {
+  id: string;
+  title: string;
+  description?: string;
+  coverImage?: string;
+  startAt?: string;
+  endAt?: string;
+  venueName?: string;
+  venueAddress?: string;
+  feeTHB?: number;
+  capacity?: number;
+  activeCount?: number;
+  status?: string;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
+export function buildEventHead(html: string, event: SeoEventLike): string {
+  const url = `${CANONICAL_BASE}/events/${encodeURIComponent(event.id)}`;
+  const description = truncateSeoText(stripMarkdownLite(event.description || event.title));
+  const image = absoluteUrl(event.coverImage);
+  let out = applyCommonSeo(html, {
+    title: `${event.title} · Change makers`,
+    description,
+    url,
+    image: image || undefined,
+    type: 'website',
+  });
+  const startDate = toIsoDateTime(event.startAt);
+  const endDate = toIsoDateTime(event.endAt);
+  out = injectJsonLd(out, {
+    '@context': 'https://schema.org',
+    '@type': 'Event',
+    name: event.title,
+    description,
+    url,
+    ...(image ? { image: [image] } : {}),
+    ...(startDate ? { startDate } : {}),
+    ...(endDate ? { endDate } : {}),
+    eventStatus:
+      event.status === 'cancelled'
+        ? 'https://schema.org/EventCancelled'
+        : 'https://schema.org/EventScheduled',
+    ...(event.venueName || event.venueAddress
+      ? {
+          location: {
+            '@type': 'Place',
+            ...(event.venueName ? { name: event.venueName } : {}),
+            ...(event.venueAddress
+              ? { address: event.venueAddress }
+              : {}),
+          },
+        }
+      : {}),
+    organizer: { '@type': 'Organization', name: 'Change makers', url: `${CANONICAL_BASE}/` },
+    offers: {
+      '@type': 'Offer',
+      url,
+      priceCurrency: 'THB',
+      price: String(typeof event.feeTHB === 'number' ? event.feeTHB : 0),
+      availability:
+        event.capacity && event.activeCount !== undefined && event.activeCount >= event.capacity
+          ? 'https://schema.org/SoldOut'
+          : 'https://schema.org/InStock',
+    },
+    inLanguage: 'th',
+  });
+  return out;
+}
+
+export function buildNoindexHead(html: string): string {
+  if (/name="robots"/i.test(html)) return html;
+  return html.replace(
+    '</head>',
+    '    <meta name="robots" content="noindex, nofollow" />\n  </head>',
+  );
+}
+
+export type SeoRoute =
+  | { type: 'post'; slug: string }
+  | { type: 'event'; id: string }
+  | { type: 'pass' }
+  | { type: 'private' }
+  | { type: 'default' };
+
+export function parseSeoRoute(pathname: string): SeoRoute {
+  const lower = pathname.toLowerCase();
+  if (
+    lower === '/hub' ||
+    lower.startsWith('/hub/') ||
+    lower === '/vault' ||
+    lower.startsWith('/vault/') ||
+    lower === '/my-events' ||
+    lower.startsWith('/my-events/') ||
+    lower === '/events/mine' ||
+    lower.startsWith('/join/')
+  ) {
+    return { type: 'private' };
+  }
+  const passMatch = pathname.match(/^\/events\/([^/]+)\/pass\/?$/i);
+  if (passMatch) return { type: 'pass' };
+  const eventMatch = pathname.match(/^\/events\/([^/]+)\/?$/i);
+  if (eventMatch) {
+    try {
+      return { type: 'event', id: decodeURIComponent(eventMatch[1]) };
+    } catch {
+      return { type: 'event', id: eventMatch[1] };
+    }
+  }
+  const postMatch = pathname.match(/^\/news\/([^/]+)\/?$/i);
+  if (postMatch) {
+    try {
+      return { type: 'post', slug: decodeURIComponent(postMatch[1]) };
+    } catch {
+      return { type: 'post', slug: postMatch[1] };
+    }
+  }
+  return { type: 'default' };
+}
+
+export interface SitemapEntry {
+  loc: string;
+  lastmod?: string;
+}
+
+export function buildSitemapXml(entries: SitemapEntry[]): string {
+  const urls = entries
+    .map((e) => {
+      const lastmod = toIsoDateTime(e.lastmod);
+      return `  <url>\n    <loc>${escapeHtml(e.loc)}</loc>${lastmod ? `\n    <lastmod>${lastmod}</lastmod>` : ''}\n  </url>`;
+    })
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
+}
+
+export function buildRobotsTxt(): string {
+  return [
+    'User-agent: *',
+    'Allow: /',
+    'Disallow: /api/',
+    'Disallow: /hub',
+    'Disallow: /vault',
+    'Disallow: /my-events',
+    'Disallow: /join/',
+    '',
+    `Sitemap: ${CANONICAL_BASE}/sitemap.xml`,
+    '',
+  ].join('\n');
+}
+
+async function firestorePublicQuery(
+  collectionId: string,
+  filters: Array<[string, string]>,
+  limit = 500,
+): Promise<Record<string, unknown>[]> {
+  try {
+    const fieldFilters = filters.map(([field, value]) => ({
+      fieldFilter: {
+        field: { fieldPath: field },
+        op: 'EQUAL',
+        value: { stringValue: value },
+      },
+    }));
+    const where =
+      fieldFilters.length === 1
+        ? fieldFilters[0]
+        : { compositeFilter: { op: 'AND', filters: fieldFilters } };
+    const res = await fetch(`${FIRESTORE_REST_BASE}:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(5000),
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where,
+          limit: String(limit),
+        },
+      }),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as Array<{
+      document?: { fields?: Record<string, FirestoreJsonValue> };
+    }>;
+    return (Array.isArray(json) ? json : [])
+      .map((item) => decodeFirestoreFields(item.document?.fields))
+      .filter((doc) => Object.keys(doc).length > 0);
+  } catch {
+    return [];
+  }
+}
+
+async function firestorePublicGetDoc(
+  docPath: string,
+): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await fetch(`${FIRESTORE_REST_BASE}/${docPath}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { fields?: Record<string, FirestoreJsonValue> };
+    const data = decodeFirestoreFields(json.fields);
+    return Object.keys(data).length > 0 ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function isPublicLiveDoc(doc: Record<string, unknown>): boolean {
+  return doc.flowStage === 'public' && !doc.deletedAt;
+}
+
+async function fetchPublicPost(slugOrId: string): Promise<SeoPostLike | null> {
+  const bySlug = await firestorePublicQuery('posts', [['flowStage', 'public'], ['slug', slugOrId]], 1);
+  let doc = bySlug.find(isPublicLiveDoc);
+  if (!doc && isValidId(slugOrId)) {
+    const byId = await firestorePublicGetDoc(`posts/${encodeURIComponent(slugOrId)}`);
+    if (byId && isPublicLiveDoc(byId)) doc = byId;
+  }
+  if (!doc) return null;
+  return {
+    title: typeof doc.title === 'string' ? doc.title : '',
+    subtitle: typeof doc.subtitle === 'string' ? doc.subtitle : undefined,
+    slug: typeof doc.slug === 'string' && doc.slug ? doc.slug : slugOrId,
+    coverImage: typeof doc.coverImage === 'string' ? doc.coverImage : undefined,
+    publishedAt: typeof doc.publishedAt === 'string' ? doc.publishedAt : undefined,
+    updatedAt: typeof doc.updatedAt === 'string' ? doc.updatedAt : undefined,
+    createdAt: typeof doc.createdAt === 'string' ? doc.createdAt : undefined,
+    authorName: typeof doc.authorName === 'string' ? doc.authorName : undefined,
+    publisherName: typeof doc.publisherName === 'string' ? doc.publisherName : undefined,
+  };
+}
+
+async function fetchPublicEvent(id: string): Promise<SeoEventLike | null> {
+  if (!isValidId(id)) return null;
+  const doc = await firestorePublicGetDoc(`events/${encodeURIComponent(id)}`);
+  if (!doc || doc.flowStage !== 'public') return null;
+  return {
+    id,
+    title: typeof doc.title === 'string' ? doc.title : '',
+    description: typeof doc.description === 'string' ? doc.description : undefined,
+    coverImage: typeof doc.coverImage === 'string' ? doc.coverImage : undefined,
+    startAt: typeof doc.startAt === 'string' ? doc.startAt : undefined,
+    endAt: typeof doc.endAt === 'string' ? doc.endAt : undefined,
+    venueName: typeof doc.venueName === 'string' ? doc.venueName : undefined,
+    venueAddress: typeof doc.venueAddress === 'string' ? doc.venueAddress : undefined,
+    feeTHB: typeof doc.feeTHB === 'number' ? doc.feeTHB : undefined,
+    capacity: typeof doc.capacity === 'number' ? doc.capacity : undefined,
+    activeCount: typeof doc.activeCount === 'number' ? doc.activeCount : undefined,
+    status: typeof doc.status === 'string' ? doc.status : undefined,
+    updatedAt: typeof doc.updatedAt === 'string' ? doc.updatedAt : undefined,
+    createdAt: typeof doc.createdAt === 'string' ? doc.createdAt : undefined,
+  };
+}
+
+let sitemapCache: { at: number; entries: SitemapEntry[] } | null = null;
+
+async function fetchSitemapEntries(): Promise<SitemapEntry[]> {
+  if (sitemapCache && Date.now() - sitemapCache.at < 5 * 60_000) {
+    return sitemapCache.entries;
+  }
+  const entries: SitemapEntry[] = [
+    { loc: `${CANONICAL_BASE}/` },
+    { loc: `${CANONICAL_BASE}/news` },
+    { loc: `${CANONICAL_BASE}/events` },
+  ];
+  const [posts, events] = await Promise.all([
+    firestorePublicQuery('posts', [['flowStage', 'public']], 500),
+    firestorePublicQuery('events', [['flowStage', 'public']], 500),
+  ]);
+  for (const post of posts) {
+    if (post.deletedAt || typeof post.slug !== 'string' || !post.slug) continue;
+    entries.push({
+      loc: `${CANONICAL_BASE}/news/${encodeURIComponent(post.slug)}`,
+      lastmod:
+        (typeof post.updatedAt === 'string' ? post.updatedAt : undefined) ||
+        (typeof post.publishedAt === 'string' ? post.publishedAt : undefined) ||
+        (typeof post.createdAt === 'string' ? post.createdAt : undefined),
+    });
+  }
+  for (const event of events) {
+    if (typeof event.id !== 'string' || !event.id || event.status === 'cancelled') continue;
+    entries.push({
+      loc: `${CANONICAL_BASE}/events/${encodeURIComponent(event.id)}`,
+      lastmod:
+        (typeof event.updatedAt === 'string' ? event.updatedAt : undefined) ||
+        (typeof event.createdAt === 'string' ? event.createdAt : undefined),
+    });
+  }
+  sitemapCache = { at: Date.now(), entries };
+  return entries;
+}
+
 export interface MediaUploadResult {
   path: string;
   url: string;
@@ -328,7 +752,7 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(compression());
+  app.use(compression({ level: 6, brotli: { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 } } }));
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -794,6 +1218,29 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
     res.json({ ok: true, remaining: result.remaining });
   });
 
+  // SEO crawl files: real text/xml responses, never the SPA HTML fallback.
+  app.get('/robots.txt', (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buildRobotsTxt());
+  });
+
+  app.get('/sitemap.xml', async (_req, res) => {
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    try {
+      res.send(buildSitemapXml(await fetchSitemapEntries()));
+    } catch {
+      res.send(
+        buildSitemapXml([
+          { loc: `${CANONICAL_BASE}/` },
+          { loc: `${CANONICAL_BASE}/news` },
+          { loc: `${CANONICAL_BASE}/events` },
+        ]),
+      );
+    }
+  });
+
   // Unknown /api routes must return 404 JSON rather than falling through to SPA HTML
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
@@ -859,6 +1306,8 @@ export class ErrorOverlay extends HTMLElement {}
       app.use(vite.middlewares);
     } else {
       const distPath = path.resolve(__dirname, 'dist');
+      const indexHtmlPath = path.join(distPath, 'index.html');
+      const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
       app.use(
         '/assets',
         express.static(path.join(distPath, 'assets'), {
@@ -871,13 +1320,54 @@ export class ErrorOverlay extends HTMLElement {}
           setHeaders: (res, filePath) => {
             if (filePath.endsWith('index.html')) {
               res.setHeader('Cache-Control', 'no-cache');
+            } else if (
+              filePath.includes(`${path.sep}fonts${path.sep}`) ||
+              filePath.includes('/fonts/')
+            ) {
+              // Font files carry content hashes in their names.
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (
+              filePath.includes(`${path.sep}news-images${path.sep}`) ||
+              filePath.includes('/news-images/') ||
+              filePath.includes(`${path.sep}src${path.sep}assets${path.sep}`) ||
+              filePath.endsWith('favicon.ico') ||
+              filePath.endsWith('og-image.jpg') ||
+              filePath.endsWith('apple-touch-icon.png')
+            ) {
+              res.setHeader('Cache-Control', 'public, max-age=604800');
             }
           },
         })
       );
-      app.get('*', (_req, res) => {
+      app.get('*', async (req, res) => {
+        const pathname = req.path || '/';
+        // Asset-like URLs that miss static files must 404, not return HTML.
+        if (path.extname(pathname)) {
+          res.status(404).type('text/plain').send('Not found');
+          return;
+        }
         res.setHeader('Cache-Control', 'no-cache');
-        res.sendFile(path.join(distPath, 'index.html'));
+        res.type('html');
+        try {
+          const route = parseSeoRoute(pathname);
+          if (route.type === 'private' || route.type === 'pass') {
+            res.send(buildNoindexHead(indexHtml));
+            return;
+          }
+          if (route.type === 'post') {
+            const post = await fetchPublicPost(route.slug);
+            res.send(post ? buildArticleHead(indexHtml, post) : indexHtml);
+            return;
+          }
+          if (route.type === 'event') {
+            const event = await fetchPublicEvent(route.id);
+            res.send(event ? buildEventHead(indexHtml, event) : indexHtml);
+            return;
+          }
+        } catch {
+          // Fall through to the default SPA shell on any SEO lookup failure.
+        }
+        res.send(indexHtml);
       });
     }
   }

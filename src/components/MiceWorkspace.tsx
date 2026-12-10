@@ -81,6 +81,7 @@ import {
 } from '../lib/eventUtils';
 import { canViewPostOnNewsWeb, getAllowedFlowStagesForRole, addTagToList, normalizeTagInput, MAX_POST_TAGS } from '../lib/postUtils';
 import { isSafeHttpUrl, isSafeImageUrl, sanitizePlainText } from '../lib/sanitize';
+import { responsiveImageProps } from '../lib/responsiveImage';
 import { buildEventShareUrl, shareOrCopyLink } from '../lib/shareUtils';
 import { uploadMediaImage } from '../lib/mediaClient';
 import { parseArticleTextToBlocks } from '../lib/postContentParser';
@@ -1444,9 +1445,11 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               {isSafeImageUrl(selectedEvent.coverImage) && (
                 <div className="aspect-video overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
                   <img
-                    src={selectedEvent.coverImage}
+                    {...responsiveImageProps(selectedEvent.coverImage, '(max-width: 1024px) 100vw, 1024px')}
                     alt={selectedEvent.title}
                     className="h-full w-full object-cover"
+                    decoding="async"
+                    fetchPriority="high"
                   />
                 </div>
               )}
@@ -1813,10 +1816,11 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                     <div className="aspect-video w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                       {isSafeImageUrl(ev.coverImage) && (
                         <img
-                          src={ev.coverImage}
+                          {...responsiveImageProps(ev.coverImage)}
                           alt={ev.title}
                           className="h-full w-full object-cover"
                           loading="lazy"
+                          decoding="async"
                         />
                       )}
                     </div>

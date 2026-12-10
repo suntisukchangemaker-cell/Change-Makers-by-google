@@ -3,6 +3,7 @@ import { ExternalLink, ImageOff } from 'lucide-react';
 import type { PostBlock } from '../types';
 import { tokenizeInlineRichText } from '../lib/postContentParser';
 import { isSafeHttpUrl, isSafeImageUrl, sanitizePlainText } from '../lib/sanitize';
+import { responsiveImageProps } from '../lib/responsiveImage';
 
 const InlineRichText: React.FC<{ text?: string }> = ({ text }) => {
   const tokens = tokenizeInlineRichText(text);
@@ -64,7 +65,7 @@ const ImageBlock: React.FC<{ block: PostBlock }> = ({ block }) => {
     <figure className="my-5 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
       {showImage ? (
         <img
-          src={imageUrl}
+          {...responsiveImageProps(imageUrl, '(max-width: 820px) 100vw, 800px')}
           alt={alt}
           className="h-auto w-full object-cover"
           loading="lazy"

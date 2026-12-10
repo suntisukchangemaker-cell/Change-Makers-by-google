@@ -91,3 +91,20 @@ JS ชุดแรกของหน้าแรกจึงประมาณ *
 | 5 | Prerender หน้าเนื้อหาสาธารณะ + sitemap อัตโนมัติ | ครึ่งวัน–1 วัน | ค้นหาเจอบทความ/กิจกรรมภายในวัน ไม่ต้องรอ JS |
 | 6 | แยก chunk popup + ฟอนต์ self-host + รูป srcset | 1–2 วัน | JS ชุดแรกและ LCP บนมือถือลดลงชัดเจน |
 | 7 | วัด Lighthouse เทียบ baseline และตั้ง Search Console | 1 ชั่วโมง | มีตัวเลขจริงยืนยันว่าดีขึ้น |
+
+## สถานะการดำเนินการ (10 ธ.ค. 2569)
+
+ดำเนินการแล้วในรอบนี้:
+
+- **เฟส 0 ครบ:** favicon ใหม่ 5 KB (จาก 400 KB) + apple-touch-icon, `robots.txt` และ `sitemap.xml` เป็นไฟล์จริงจากเซิร์ฟเวอร์ (sitemap สร้างจากบทความและกิจกรรมสาธารณะในฐานข้อมูล อัปเดตทุก 5 นาทีในหน่วยความจำเซิร์ฟเวอร์), og:image 1200×630 + canonical + theme-color + JSON-LD แบบ WebSite/Organization ในหน้าแรก, แคชรูปข่าวและไฟล์ในโฟลเดอร์ฟอนต์, ลบ dependency ที่ไม่มี import จริง 5 ตัว (`@google/genai`, `@supabase/supabase-js`, `motion`, `kdbxweb`, `hash-wasm`) และย้าย `eslint` กับ plugin ของกฎ Firestore ไป devDependencies
+- **รูปภาพ:** รูปปกเริ่มต้นบีบอัดใหม่จากไฟล์ละ 813 KB ถึง 1.1 MB เหลือไฟล์ละ 129 KB ถึง 263 KB และมีรุ่น WebP พร้อมขนาด 480/800 สำหรับ srcset รูปข่าวมีรุ่น WebP เช่นกัน ขนาดโฟลเดอร์เผยแพร่รวมลดลงจาก 9.2 MB เหลือ 6.4 MB หมายเหตุ: `public/news-images` ถูก gitignore ไว้ตั้งแต่เดิม ไฟล์รูปข่าวจึงขึ้น deploy เมื่อ deploy จากเครื่องนี้เท่านั้น
+- **เฟส 1 ส่วนใหญ่:** เซิร์ฟเวอร์เติม meta (title, description, Open Graph, Twitter, canonical) และ JSON-LD แบบ NewsArticle/Event ให้ลิงก์บทความและกิจกรรมสาธารณะโดยตรง บทความยังอัปเดต meta ฝั่งเว็บต่อเมื่อเปิดอ่านในแอป หน้าส่วนตัว (hub, vault, กิจกรรมของฉัน, บัตร QR, ลิงก์เชิญ) ถูกใส่ noindex แล้ว
+- **เฟส 2 ส่วนใหญ่:** AuthModal, UserProfileModal และส่วนตั้งค่า Google โหลดแบบ lazy เฉพาะตอนเปิด ไฟล์ index ลดจาก gzip 114 KB เหลือประมาณ 100 KB, ฟอนต์ self-host 4 ไฟล์รวม 116 KB ใช้ทุกน้ำหนักผ่าน variable font แทนการโหลดจาก Google Fonts และมี `npm run check:sizes` กันขนาด JS เกินงบ (index ไม่เกิน 110 KB, vendor-firebase ไม่เกิน 185 KB), เปิด brotli ในเซิร์ฟเวอร์
+
+ยังเหลือ:
+
+- เจ้าของเว็บต้องยืนยันตัวตนใน Google Search Console และ Bing Webmaster Tools เอง (ต้องใช้บัญชี Google ของเจ้าของ) แล้วส่ง sitemap ตามลิงก์ใน robots.txt
+- วัด Lighthouse และ Core Web Vitals ของผู้ใช้จริงหลัง deploy เพื่อเทียบกับ baseline ในเอกสารนี้
+- เฟส 3: SSR เต็มรูปแบบหรือโดเมนของตัวเองผ่าน Cloudflare ตามที่บันทึกไว้ด้านบน
+- สร้างไฟล์ `bun.lock` ใหม่เมื่อมี bun ในเครื่อง (รอบนี้ไม่ได้สร้าง เพราะ deploy ใช้ npm จาก package.json โดยตรง)
+- ต้นทุนใหญ่ที่เหลือคือ vendor-firebase ประมาณ gzip 169 KB ซึ่งโหลดพร้อมหน้าแรกเสมอ หากต้องการลดต่อต้องแยกการอ่านข่าวสาธารณะออกจากการเริ่มต้น Firebase Auth และวัด LCP ก่อนทำ

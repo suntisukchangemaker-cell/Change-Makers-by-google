@@ -37,9 +37,6 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { AuthModal } from './components/AuthModal';
-import { UserProfileModal } from './components/UserProfileModal';
-import { GoogleCalendarSection, GoogleCalendarSignupPrompt, GoogleDriveSection } from './components/GoogleSettingsSections';
 import { hasCalendarPromptDismissedLocally, readUserPrivate } from './lib/googleClient';
 import { formatOrgRoleThai } from './lib/roleLabels';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -62,6 +59,27 @@ const MyEventsPage = lazy(() =>
 );
 const VaultWorkspace = lazy(() =>
   import('./components/VaultWorkspace').then((m) => ({ default: m.VaultWorkspace }))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const UserProfileModal = lazy(() =>
+  import('./components/UserProfileModal').then((m) => ({ default: m.UserProfileModal }))
+);
+const GoogleCalendarSection = lazy(() =>
+  import('./components/GoogleSettingsSections').then((m) => ({
+    default: m.GoogleCalendarSection,
+  }))
+);
+const GoogleDriveSection = lazy(() =>
+  import('./components/GoogleSettingsSections').then((m) => ({
+    default: m.GoogleDriveSection,
+  }))
+);
+const GoogleCalendarSignupPrompt = lazy(() =>
+  import('./components/GoogleSettingsSections').then((m) => ({
+    default: m.GoogleCalendarSignupPrompt,
+  }))
 );
 import {
   auth,
@@ -2144,22 +2162,27 @@ export default function App() {
           </div>
         )}
 
-        <AuthModal
-          open={authModalOpen}
+        {authModalOpen && (
+          <Suspense fallback={null}>
+            <AuthModal
+              open={authModalOpen}
           onClose={() => {
             setAuthModalOpen(false);
             setAuthReauthOnly(false);
           }}
           reauthOnly={authReauthOnly}
-          onReauthSuccess={() => {
-            setAuthReauthOnly(false);
-            setReauthSuccessNonce((n) => n + 1);
-          }}
-        />
+              onReauthSuccess={() => {
+                setAuthReauthOnly(false);
+                setReauthSuccessNonce((n) => n + 1);
+              }}
+            />
+          </Suspense>
+        )}
 
-        {currentUser && (
-          <UserProfileModal
-            open={profileModalOpen}
+        {currentUser && profileModalOpen && (
+          <Suspense fallback={null}>
+            <UserProfileModal
+              open={profileModalOpen}
             onClose={() => setProfileModalOpen(false)}
             currentUser={currentUser}
             loginEmail={userEmail}
@@ -2171,18 +2194,23 @@ export default function App() {
             onNavigateMyEvents={() => navigateToPath('/my-events')}
             onSignOut={() => void handleSignOut()}
             onUserUpdated={(u) => setCurrentUser(u)}
-          >
-            <GoogleCalendarSection uid={currentUser.uid} />
-            <GoogleDriveSection uid={currentUser.uid} isOrgMember={isOrgMemberUser} />
-          </UserProfileModal>
+            >
+              <Suspense fallback={null}>
+                <GoogleCalendarSection uid={currentUser.uid} />
+                <GoogleDriveSection uid={currentUser.uid} isOrgMember={isOrgMemberUser} />
+              </Suspense>
+            </UserProfileModal>
+          </Suspense>
         )}
 
-        {currentUser && (
-          <GoogleCalendarSignupPrompt
-            uid={currentUser.uid}
-            open={showCalendarSignupPrompt}
-            onClose={() => setShowCalendarSignupPrompt(false)}
-          />
+        {currentUser && showCalendarSignupPrompt && (
+          <Suspense fallback={null}>
+            <GoogleCalendarSignupPrompt
+              uid={currentUser.uid}
+              open={showCalendarSignupPrompt}
+              onClose={() => setShowCalendarSignupPrompt(false)}
+            />
+          </Suspense>
         )}
       </div>
     </ErrorBoundary>
