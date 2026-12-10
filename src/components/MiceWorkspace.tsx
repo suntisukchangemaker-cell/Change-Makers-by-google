@@ -7,6 +7,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronRight,
   Download,
   ExternalLink,
   Heading2,
@@ -179,6 +180,14 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   const [pdpaPromptEvent, setPdpaPromptEvent] = useState<CivicEvent | null>(null);
   const [pdpaBusy, setPdpaBusy] = useState(false);
   const [pdpaError, setPdpaError] = useState<string | null>(null);
+  // List-card registration: per-card busy/feedback and whether the PDPA
+  // prompt was opened from a card (stay on the list) or the detail page.
+  const [cardBusyId, setCardBusyId] = useState<string | null>(null);
+  const [cardFeedback, setCardFeedback] = useState<
+    Record<string, { kind: 'success' | 'error'; text: string }>
+  >({});
+  const [cardRegisteredIds, setCardRegisteredIds] = useState<string[]>([]);
+  const [pdpaViaCard, setPdpaViaCard] = useState(false);
   const processQrCheckInRef = useRef<
     (event: CivicEvent, rawQrOrUid: string, byUid?: boolean) => Promise<void>
   >(async () => {});
@@ -218,6 +227,32 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       () => setMyRegistration(null)
     );
   }, [selectedEventId, currentUid]);
+
+  // Remember which listed events this reader already joined, so list cards
+  // can show "ลงทะเบียนแล้ว" instead of inviting a duplicate registration.
+  useEffect(() => {
+    if (mode !== 'public' || !currentUid) return;
+    let cancelled = false;
+    void (async () => {
+      const hits: string[] = [];
+      for (const ev of events) {
+        try {
+          const snap = await getDoc(doc(db, 'events', ev.id, 'registrations', currentUid));
+          if (!cancelled && snap.exists() && snap.data().status !== 'cancelled') {
+            hits.push(ev.id);
+          }
+        } catch {
+          // No access to this registration (e.g. org-only event): skip it.
+        }
+      }
+      if (!cancelled && hits.length > 0) {
+        setCardRegisteredIds((prev) => Array.from(new Set([...prev, ...hits])));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, currentUid, events]);
 
   // Generate QR code image >= 240px when viewing QR Pass
   useEffect(() => {
@@ -323,7 +358,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
   }, [cameraActive, targetManageEvent?.id]);
 
   // Atomic Register Transaction (FR-MICE-04, FR-MICE-05, TC-MICE-06)
-  const performRegistration = async (event: CivicEvent) => {
+  const performRegistration = async (event: CivicEvent, viaCard = false) => {
     if (!currentUid) return;
     setActionBusy(true);
     setActionError(null);
@@ -334,10 +369,31 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         uid: currentUid,
         displayName: currentDisplayName,
       });
-      setActionMsg('ลงทะเบียนสำเร็จ! กำลังแสดงบัตร QR Pass');
-      onNavigateEventPass(event.id);
+      if (viaCard) {
+        // Stay on the list: the card itself shows the new status right away.
+        setCardRegisteredIds((prev) =>
+          prev.includes(event.id) ? prev : [...prev, event.id]
+        );
+        setCardFeedback((prev) => ({
+          ...prev,
+          [event.id]: {
+            kind: 'success',
+            text: 'ลงทะเบียนสำเร็จแล้ว ขอบคุณที่เข้าร่วม กดปุ่มด้านบนเพื่อดูบัตร QR ของคุณ',
+          },
+        }));
+      } else {
+        setActionMsg('ลงทะเบียนสำเร็จ! กำลังแสดงบัตร QR Pass');
+        onNavigateEventPass(event.id);
+      }
     } catch (err) {
-      setActionError(friendlyRegistrationError(err));
+      if (viaCard) {
+        setCardFeedback((prev) => ({
+          ...prev,
+          [event.id]: { kind: 'error', text: friendlyRegistrationError(err) },
+        }));
+      } else {
+        setActionError(friendlyRegistrationError(err));
+      }
     } finally {
       setActionBusy(false);
     }
@@ -363,17 +419,71 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         consent.pdpaVersion !== PDPA_CONSENT_VERSION
       ) {
         setPdpaError(null);
+        setPdpaViaCard(false);
         setPdpaPromptEvent(event);
         return;
       }
     } catch {
       // Proceed to PDPA prompt if unable to read prior consent
       setPdpaError(null);
+      setPdpaViaCard(false);
       setPdpaPromptEvent(event);
       return;
     }
 
     await performRegistration(event);
+  };
+
+  // Register button on a public list card: keeps the reader on the list and
+  // reports success or the exact problem on that card immediately.
+  const handleCardRegister = async (event: CivicEvent) => {
+    setCardFeedback((prev) => {
+      const next = { ...prev };
+      delete next[event.id];
+      return next;
+    });
+    if (!currentUid) {
+      onRequireLogin(`/events/${event.id}`);
+      return;
+    }
+    if (
+      event.flowStage === 'org_members' &&
+      (!orgRoleMap[event.orgId] || orgRoleMap[event.orgId] === 'web_member')
+    ) {
+      setCardFeedback((prev) => ({
+        ...prev,
+        [event.id]: {
+          kind: 'error',
+          text: 'กิจกรรมนี้จำกัดเฉพาะสมาชิกขององค์กรเท่านั้น',
+        },
+      }));
+      return;
+    }
+    try {
+      const privSnap = await getDoc(doc(db, 'users_private', currentUid));
+      const consent = privSnap.exists() ? privSnap.data() : null;
+      if (
+        !consent ||
+        consent.pdpaAccepted !== true ||
+        consent.pdpaVersion !== PDPA_CONSENT_VERSION
+      ) {
+        setPdpaError(null);
+        setPdpaViaCard(true);
+        setPdpaPromptEvent(event);
+        return;
+      }
+    } catch {
+      setPdpaError(null);
+      setPdpaViaCard(true);
+      setPdpaPromptEvent(event);
+      return;
+    }
+    setCardBusyId(event.id);
+    try {
+      await performRegistration(event, true);
+    } finally {
+      setCardBusyId(null);
+    }
   };
 
   const handleAcceptPdpaAndRegister = async () => {
@@ -394,8 +504,19 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         { merge: true }
       );
       const targetEvent = pdpaPromptEvent;
+      const viaCard = pdpaViaCard;
       setPdpaPromptEvent(null);
-      await performRegistration(targetEvent);
+      setPdpaViaCard(false);
+      if (viaCard) {
+        setCardBusyId(targetEvent.id);
+        try {
+          await performRegistration(targetEvent, true);
+        } finally {
+          setCardBusyId(null);
+        }
+      } else {
+        await performRegistration(targetEvent);
+      }
     } catch (err) {
       setPdpaError(friendlyRegistrationError(err));
     } finally {
@@ -903,6 +1024,47 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
     }
   };
 
+  // PDPA consent popup, shared by the detail page and the list cards.
+  const pdpaConsentModal = pdpaPromptEvent ? (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+      <div role="dialog" aria-modal="true" className="w-full space-y-4 rounded-t-3xl border border-slate-200 bg-white p-6 shadow-xl sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900">
+        <div className="mx-auto h-1 w-10 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" />
+        <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+          ความยินยอมคุ้มครองข้อมูลส่วนบุคคล (PDPA)
+        </h2>
+        <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          Change makers จะบันทึกชื่อแสดงผลและข้อมูลการเข้าร่วมกิจกรรมของคุณเพื่อออกบัตร QR Pass และตรวจสอบสิทธิ์หน้างานตามนโยบาย PDPA เวอร์ชัน {PDPA_CONSENT_VERSION} (สามารถยกเลิกการลงทะเบียนได้ก่อนเวลาเริ่มงาน)
+        </p>
+        {pdpaError && (
+          <p role="alert" className="rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
+            {pdpaError}
+          </p>
+        )}
+        <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            disabled={pdpaBusy}
+            onClick={() => {
+              setPdpaPromptEvent(null);
+              setPdpaViaCard(false);
+            }}
+            className="min-h-[44px] rounded-xl border border-slate-300 px-4 text-sm font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300"
+          >
+            ไม่ยินยอม / ปิด
+          </button>
+          <button
+            type="button"
+            disabled={pdpaBusy}
+            onClick={() => void handleAcceptPdpaAndRegister()}
+            className="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+          >
+            {pdpaBusy ? 'กำลังบันทึก...' : 'ยินยอมและลงทะเบียนต่อ'}
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // =========================================================================
   // RENDER MODE 1: PUBLIC / REGISTRANT VIEW (/events, /events/:id, /events/:id/pass)
   // =========================================================================
@@ -1382,42 +1544,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
           </div>
 
           {/* PDPA Consent Bottom Sheet / Modal before first registration */}
-          {pdpaPromptEvent && (
-            <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
-              <div role="dialog" aria-modal="true" className="w-full space-y-4 rounded-t-3xl border border-slate-200 bg-white p-6 shadow-xl sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900">
-                <div className="mx-auto h-1 w-10 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" />
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  ความยินยอมคุ้มครองข้อมูลส่วนบุคคล (PDPA)
-                </h2>
-                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  Change makers จะบันทึกชื่อแสดงผลและข้อมูลการเข้าร่วมกิจกรรมของคุณเพื่อออกบัตร QR Pass และตรวจสอบสิทธิ์หน้างานตามนโยบาย PDPA เวอร์ชัน {PDPA_CONSENT_VERSION} (สามารถยกเลิกการลงทะเบียนได้ก่อนเวลาเริ่มงาน)
-                </p>
-                {pdpaError && (
-                  <p className="rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
-                    {pdpaError}
-                  </p>
-                )}
-                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
-                  <button
-                    type="button"
-                    disabled={pdpaBusy}
-                    onClick={() => setPdpaPromptEvent(null)}
-                    className="min-h-[44px] rounded-xl border border-slate-300 px-4 text-sm font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300"
-                  >
-                    ไม่ยินยอม / ปิด
-                  </button>
-                  <button
-                    type="button"
-                    disabled={pdpaBusy}
-                    onClick={() => void handleAcceptPdpaAndRegister()}
-                    className="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                  >
-                    {pdpaBusy ? 'กำลังบันทึก...' : 'ยินยอมและลงทะเบียนต่อ'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+          {pdpaConsentModal}
         </div>
       );
     }
@@ -1570,31 +1697,74 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
                       </p>
                     </div>
                   </button>
-                  <div className="flex items-center justify-between border-t border-slate-100 px-4 py-2.5 dark:border-slate-800">
+                  <div className="space-y-2 border-t border-slate-100 px-4 py-3 dark:border-slate-800">
+                    <div className="flex gap-2">
+                      {cardRegisteredIds.includes(ev.id) ? (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateEventPass(ev.id)}
+                          aria-label={`ลงทะเบียนแล้ว ดูบัตร QR: ${ev.title}`}
+                          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-700 dark:hover:bg-emerald-600"
+                        >
+                          <QrCode className="h-4 w-4 shrink-0" />
+                          ลงทะเบียนแล้ว ดูบัตร QR
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!phase.canRegister || cardBusyId === ev.id}
+                          onClick={() => void handleCardRegister(ev)}
+                          aria-label={`${currentUid ? getRegisterCtaLabel(ev) : 'เข้าสู่ระบบเพื่อลงทะเบียน'}: ${ev.title}`}
+                          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
+                        >
+                          <Ticket className="h-4 w-4 shrink-0" />
+                          {cardBusyId === ev.id
+                            ? 'กำลังลงทะเบียน...'
+                            : phase.canRegister
+                            ? currentUid
+                              ? getRegisterCtaLabel(ev)
+                              : 'เข้าสู่ระบบเพื่อลงทะเบียน'
+                            : phase.badgeText}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleShareEvent(ev)}
+                        aria-label={`แชร์ลิงก์กิจกรรม: ${ev.title}`}
+                        className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-3 py-2.5 text-xs font-medium text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300"
+                      >
+                        {sharedEventId === ev.id ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            คัดลอกแล้ว
+                          </>
+                        ) : (
+                          <>
+                            <Share2 className="h-3.5 w-3.5" />
+                            แชร์ลิงก์
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {cardFeedback[ev.id] && (
+                      <p
+                        role={cardFeedback[ev.id].kind === 'success' ? 'status' : 'alert'}
+                        className={`rounded-lg p-2.5 text-sm font-medium ${
+                          cardFeedback[ev.id].kind === 'success'
+                            ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                            : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                        }`}
+                      >
+                        {cardFeedback[ev.id].text}
+                      </p>
+                    )}
                     <button
                       type="button"
                       onClick={() => onNavigateEventDetail(ev.id)}
-                      className="min-h-[36px] text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                      className="inline-flex min-h-[44px] w-full items-center gap-1 text-sm font-semibold text-blue-600 hover:underline dark:text-blue-400"
                     >
                       ดูรายละเอียด
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleShareEvent(ev)}
-                      aria-label={`แชร์ลิงก์กิจกรรม: ${ev.title}`}
-                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300"
-                    >
-                      {sharedEventId === ev.id ? (
-                        <>
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                          คัดลอกแล้ว
-                        </>
-                      ) : (
-                        <>
-                          <Share2 className="h-3.5 w-3.5" />
-                          แชร์ลิงก์
-                        </>
-                      )}
+                      <ChevronRight className="h-4 w-4" />
                     </button>
                   </div>
                 </article>
@@ -1602,6 +1772,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
             })}
           </div>
         )}
+        {pdpaConsentModal}
       </div>
     );
   }

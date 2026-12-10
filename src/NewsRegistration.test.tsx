@@ -124,6 +124,73 @@ describe('News post → linked event registration', () => {
     expect(await screen.findByText(/ลงทะเบียนสำเร็จ/)).toBeTruthy();
   });
 
+  it('registers from the feed event card and shows success on the card', async () => {
+    fakeDb.seed('users_private/usr_admin', {
+      uid: 'usr_admin',
+      pdpaAccepted: true,
+      pdpaVersion: '2026-12-v1',
+    });
+
+    render(
+      <NewsWeb
+        posts={[]}
+        events={[linkedEvent]}
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        orgRoleMap={{ org_alpha: 'admin' }}
+        activeSlug={null}
+        onNavigateNewsFeed={() => {}}
+        onNavigateArticle={() => {}}
+        onNavigateEvents={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    fireEvent.click((await screen.findAllByRole('button', { name: /ลงทะเบียนฟรี/ }))[0]);
+
+    await waitFor(() => {
+      expect(fakeDb.docs.has('events/ev_linked/registrations/usr_admin')).toBe(true);
+    });
+    expect(await screen.findAllByText(/ลงทะเบียนสำเร็จแล้ว/)).toBeTruthy();
+    expect(
+      screen.getAllByRole('button', { name: /ลงทะเบียนแล้ว ดูรายละเอียด/ }).length
+    ).toBeGreaterThan(0);
+  });
+
+  it('opens the PDPA popup when registering from the feed without consent', async () => {
+    render(
+      <NewsWeb
+        posts={[]}
+        events={[linkedEvent]}
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        currentUid="usr_admin"
+        currentDisplayName="Admin Suntisuk"
+        orgRoleMap={{ org_alpha: 'admin' }}
+        activeSlug={null}
+        onNavigateNewsFeed={() => {}}
+        onNavigateArticle={() => {}}
+        onNavigateEvents={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    fireEvent.click((await screen.findAllByRole('button', { name: /ลงทะเบียนฟรี/ }))[0]);
+    expect(await screen.findByText('ต้องยินยอม PDPA ก่อนลงทะเบียน')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'ยินยอมและลงทะเบียนต่อ' }));
+    await waitFor(() => {
+      expect(fakeDb.docs.has('events/ev_linked/registrations/usr_admin')).toBe(true);
+    });
+    expect(
+      (fakeDb.docs.get('users_private/usr_admin') as Record<string, unknown>).pdpaAccepted
+    ).toBe(true);
+  });
+
   it('asks for PDPA consent first when the reader has not accepted it', async () => {
     renderArticle();
     fireEvent.click(await screen.findByRole('button', { name: 'ลงทะเบียนฟรี' }));

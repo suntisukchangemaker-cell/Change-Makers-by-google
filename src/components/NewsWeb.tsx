@@ -89,6 +89,43 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
   const [registerError, setRegisterError] = useState<string | null>(null);
   const [pdpaEvent, setPdpaEvent] = useState<CivicEvent | null>(null);
   const [pdpaBusy, setPdpaBusy] = useState(false);
+  // Feed-card registration: per-card busy/feedback so the reader sees the
+  // result on the card they tapped, without leaving the feed.
+  const [cardBusyId, setCardBusyId] = useState<string | null>(null);
+  const [cardFeedback, setCardFeedback] = useState<
+    Record<string, { kind: 'success' | 'error'; text: string }>
+  >({});
+  const [cardRegisteredIds, setCardRegisteredIds] = useState<string[]>([]);
+  const [pdpaFromCardId, setPdpaFromCardId] = useState<string | null>(null);
+
+  // Remember which feed events this reader already joined, so the card can
+  // say "ลงทะเบียนแล้ว" instead of inviting a duplicate registration.
+  useEffect(() => {
+    if (!currentUid) {
+      setCardRegisteredIds([]);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const hits: string[] = [];
+      for (const ev of events) {
+        try {
+          const snap = await getDoc(doc(db, 'events', ev.id, 'registrations', currentUid));
+          if (!cancelled && snap.exists() && snap.data().status !== 'cancelled') {
+            hits.push(ev.id);
+          }
+        } catch {
+          // No access to this registration (e.g. org-only event): skip it.
+        }
+      }
+      if (!cancelled && hits.length > 0) {
+        setCardRegisteredIds((prev) => Array.from(new Set([...prev, ...hits])));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUid, events]);
 
   // Clear per-article registration feedback when the reader opens another post.
   useEffect(() => {
@@ -141,6 +178,78 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
     }
   };
 
+  const registerOnCard = async (targetEvent: CivicEvent) => {
+    if (!currentUid) return;
+    setCardBusyId(targetEvent.id);
+    try {
+      await registerForEvent({
+        event: targetEvent,
+        uid: currentUid,
+        displayName: currentDisplayName || currentUid,
+      });
+      setCardRegisteredIds((prev) =>
+        prev.includes(targetEvent.id) ? prev : [...prev, targetEvent.id]
+      );
+      setCardFeedback((prev) => ({
+        ...prev,
+        [targetEvent.id]: {
+          kind: 'success',
+          text: 'ลงทะเบียนสำเร็จแล้ว ขอบคุณที่เข้าร่วม กดปุ่มด้านบนเพื่อดูรายละเอียดและบัตร QR ของคุณ',
+        },
+      }));
+    } catch (err) {
+      setCardFeedback((prev) => ({
+        ...prev,
+        [targetEvent.id]: { kind: 'error', text: friendlyRegistrationError(err) },
+      }));
+    } finally {
+      setCardBusyId(null);
+    }
+  };
+
+  const handleCardRegister = async (targetEvent: CivicEvent) => {
+    setCardFeedback((prev) => {
+      const next = { ...prev };
+      delete next[targetEvent.id];
+      return next;
+    });
+    if (!currentUid) {
+      onRequireLogin('/news');
+      return;
+    }
+    if (
+      targetEvent.flowStage === 'org_members' &&
+      (!orgRoleMap[targetEvent.orgId] || orgRoleMap[targetEvent.orgId] === 'web_member')
+    ) {
+      setCardFeedback((prev) => ({
+        ...prev,
+        [targetEvent.id]: {
+          kind: 'error',
+          text: 'กิจกรรมนี้จำกัดเฉพาะสมาชิกขององค์กรเท่านั้น',
+        },
+      }));
+      return;
+    }
+    try {
+      const priv = await getDoc(doc(db, 'users_private', currentUid));
+      const consent = priv.exists() ? priv.data() : null;
+      if (
+        !consent ||
+        consent.pdpaAccepted !== true ||
+        consent.pdpaVersion !== PDPA_CONSENT_VERSION
+      ) {
+        setPdpaEvent(targetEvent);
+        setPdpaFromCardId(targetEvent.id);
+        return;
+      }
+    } catch {
+      setPdpaEvent(targetEvent);
+      setPdpaFromCardId(targetEvent.id);
+      return;
+    }
+    await registerOnCard(targetEvent);
+  };
+
   const handleAcceptPdpaAndRegister = async () => {
     if (!currentUid || !pdpaEvent) return;
     setPdpaBusy(true);
@@ -159,8 +268,14 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
         { merge: true }
       );
       const target = pdpaEvent;
+      const fromCardId = pdpaFromCardId;
       setPdpaEvent(null);
-      await registerOnEvent(target);
+      setPdpaFromCardId(null);
+      if (fromCardId) {
+        await registerOnCard(target);
+      } else {
+        await registerOnEvent(target);
+      }
     } catch (err) {
       setRegisterError(friendlyRegistrationError(err));
     } finally {
@@ -690,6 +805,62 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
     );
   }
 
+  // Register button shared by the feed event cards and the upcoming
+  // widget: shows busy, already-registered and closed/full states in place.
+  const renderCardRegisterButton = (
+    ev: CivicEvent,
+    phase: ReturnType<typeof getEventPhase>
+  ) => {
+    if (cardRegisteredIds.includes(ev.id)) {
+      return (
+        <button
+          type="button"
+          onClick={() => onNavigateEvents(ev.id)}
+          aria-label={`ลงทะเบียนแล้ว ดูรายละเอียด: ${sanitizePlainText(ev.title)}`}
+          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-700 dark:hover:bg-emerald-600"
+        >
+          <Check className="h-4 w-4 shrink-0" />
+          ลงทะเบียนแล้ว ดูรายละเอียด
+        </button>
+      );
+    }
+    return (
+      <button
+        type="button"
+        disabled={!phase.canRegister || cardBusyId === ev.id}
+        onClick={() => void handleCardRegister(ev)}
+        aria-label={`${currentUid ? getRegisterCtaLabel(ev) : 'เข้าสู่ระบบเพื่อลงทะเบียน'}: ${sanitizePlainText(ev.title)}`}
+        className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
+      >
+        <Ticket className="h-4 w-4 shrink-0" />
+        {cardBusyId === ev.id
+          ? 'กำลังลงทะเบียน...'
+          : phase.canRegister
+          ? currentUid
+            ? getRegisterCtaLabel(ev)
+            : 'เข้าสู่ระบบเพื่อลงทะเบียน'
+          : phase.badgeText}
+      </button>
+    );
+  };
+
+  const renderCardFeedback = (ev: CivicEvent) => {
+    const feedback = cardFeedback[ev.id];
+    if (!feedback) return null;
+    return (
+      <p
+        role={feedback.kind === 'success' ? 'status' : 'alert'}
+        className={`mt-2 rounded-lg p-2.5 text-sm font-medium ${
+          feedback.kind === 'success'
+            ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+            : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+        }`}
+      >
+        {feedback.text}
+      </p>
+    );
+  };
+
   // Feed View (/, /news)
   // Shared upcoming widget: sidebar on desktop, below the feed on mobile
   // so the news feed is visible without scrolling past it first.
@@ -717,19 +888,25 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                   {upcomingEvents.map((ev) => {
                     return (
                       <li key={ev.id}>
-                        <button
-                          type="button"
-                          onClick={() => onNavigateEvents(ev.id)}
-                          className="w-full rounded-lg border border-slate-200 p-3 text-left transition hover:border-blue-500 dark:border-slate-800 dark:hover:border-blue-500"
-                        >
-                          <p className="line-clamp-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                            {ev.title}
-                          </p>
-                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                            {formatDateDDMMYYYY(ev.startAt)} {formatTimeHHMM(ev.startAt)} ·{' '}
-                            {getEventFee(ev) > 0 ? 'มีค่าเข้าร่วม' : 'ฟรี'} · {formatSeatSummary(ev)}
-                          </p>
-                        </button>
+                        <div className="rounded-lg border border-slate-200 p-3 transition hover:border-blue-500 dark:border-slate-800 dark:hover:border-blue-500">
+                          <button
+                            type="button"
+                            onClick={() => onNavigateEvents(ev.id)}
+                            className="w-full text-left"
+                          >
+                            <p className="line-clamp-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              {ev.title}
+                            </p>
+                            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                              {formatDateDDMMYYYY(ev.startAt)} {formatTimeHHMM(ev.startAt)} ·{' '}
+                              {getEventFee(ev) > 0 ? 'มีค่าเข้าร่วม' : 'ฟรี'} · {formatSeatSummary(ev)}
+                            </p>
+                          </button>
+                          <div className="mt-2">
+                            {renderCardRegisterButton(ev, getEventPhase(ev))}
+                          </div>
+                          {renderCardFeedback(ev)}
+                        </div>
                       </li>
                     );
                   })}
@@ -953,36 +1130,39 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
                         </button>
 
                         <div className="mt-auto px-4 pb-4 pt-2">
-                          <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                            <div className="min-w-0 flex-1">
+                          <div className="border-t border-slate-100 pt-2.5 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                            <p className="truncate tabular-nums">
                               {phase.phase === 'ended' ? (
-                                <span className="block truncate">กิจกรรมสิ้นสุดแล้ว</span>
+                                'กิจกรรมสิ้นสุดแล้ว'
                               ) : (
-                                <span className="block truncate tabular-nums">
+                                <>
                                   {fee > 0 ? `ค่าเข้าร่วม ${fee.toLocaleString('th-TH')} บาท` : 'ฟรี'} ·{' '}
                                   {formatSeatSummary(ev)}
-                                </span>
+                                </>
                               )}
-                              <span className="block text-[11px]">แตะเพื่อดูรายละเอียดและลงทะเบียน</span>
+                            </p>
+                            <div className="mt-2 flex gap-2">
+                              {renderCardRegisterButton(ev, phase)}
+                              <button
+                                type="button"
+                                onClick={() => void handleShareEvent(ev)}
+                                aria-label={`แชร์ลิงก์กิจกรรม: ${sanitizePlainText(ev.title)}`}
+                                className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-3 py-2.5 text-xs font-medium text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300"
+                              >
+                                {sharedEventId === ev.id ? (
+                                  <>
+                                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                    คัดลอกแล้ว
+                                  </>
+                                ) : (
+                                  <>
+                                    <Share2 className="h-3.5 w-3.5" />
+                                    แชร์ลิงก์
+                                  </>
+                                )}
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleShareEvent(ev)}
-                              aria-label={`แชร์ลิงก์กิจกรรม: ${sanitizePlainText(ev.title)}`}
-                              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-blue-500 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300"
-                            >
-                              {sharedEventId === ev.id ? (
-                                <>
-                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                  คัดลอกแล้ว
-                                </>
-                              ) : (
-                                <>
-                                  <Share2 className="h-3.5 w-3.5" />
-                                  แชร์ลิงก์
-                                </>
-                              )}
-                            </button>
+                            {renderCardFeedback(ev)}
                           </div>
                         </div>
                       </article>
@@ -1108,6 +1288,57 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
 
         <div className="lg:hidden">{upcomingWidget}</div>
       </div>
+
+      {/* PDPA consent popup for registration from a feed card */}
+      {pdpaEvent && pdpaFromCardId && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="ต้องยินยอม PDPA ก่อนลงทะเบียน"
+            className="w-full space-y-4 rounded-t-3xl border border-slate-200 bg-white p-6 shadow-xl sm:max-w-md sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="mx-auto h-1 w-10 rounded-full bg-slate-300 sm:hidden dark:bg-slate-700" />
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              ต้องยินยอม PDPA ก่อนลงทะเบียน
+            </h2>
+            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+              ระบบจะบันทึกความยินยอมของคุณ (เวอร์ชัน {PDPA_CONSENT_VERSION}{' '}
+              และดำเนินการลงทะเบียนเข้าร่วมกิจกรรม “{sanitizePlainText(pdpaEvent.title)}” ต่อ
+            </p>
+            {registerError && (
+              <p
+                role="alert"
+                className="rounded-lg bg-rose-50 p-2.5 text-sm text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
+              >
+                {registerError}
+              </p>
+            )}
+            <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                disabled={pdpaBusy}
+                onClick={() => {
+                  setPdpaEvent(null);
+                  setPdpaFromCardId(null);
+                  setRegisterError(null);
+                }}
+                className="min-h-[44px] rounded-xl border border-slate-300 px-4 text-sm font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300"
+              >
+                ไม่ยินยอม / ปิด
+              </button>
+              <button
+                type="button"
+                disabled={pdpaBusy}
+                onClick={() => void handleAcceptPdpaAndRegister()}
+                className="min-h-[44px] rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {pdpaBusy ? 'กำลังดำเนินการ...' : 'ยินยอมและลงทะเบียนต่อ'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

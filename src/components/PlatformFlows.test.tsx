@@ -442,6 +442,74 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     expect(fullBtns.every((b) => b.disabled)).toBe(true);
   });
 
+  it('MiceWorkspace list card registers in place and shows the new status on the card', async () => {
+    setDocMock.mockClear();
+    const openEvent: CivicEvent = {
+      id: 'ev_open_card',
+      orgId: 'org_alpha',
+      title: 'กิจกรรมเปิดรับสมัครจากการ์ด',
+      startAt: '2099-12-20T02:00:00.000Z',
+      endAt: '2099-12-20T05:00:00.000Z',
+      startAtMs: Date.parse('2099-12-20T02:00:00.000Z'),
+      endAtMs: Date.parse('2099-12-20T05:00:00.000Z'),
+      venueName: 'ศูนย์ Change makers',
+      capacity: 20,
+      activeCount: 0,
+      registrationOpenAt: '2026-01-01T00:00:00.000Z',
+      registrationCloseAt: '2099-12-19T00:00:00.000Z',
+      flowStage: 'public',
+      status: 'scheduled',
+      tags: [],
+      staffUids: [],
+      createdByUid: 'usr_02',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+
+    const onNavigateEventPass = vi.fn();
+    render(
+      <MiceWorkspace
+        mode="public"
+        events={[openEvent]}
+        posts={[]}
+        currentUid="usr_05"
+        currentDisplayName="Web Member"
+        orgRoleMap={{}}
+        activeOrg={null}
+        activeOrgRole={null}
+        activeOrgMembers={[]}
+        selectedEventId={null}
+        isPassView={false}
+        onNavigateEventsList={() => {}}
+        onNavigateEventDetail={() => {}}
+        onNavigateEventPass={onNavigateEventPass}
+        onNavigateArticle={() => {}}
+        onRequireLogin={() => {}}
+      />
+    );
+
+    // No PDPA consent on file (getDoc default): the popup must open first.
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'ลงทะเบียนฟรี: กิจกรรมเปิดรับสมัครจากการ์ด',
+      })
+    );
+    expect(await screen.findByText(/ความยินยอมคุ้มครองข้อมูลส่วนบุคคล \(PDPA\)/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'ยินยอมและลงทะเบียนต่อ' }));
+
+    // Success is reported on the card and the reader stays on the list.
+    expect(await screen.findByText(/ลงทะเบียนสำเร็จแล้ว/)).toBeTruthy();
+    expect(onNavigateEventPass).not.toHaveBeenCalled();
+    expect(setDocMock).toHaveBeenCalledWith(
+      expect.objectContaining({ __doc: 'users_private/usr_05' }),
+      expect.objectContaining({ pdpaAccepted: true, pdpaVersion: '2026-12-v1' }),
+      { merge: true }
+    );
+    fireEvent.click(screen.getByRole('button', { name: /ลงทะเบียนแล้ว ดูบัตร QR/ }));
+    expect(onNavigateEventPass).toHaveBeenCalledWith('ev_open_card');
+  });
+
   it('copies canonical post & event share links from NewsWeb and MiceWorkspace', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'share', { value: undefined, configurable: true });

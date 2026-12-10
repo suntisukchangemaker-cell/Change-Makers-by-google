@@ -1012,6 +1012,9 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       });
       setDeleteConfirmItem(null);
       setSelectedItemId(null);
+      // On mobile the detail step hides the list, so return to the folder's
+      // item list automatically instead of leaving an empty detail pane.
+      setMobileStep('items');
       setStatusMsg(`ย้ายรายการ "${item.title}" ไปยังถังขยะแล้ว`);
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'ไม่สามารถลบรายการได้');
@@ -1689,11 +1692,20 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="flex min-h-[300px] items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-8 text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex min-h-[300px] flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-slate-300 bg-white p-8 text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
                 <span className="flex items-center gap-2">
                   <KeyRound className="h-4 w-4" />
                   เลือกรายการทางซ้ายเพื่อดูรายละเอียด
                 </span>
+                {/* Mobile has no left pane, so offer an explicit way back. */}
+                <button
+                  type="button"
+                  onClick={() => setMobileStep('items')}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 md:hidden dark:border-slate-700 dark:text-slate-200"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  กลับไปรายการในโฟลเดอร์
+                </button>
               </div>
             )}
           </div>
