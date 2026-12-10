@@ -65,6 +65,9 @@ import {
 import { friendlyRegistrationError } from './eventRegistration';
 import {
   VaultReauthError,
+  canEditVaultFolder,
+  canReadVaultFolder,
+  canShareVaultFolder,
   filterVaultItems,
   isItemRestorable,
   isRoleEligibleForVault,
@@ -482,6 +485,53 @@ describe('System 4: Vault RBAC, Fail-Closed Reveal & Search (SRS TC-VAULT)', () 
 
     expect(validateVaultShareTarget(teamFolder, editorTarget, 'lead').valid).toBe(true);
     expect(validateVaultShareTarget(teamFolder, crossOrgMember, 'lead').valid).toBe(false);
+
+    // Requirement current (OD-02 revised): editor has exactly member-level
+    // Vault rights — own personal folders, team folders shared at use/edit,
+    // and neither member nor editor may create/share team folders.
+    const memberTarget: OrgMember = {
+      uid: 'usr_04',
+      orgId: 'org_alpha',
+      role: 'member',
+      joinedVia: 'invite_link',
+      joinedAt: '2026-12-01T00:00:00Z',
+    };
+    const personalFolder: VaultFolder = {
+      id: 'vf_01',
+      orgId: 'org_alpha',
+      type: 'personal',
+      name: 'ส่วนตัวของภูมิ',
+      ownerUid: 'usr_04',
+      sharedWithUids: [],
+      sharePermissions: {},
+      createdAt: '2026-12-01T00:00:00Z',
+    };
+    const teamEditFolder: VaultFolder = {
+      ...teamFolder,
+      sharePermissions: { usr_04: 'edit' },
+    };
+    for (const role of ['member', 'editor'] as const) {
+      expect(isRoleEligibleForVault(role)).toBe(true);
+      expect(canReadVaultFolder(personalFolder, 'usr_04', role)).toBe(true);
+      expect(canEditVaultFolder(personalFolder, 'usr_04', role)).toBe(true);
+      expect(canReadVaultFolder(teamFolder, 'usr_04', role)).toBe(true);
+      expect(canEditVaultFolder(teamFolder, 'usr_04', role)).toBe(false);
+      expect(canEditVaultFolder(teamEditFolder, 'usr_04', role)).toBe(true);
+      expect(canShareVaultFolder(teamFolder, role)).toBe(false);
+      expect(canReadVaultFolder(teamFolder, 'usr_99', role)).toBe(false);
+    }
+    expect(isRoleEligibleForVault(null)).toBe(false);
+    expect(isRoleEligibleForVault(undefined)).toBe(false);
+    expect(canReadVaultFolder(personalFolder, 'usr_04', 'web_member')).toBe(false);
+    expect(canReadVaultFolder(personalFolder, 'usr_04', null)).toBe(false);
+    // lead/admin can share to both member and editor recipients; member/editor actors cannot share
+    expect(validateVaultShareTarget(teamFolder, memberTarget, 'lead').valid).toBe(true);
+    expect(validateVaultShareTarget(teamFolder, memberTarget, 'admin').valid).toBe(true);
+    expect(validateVaultShareTarget(teamFolder, editorTarget, 'member').valid).toBe(false);
+    expect(validateVaultShareTarget(teamFolder, memberTarget, 'editor').valid).toBe(false);
+    expect(validateVaultShareTarget(teamFolder, editorTarget, 'editor').valid).toBe(false);
+    expect(canShareVaultFolder(teamFolder, 'lead')).toBe(true);
+    expect(canShareVaultFolder(teamFolder, 'admin')).toBe(true);
   });
 
   it('TC-VAULT-05 & 09: searches ONLY title/username/url and checks 30-day restore cutoff', () => {

@@ -168,7 +168,7 @@
 
   * **Act:** เปิดดูรายการรหัสผ่านที่ได้รับสิทธิ์และกดปุ่ม **Copy Password**
 
-  * **Assert:** เฉพาะ `member`, `lead`, หรือ `admin` ที่ได้รับสิทธิ์แชร์จึงเข้าถึงรายการนั้นได้ (ผู้ใช้ `public` หรือผู้ที่ไม่ได้รับสิทธิ์ถูกบล็อกทั้งหน้าเว็บและ Rules) เมื่อคัดลอกสำเร็จระบบจะแสดงตัวนับถอยหลัง 30 วินาที ล้างคลิปบอร์ดอัตโนมัติเมื่อครบเวลา และบันทึกประวัติลง `vault_audit_logs`
+  * **Assert:** เฉพาะสมาชิกองค์กรบทบาท `member`, `editor`, `lead`, หรือ `admin` ที่เป็นเจ้าของโฟลเดอร์หรือได้รับสิทธิ์แชร์จึงเข้าถึงรายการนั้นได้ โดย `editor` ใช้ Vault ได้เท่าระดับ `member` ตาม requirement ปัจจุบัน (ผู้ใช้ `public`/`web_member` หรือผู้ที่ไม่ใช่สมาชิกองค์กรเดียวกัน/ผู้ที่ไม่ได้รับสิทธิ์ถูกบล็อกทั้งหน้าเว็บและ Rules) เมื่อคัดลอกสำเร็จระบบจะแสดงตัวนับถอยหลัง 30 วินาที ล้างคลิปบอร์ดอัตโนมัติเมื่อครบเวลา และบันทึกประวัติลง `vault_audit_logs`
 
 * **Test Scenarios:**
 
@@ -188,7 +188,7 @@
 
   * `organizations/{orgId}`: `name`, `ownerUid`, `googleCalendarId`, `createdAt`
 
-  * `organizations/{orgId}/members/{uid}`: `role` (`'member' | 'lead' | 'admin'`), `joinedVia` (`'owner' | 'invite_link' | 'direct_add'`), `joinedAt`
+  * `organizations/{orgId}/members/{uid}`: `role` (`'member' | 'editor' | 'lead' | 'admin'`), `joinedVia` (`'owner' | 'invite_link' | 'direct_add'`), `joinedAt`
 
   * `org_invites/{inviteCode}`: `orgId`, `orgName`, `defaultRole` (`'member'`), `expiresAt`, `isActive`
 

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createExpressApp } from './server';
+import { createExpressApp, isVaultEligibleOrgRole } from './server';
 
 let server: http.Server;
 let baseUrl = '';
@@ -99,6 +99,19 @@ describe('Express Server Security & API Contracts (P2-03, P2-04, P2-05, P2-20, P
     expect(body.adminEmail).toBeUndefined();
     expect(body.projectId).toBeUndefined();
     expect(body.databaseId).toBeUndefined();
+  });
+
+  it('Vault eligibility (security_spec §6 / OD-02 revised): org member/editor/lead/admin eligible, web_member/guest/missing rejected', () => {
+    expect(isVaultEligibleOrgRole('member')).toBe(true);
+    expect(isVaultEligibleOrgRole('editor')).toBe(true);
+    expect(isVaultEligibleOrgRole('lead')).toBe(true);
+    expect(isVaultEligibleOrgRole('admin')).toBe(true);
+    expect(isVaultEligibleOrgRole('web_member')).toBe(false);
+    expect(isVaultEligibleOrgRole('guest')).toBe(false);
+    expect(isVaultEligibleOrgRole('public')).toBe(false);
+    expect(isVaultEligibleOrgRole('')).toBe(false);
+    expect(isVaultEligibleOrgRole(null)).toBe(false);
+    expect(isVaultEligibleOrgRole(undefined)).toBe(false);
   });
 
   it('P2-20: unknown /api/* routes return 404 JSON instead of SPA 200 HTML', async () => {

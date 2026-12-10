@@ -25,11 +25,11 @@
    - Self-cancellation (`registered` → `cancelled`) is allowed up to `startAtMs` and decrements `activeCount` immediately.
    - Check-in (`checked_in`) is permitted only for `lead`/`admin` or UIDs listed in `event.staffUids` within `[startAtMs - 2h, endAtMs]`.
    - `capacity` cannot be lowered below `activeCount`.
-6. **Vault Strict Isolation, `editor` Block & Immutable Audit (`OD-01`, `OD-02`, `SEC-VAULT-01..09`)**:
-   - `guest`, `web_member`, **and `editor`** are unconditionally denied from reading/writing `vault_folders`, `vault_items`, `vault_secrets`, and `vault_audit_logs` (except writing an `access_denied` event with `actorUid == request.auth.uid`).
-   - `personal` folders cannot be shared (`sharedWithUids.size() == 0`). `team` folders can only be created/shared by `lead`/`admin` with same-org members whose org role is in `['member', 'lead', 'admin']` (never `editor`).
-   - Ciphertext payloads live separately in `vault_secrets/{itemId}` with **`allow list: if false`** and decrypt only on Express `/api/vault/reveal` after `verifyIdToken` + recent re-auth (`auth_time <= 300s`) + 10/min rate limit + `Cache-Control: no-store`. Client enforces fail-closed `vault_audit_logs` write prior to reveal.
-   - `vault_audit_logs` is strictly append-only (`allow update, delete: if false`) and readable (`get`/`list`) only by `admin`.
+6. **Vault Strict Isolation, Member-Level Eligibility (incl. `editor`) & Immutable Audit (`OD-01`, `OD-02` revised, `SEC-VAULT-01..09`)**:
+   - **Requirement update (Dec 2026):** the former `OD-02` rule that blocked `editor` from Vault is superseded. `guest`, `web_member`, non-members, and members of a different org are denied from reading/writing `vault_folders`, `vault_items`, `vault_secrets`, and `vault_audit_logs` (except writing an `access_denied` event with `actorUid == request.auth.uid`). Same-org members with role `member`, `editor`, `lead`, or `admin` are Vault-eligible on equal terms: **`editor` has exactly `member`-level Vault rights** (own `personal` folders; `team` folders shared with them at `use`/`edit` level; encrypt/reveal only their own or shared folders). Being re-roled between `member`/`editor`/`lead`/`admin` does not revoke Vault access; leaving the org (or becoming `web_member`) does, immediately.
+   - `personal` folders cannot be shared (`sharedWithUids.size() == 0`). `team` folders can only be created/shared by `lead`/`admin` with same-org members whose org role is in `['member', 'editor', 'lead', 'admin']` (`editor` and `member` are equally eligible recipients; neither may create `team` folders or share — that stays `lead`/`admin` only).
+   - Ciphertext payloads live separately in `vault_secrets/{itemId}` with **`allow list: if false`** (`get` only for the folder owner or a `team` member it is shared with, and only when Vault-eligible) and decrypt only on Express `/api/vault/reveal` after `verifyIdToken` + recent re-auth (`auth_time <= 300s`) + 10/min rate limit + `Cache-Control: no-store`. Client enforces fail-closed `vault_audit_logs` write prior to reveal.
+   - `vault_audit_logs` is strictly append-only (`allow update, delete: if false`) and readable (`get`/`list`) only by the org `admin` (`member`/`editor`/`lead`/`web_member` are denied read).
 
 ## 2. "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
 1. `web_member` tries to write `org_roles/{uid}` with `{ role: 'admin' }` or joins an invite spoofing `{ role: 'admin' }`.
@@ -41,6 +41,6 @@
 7. `member` sends a reply in `boards/{boardId}/messages` whose `parentId` references another reply (`parent.parentId != null`).
 8. User registers twice or registers when `activeCount == capacity` or outside `[registrationOpenAtMs, registrationCloseAtMs]` or registers for an `org_members` event without org membership.
 9. `member` (`USR-04`) or `editor` (`USR-03`) marks an `EventRegistration` as `checked_in` when not `lead`/`admin`/`staffUids`.
-10. `editor` (`USR-03`), `web_member` (`USR-05`), or `guest` attempts to read/write `vault_folders`, `vault_items`, or `vault_secrets`, or lists `vault_secrets`.
-11. `lead` (`USR-02`) shares a `team` folder with an `editor` (`USR-03`) or shares a `personal` folder (`type == 'personal'` with non-empty `sharedWithUids`).
-12. `admin` (`USR-01`) or `lead` (`USR-02`) attempts to `update` or `delete` any document in `vault_audit_logs`, or `lead`/`member` attempts to read `vault_audit_logs`.
+10. `web_member` (`USR-05`), `guest`, or a same-org-ineligible/cross-org user (e.g. `USR-06` of `org_beta` against `org_alpha`) attempts to read/write `vault_folders`, `vault_items`, or `vault_secrets`, or lists `vault_secrets`. (An `editor` such as `USR-03` must **not** be denied solely for the `editor` role — same-org `editor` is Vault-eligible exactly like `member`, subject to folder ACL.)
+11. `lead`/`admin` (`USR-02`) shares a `team` folder with a cross-org member or a role outside `['member', 'editor', 'lead', 'admin']`, or shares a `personal` folder (`type == 'personal'` with non-empty `sharedWithUids`); or `member`/`editor` attempts to create a `team` folder or share one (`lead`/`admin` only).
+12. Any role (including `admin` `USR-01`) attempts to `update` or `delete` any document in `vault_audit_logs`, or anyone other than the org `admin` (`lead`/`member`/`editor`/`web_member`) attempts to read `vault_audit_logs`.

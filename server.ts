@@ -206,6 +206,15 @@ async function firestoreRestCreateDoc(
   return res.ok;
 }
 
+/**
+ * Vault-eligible org roles (security_spec.md §6, SRS OD-02 revised Dec 2026):
+ * same-org members with role member/editor/lead/admin. Editor has exactly
+ * member-level Vault rights. Rejects guest, web_member and non-members.
+ */
+export function isVaultEligibleOrgRole(role: unknown): boolean {
+  return role === 'member' || role === 'editor' || role === 'lead' || role === 'admin';
+}
+
 async function checkOrgStaffEligibility(
   user: VerifiedUser,
   orgId: string
@@ -233,12 +242,7 @@ async function checkOrgStaffEligibility(
   }
 
   const memberRole = memberDoc.data?.role;
-  const eligible =
-    memberDoc.exists &&
-    (memberRole === 'member' ||
-      memberRole === 'editor' ||
-      memberRole === 'lead' ||
-      memberRole === 'admin');
+  const eligible = memberDoc.exists && isVaultEligibleOrgRole(memberRole);
 
   return { eligible, isPlatformAdmin: false };
 }
