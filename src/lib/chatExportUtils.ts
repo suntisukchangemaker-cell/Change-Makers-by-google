@@ -91,7 +91,7 @@ export function formatBoardTranscriptExport(params: {
   exportedAtIso?: string;
 }): string {
   const { orgName, board, messages, exportedAtIso } = params;
-  const cleanOrg = sanitizePlainText(orgName) || 'องค์กร';
+  const cleanOrg = sanitizePlainText(orgName) || 'กลุ่ม';
   const cleanBoard = sanitizePlainText(board.name) || 'กระดานพูดคุย';
   const cleanDesc = board.description ? sanitizePlainText(board.description) : '';
   const exportedAt = formatDateTimeDDMMYYYY(exportedAtIso || new Date().toISOString());
@@ -113,7 +113,7 @@ export function formatBoardTranscriptExport(params: {
 
   const lines: string[] = [
     `# บันทึกการสนทนา: ${cleanBoard}`,
-    `องค์กร: ${cleanOrg}`,
+    `กลุ่ม: ${cleanOrg}`,
     `ส่งออกเมื่อ: ${exportedAt}`,
   ];
   if (cleanDesc) {

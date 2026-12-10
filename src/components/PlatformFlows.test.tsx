@@ -200,7 +200,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
       }),
       makePublicPost(100, {
         id: 'post_org_only',
-        title: 'ภายในองค์กรเท่านั้น',
+        title: 'ภายในกลุ่มเท่านั้น',
         flowStage: 'org_members',
         slug: 'org-only',
       }),
@@ -246,7 +246,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
 
     // Guest sees 12 public posts first, NOT portal-only or org-only
     expect(screen.queryByText('สิทธิสมาชิกเว็บเท่านั้น')).toBeNull();
-    expect(screen.queryByText('ภายในองค์กรเท่านั้น')).toBeNull();
+    expect(screen.queryByText('ภายในกลุ่มเท่านั้น')).toBeNull();
     expect(screen.queryByText('ข่าวอาสาสมัครฉบับที่ 1')).toBeNull(); // oldest is 13th
     fireEvent.click(screen.getByRole('button', { name: /โหลดเพิ่ม/ }));
     expect(screen.getByText('ข่าวอาสาสมัครฉบับที่ 1')).toBeTruthy();
@@ -305,7 +305,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     const feedEvents: CivicEvent[] = [
       mkEvent('ev_feed', 'อบรมอาสาสมัครประจำปี', { tags: ['อบรม'] }),
       mkEvent('ev_member', 'กิจกรรมสมาชิกเท่านั้น', { flowStage: 'members_portal' }),
-      mkEvent('ev_org', 'กิจกรรมภายในองค์กร', { flowStage: 'org_members' }),
+      mkEvent('ev_org', 'กิจกรรมภายในกลุ่ม', { flowStage: 'org_members' }),
       mkEvent('ev_cancel', 'กิจกรรมที่ถูกยกเลิก', { status: 'cancelled' }),
     ];
     const onNavigateEvents = vi.fn();
@@ -329,7 +329,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     // Guest: only the public event card appears; portal/org/cancelled stay hidden
     expect(screen.getAllByText('อบรมอาสาสมัครประจำปี').length).toBeGreaterThan(0);
     expect(screen.queryAllByText('กิจกรรมสมาชิกเท่านั้น').length).toBe(0);
-    expect(screen.queryAllByText('กิจกรรมภายในองค์กร').length).toBe(0);
+    expect(screen.queryAllByText('กิจกรรมภายในกลุ่ม').length).toBe(0);
     expect(screen.queryAllByText('กิจกรรมที่ถูกยกเลิก').length).toBe(0);
 
     // Tapping the event card opens the event page
@@ -830,7 +830,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     fireEvent.change(nameInput, { target: { value: 'บัญชีกลางทีม' } });
     fireEvent.click(screen.getByRole('button', { name: 'สร้าง' }));
 
-    expect(await screen.findByText(/ไม่มีสิทธิ์สร้างโฟลเดอร์ในองค์กรนี้/)).toBeTruthy();
+    expect(await screen.findByText(/ไม่มีสิทธิ์สร้างโฟลเดอร์ในกลุ่มนี้/)).toBeTruthy();
 
     setDocMock.mockResolvedValueOnce(undefined);
     fireEvent.click(screen.getByRole('button', { name: 'สร้าง' }));
@@ -1701,7 +1701,7 @@ describe('Platform UI Flows (NewsWeb, MiceWorkspace, VaultWorkspace)', () => {
     fireEvent.click(removeButtons[0]);
     expect(screen.getByText('ยืนยันการลบสมาชิก')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'ยืนยันลบสมาชิก' }));
-    expect(await screen.findByText(/ออกจากองค์กรแล้ว/)).toBeTruthy();
+    expect(await screen.findByText(/ออกจากกลุ่มแล้ว/)).toBeTruthy();
     expect(deleteDocMock).toHaveBeenCalledWith(
       expect.objectContaining({ __doc: 'organizations/org_alpha/members/usr_02' })
     );

@@ -502,7 +502,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
           ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่าน (Vault)
         </h1>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-          กรุณาเข้าสู่ระบบด้วยบัญชีสมาชิกองค์กรที่มีสิทธิ์เข้าถึงคลังรหัสผ่าน
+          กรุณาเข้าสู่ระบบด้วยบัญชีสมาชิกกลุ่มที่มีสิทธิ์เข้าถึงคลังรหัสผ่าน
         </p>
         <button
           type="button"
@@ -518,7 +518,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
   if (orgsLoading && !isEligible) {
     return (
       <div className="mx-auto max-w-lg px-4 py-16 text-center text-sm text-slate-500">
-        กำลังโหลดข้อมูลองค์กรและสิทธิ์ผู้ใช้...
+        กำลังโหลดข้อมูลกลุ่มและสิทธิ์ผู้ใช้...
       </div>
     );
   }
@@ -531,7 +531,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
           ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่าน (Vault)
         </h1>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-          เฉพาะสมาชิกองค์กรบทบาท member ขึ้นไป (member, editor, lead หรือ admin) เท่านั้นที่ใช้งาน Vault ได้
+          เฉพาะสมาชิกกลุ่มบทบาท member ขึ้นไป (member, editor, lead หรือ admin) เท่านั้นที่ใช้งาน Vault ได้
         </p>
       </div>
     );
@@ -673,7 +673,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
       const code = (err as { code?: string })?.code || '';
       const detail =
         code === 'permission-denied'
-          ? 'ไม่มีสิทธิ์สร้างโฟลเดอร์ในองค์กรนี้ (กรุณาตรวจสอบสิทธิ์หรือออกจากระบบแล้วเข้าสู่ระบบใหม่)'
+          ? 'ไม่มีสิทธิ์สร้างโฟลเดอร์ในกลุ่มนี้ (กรุณาตรวจสอบสิทธิ์หรือออกจากระบบแล้วเข้าสู่ระบบใหม่)'
           : err instanceof Error
           ? err.message
           : 'ไม่สามารถสร้างโฟลเดอร์ได้';
@@ -1056,7 +1056,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     setErrorMsg(null);
     const dest = folders.find((f) => f.id === destFolderId && f.orgId === activeOrg.id);
     if (!dest || !canEditVaultFolder(dest, currentUid, orgRole)) {
-      setErrorMsg('ไม่สามารถย้ายรายการข้ามองค์กรหรือไปยังโฟลเดอร์ที่ไม่มีสิทธิ์แก้ไขได้');
+      setErrorMsg('ไม่สามารถย้ายรายการข้ามกลุ่มหรือไปยังโฟลเดอร์ที่ไม่มีสิทธิ์แก้ไขได้');
       return;
     }
     try {
@@ -1096,7 +1096,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             คลังบัญชีและรหัสผ่านทีม (Vault)
           </h1>
           <p className="text-xs text-slate-500">
-            องค์กร: {activeOrg.name} · เข้ารหัสลับแน่นหนา · ล็อกอัตโนมัติเมื่อไม่ใช้งาน 15 นาที
+            กลุ่ม: {activeOrg.name} · เข้ารหัสลับแน่นหนา · ล็อกอัตโนมัติเมื่อไม่ใช้งาน 15 นาที
           </p>
         </div>
 
@@ -1123,7 +1123,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
           <p className="flex items-center gap-1.5 font-bold">
             <AlertTriangle className="h-4 w-4 shrink-0" />
-            แจ้งเตือนการเพิกถอนสิทธิ์: พบผู้ใช้ที่ถูกถอดออกจากองค์กรเคยเปิดดูรหัสผ่านดังต่อไปนี้ (แนะนำให้เปลี่ยนรหัสผ่าน)
+            แจ้งเตือนการเพิกถอนสิทธิ์: พบผู้ใช้ที่ถูกถอดออกจากกลุ่มเคยเปิดดูรหัสผ่านดังต่อไปนี้ (แนะนำให้เปลี่ยนรหัสผ่าน)
           </p>
           <ul className="mt-1.5 list-disc pl-5">
             {revokedUserReveals.map((r) => (
@@ -1664,7 +1664,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                         onChange={(e) => setMoveTargetFolderId(e.target.value)}
                         className="min-h-[44px] flex-1 rounded-lg border border-slate-300 px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
                       >
-                        <option value="">ย้ายไปโฟลเดอร์อื่นในองค์กร...</option>
+                        <option value="">ย้ายไปโฟลเดอร์อื่นในกลุ่ม...</option>
                         {editableSameOrgFolders.map((df) => (
                           <option key={df.id} value={df.id}>
                             {df.name} ({df.type})
@@ -1745,7 +1745,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                   className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
                   <option value="personal">ส่วนตัว (Personal - แชร์ไม่ได้)</option>
-                  {isLeadOrAdmin && <option value="team">ทีม (Team - แชร์ในองค์กร)</option>}
+                  {isLeadOrAdmin && <option value="team">ทีม (Team - แชร์ในกลุ่ม)</option>}
                 </select>
               </div>
             )}
@@ -1988,7 +1988,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 onChange={(e) => setShareTargetUid(e.target.value)}
                 className="min-h-[44px] flex-1 rounded-lg border border-slate-300 px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
               >
-                <option value="">เลือกสมาชิกในองค์กร...</option>
+                <option value="">เลือกสมาชิกในกลุ่ม...</option>
                 {activeOrgMembers
                   .filter((m) => m.uid !== showShareModal.ownerUid)
                   .map((m) => (

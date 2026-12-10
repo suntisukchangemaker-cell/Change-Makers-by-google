@@ -78,7 +78,7 @@ interface CmsPostsViewProps {
 const FLOW_STAGE_LABEL: Record<FlowStage, string> = {
   draft: 'ร่าง',
   members_portal: 'สมาชิกเว็บ',
-  org_members: 'เฉพาะสมาชิกองค์กร',
+  org_members: 'เฉพาะสมาชิกกลุ่ม',
   public: 'สาธารณะ',
 };
 
@@ -373,7 +373,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
     if (linkedEventId) {
       const targetEv = orgEvents.find((e) => e.id === linkedEventId);
       if (!targetEv || targetEv.orgId !== activeOrg.id) {
-        setFieldErrors({ general: 'สามารถผูกได้เฉพาะอีเวนต์ในองค์กรเดียวกันเท่านั้น' });
+        setFieldErrors({ general: 'สามารถผูกได้เฉพาะอีเวนต์ในกลุ่มเดียวกันเท่านั้น' });
         return false;
       }
     }
@@ -1644,10 +1644,10 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
             {/* Linked Same-Org Event (FR-POST-13) */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                ผูกอีเวนต์ในองค์กรเดียวกัน (ไม่บังคับ)
+                ผูกอีเวนต์ในกลุ่มเดียวกัน (ไม่บังคับ)
               </label>
               <SearchableSelect
-                ariaLabel="ผูกอีเวนต์ในองค์กรเดียวกัน"
+                ariaLabel="ผูกอีเวนต์ในกลุ่มเดียวกัน"
                 value={linkedEventId}
                 options={linkedEventOptions}
                 disabled={Boolean(isLockedForMember)}
@@ -1657,7 +1657,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
                 }}
                 placeholder="-- ไม่ผูกอีเวนต์ --"
                 emptyOptionLabel="-- ไม่ผูกอีเวนต์ --"
-                searchPlaceholder="ค้นหาอีเวนต์ในองค์กร..."
+                searchPlaceholder="ค้นหาอีเวนต์ในกลุ่ม..."
               />
             </div>
 
@@ -1867,10 +1867,10 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            จัดการบทความและข่าวสารองค์กร (Content Posts)
+            จัดการบทความและข่าวสารกลุ่ม (Content Posts)
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            องค์กร: {activeOrg.name} · สิทธิ์ของคุณ: {orgRole}
+            กลุ่ม: {activeOrg.name} · สิทธิ์ของคุณ: {orgRole}
           </p>
         </div>
 
@@ -1885,7 +1885,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
             >
               <Tag className="h-4 w-4" />
-              จัดการแท็กองค์กร
+              จัดการแท็กกลุ่ม
             </button>
           )}
           {canPublish && (
@@ -1926,7 +1926,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
       {showTagManager && canManageTags && (
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            จัดการแท็กขององค์กร (เปลี่ยนชื่อ / รวมแท็ก / ลบแท็กที่ไม่ใช้)
+            จัดการแท็กของกลุ่ม (เปลี่ยนชื่อ / รวมแท็ก / ลบแท็กที่ไม่ใช้)
           </h3>
           {tagActionMsg && (
             <p className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-400">{tagActionMsg}</p>
@@ -2008,7 +2008,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
       {/* Posts Table/Cards */}
       {orgPosts.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
-          {showTrash ? 'ไม่มีโพสต์ที่ถูกลบในถังขยะ' : 'ยังไม่มีโพสต์ในองค์กรนี้ กด "เขียนโพสต์ใหม่" เพื่อเริ่มต้น'}
+          {showTrash ? 'ไม่มีโพสต์ที่ถูกลบในถังขยะ' : 'ยังไม่มีโพสต์ในกลุ่มนี้ กด "เขียนโพสต์ใหม่" เพื่อเริ่มต้น'}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3">
@@ -2184,7 +2184,7 @@ export const CmsPostsView: React.FC<CmsPostsViewProps> = ({
           <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-slate-900">
             <h3 className="text-base font-bold text-rose-700">ล้างถังขยะ?</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              โพสต์ที่ถูกลบทั้งหมดในองค์กรนี้จะถูกลบถาวรและไม่สามารถกู้คืนได้
+              โพสต์ที่ถูกลบทั้งหมดในกลุ่มนี้จะถูกลบถาวรและไม่สามารถกู้คืนได้
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button

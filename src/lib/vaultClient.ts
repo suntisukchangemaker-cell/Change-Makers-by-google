@@ -66,7 +66,7 @@ export function validateVaultShareTarget(
     return { valid: false, error: 'เฉพาะ lead หรือ admin เท่านั้นที่แชร์โฟลเดอร์ได้' };
   }
   if (!targetMember || targetMember.orgId !== folder.orgId) {
-    return { valid: false, error: 'แชร์ได้เฉพาะสมาชิกในองค์กรเดียวกันเท่านั้น' };
+    return { valid: false, error: 'แชร์ได้เฉพาะสมาชิกในกลุ่มเดียวกันเท่านั้น' };
   }
   if (!isRoleEligibleForVault(targetMember.role)) {
     return { valid: false, error: 'สมาชิกต้องมีสิทธิ์ตั้งแต่ระดับ member ขึ้นไปจึงจะแชร์ Vault ได้' };

@@ -244,13 +244,13 @@ export const STARTER_POSTS: Post[] = [
     authorUid: 'seed_admin',
     authorName: 'ศูนย์สื่อและสิทธิพลเมือง',
     publisherName: 'สำนักข่าวพลเมือง Change makers',
-    title: 'แนวทางการคุ้มครองข้อมูลส่วนบุคคลสำหรับองค์กรภาคประชาสังคม (PDPA)',
+    title: 'แนวทางการคุ้มครองข้อมูลส่วนบุคคลสำหรับกลุ่มและเครือข่ายภาคประชาสังคม (PDPA)',
     subtitle:
       'Checklist ปฏิบัติได้จริงสำหรับการจัดเก็บรายชื่อผู้เข้าร่วมกิจกรรมและการบริหารรหัสผ่านทีมอย่างปลอดภัย',
     category: 'ข่าวสาร',
     audienceLabel: 'ประชาชนทั่วไป',
     coverImage: '/src/assets/images/campaign_digital_rights_1796070060755.jpg',
-    coverCaption: 'การอบรมเชิงปฏิบัติการด้านความปลอดภัยดิจิทัลสำหรับอาสาสมัครองค์กร',
+    coverCaption: 'การอบรมเชิงปฏิบัติการด้านความปลอดภัยดิจิทัลสำหรับอาสาสมัครในกลุ่ม',
     body: [
       {
         id: 'b1',
@@ -332,7 +332,7 @@ export async function ensureStarterPlatformData(currentUid: string, displayName:
           orgId: DEFAULT_ORG_ID,
           name: '#ทั่วไป',
           normalizedName: 'ทั่วไป',
-          description: 'ห้องพูดคุยและประกาศข่าวสารกลางของทุกคนในองค์กร',
+          description: 'ห้องพูดคุยและประกาศข่าวสารกลางของทุกคนในกลุ่ม',
           isDefault: true,
           status: 'active',
           createdByUid: currentUid,

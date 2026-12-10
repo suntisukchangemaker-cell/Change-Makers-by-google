@@ -157,7 +157,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
       targetEvent.flowStage === 'org_members' &&
       (!orgRoleMap[targetEvent.orgId] || orgRoleMap[targetEvent.orgId] === 'web_member')
     ) {
-      setRegisterError('กิจกรรมนี้จำกัดเฉพาะสมาชิกขององค์กรเท่านั้น');
+      setRegisterError('กิจกรรมนี้จำกัดเฉพาะสมาชิกของกลุ่มเท่านั้น');
       return;
     }
     setRegisterBusy(true);
@@ -227,7 +227,7 @@ export const NewsWeb: React.FC<NewsWebProps> = ({
         ...prev,
         [targetEvent.id]: {
           kind: 'error',
-          text: 'กิจกรรมนี้จำกัดเฉพาะสมาชิกขององค์กรเท่านั้น',
+          text: 'กิจกรรมนี้จำกัดเฉพาะสมาชิกของกลุ่มเท่านั้น',
         },
       }));
       return;

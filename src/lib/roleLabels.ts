@@ -6,7 +6,7 @@ export function formatOrgRoleThai(role?: string | null): string {
     case 'web_member':
       return 'สมาชิกเว็บ';
     case 'member':
-      return 'สมาชิกองค์กร';
+      return 'สมาชิกกลุ่ม';
     case 'editor':
       return 'บรรณาธิการ';
     case 'lead':
@@ -22,7 +22,7 @@ export function formatOrgRoleThai(role?: string | null): string {
 export function formatJoinedViaThai(joinedVia?: string | null): string {
   switch (joinedVia) {
     case 'owner':
-      return 'เจ้าขององค์กรเพิ่ม';
+      return 'เจ้าของกลุ่มเพิ่ม';
     case 'invite_link':
       return 'ลิงก์เชิญ';
     case 'direct_add':

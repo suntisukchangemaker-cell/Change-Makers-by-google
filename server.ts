@@ -401,7 +401,7 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
     if (!isStaff) {
       res.status(403).json({
         error: 'FORBIDDEN',
-        message: 'ไม่มีสิทธิ์อัปโหลดสื่อขององค์กรนี้',
+        message: 'ไม่มีสิทธิ์อัปโหลดสื่อของกลุ่มนี้',
       });
       return;
     }
@@ -521,7 +521,7 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
     if (!eligibility.eligible) {
       res.status(403).json({
         error: 'FORBIDDEN',
-        message: 'ไม่มีสิทธิ์ใช้งานคลังรหัสผ่านขององค์กรนี้',
+        message: 'ไม่มีสิทธิ์ใช้งานคลังรหัสผ่านของกลุ่มนี้',
       });
       return;
     }
@@ -614,7 +614,7 @@ export async function createExpressApp(options: CreateAppOptions = {}): Promise<
 
       res.status(403).json({
         error: 'FORBIDDEN',
-        message: 'ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่านขององค์กรนี้',
+        message: 'ไม่มีสิทธิ์เข้าถึงคลังรหัสผ่านของกลุ่มนี้',
       });
       return;
     }

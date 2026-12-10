@@ -37,7 +37,7 @@ function seedAdminOrg() {
   fakeDb.seed(`organizations/${MAIN_ORG}`, {
     id: MAIN_ORG,
     name: 'Change makers · เครือข่ายหลัก',
-    description: 'องค์กรหลักทดสอบ',
+    description: 'กลุ่มหลักทดสอบ',
     ownerUid: ADMIN_UID,
     activeBoardCount: 1,
     vaultKeyVersion: 1,
@@ -125,7 +125,7 @@ describe('Admin E2E · full App', () => {
     render(<App />);
 
     expect(
-      await screen.findByText('สมาชิกองค์กร & ลิงก์เชิญอัตโนมัติ', {}, { timeout: 8000 })
+      await screen.findByText('สมาชิกกลุ่ม & ลิงก์เชิญอัตโนมัติ', {}, { timeout: 8000 })
     ).toBeTruthy();
   });
 
@@ -134,7 +134,7 @@ describe('Admin E2E · full App', () => {
     render(<App />);
 
     expect(
-      await screen.findByText('โครงการและงานภายในองค์กร (Project Tasks)', {}, { timeout: 4000 })
+      await screen.findByText('โครงการและงานภายในกลุ่ม (Project Tasks)', {}, { timeout: 4000 })
     ).toBeTruthy();
   });
 
@@ -143,7 +143,7 @@ describe('Admin E2E · full App', () => {
     render(<App />);
 
     expect(
-      await screen.findByText(/จัดการอีเวนต์องค์กร/, {}, { timeout: 8000 })
+      await screen.findByText(/จัดการอีเวนต์กลุ่ม/, {}, { timeout: 8000 })
     ).toBeTruthy();
   });
 
@@ -171,7 +171,7 @@ describe('Admin E2E · full App', () => {
     render(<App />);
 
     expect(
-      await screen.findByText('คุณยังไม่ได้สังกัดองค์กรภายใน', {}, { timeout: 8000 })
+      await screen.findByText('คุณยังไม่ได้สังกัดกลุ่มภายใน', {}, { timeout: 8000 })
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: /บทความ & แท็ก/ })).toBeNull();
   });
@@ -193,7 +193,7 @@ describe('Admin E2E · full App', () => {
     fakeDb.seed('org_invites/inv_test01', {
       inviteCode: 'inv_test01',
       orgId: 'org_invited',
-      orgName: 'องค์กรที่ถูกเชิญ',
+      orgName: 'กลุ่มที่ถูกเชิญ',
       defaultRole: 'member',
       createdBy: ADMIN_UID,
       isActive: true,
@@ -203,7 +203,7 @@ describe('Admin E2E · full App', () => {
     });
     fakeDb.seed('organizations/org_invited', {
       id: 'org_invited',
-      name: 'องค์กรที่ถูกเชิญ',
+      name: 'กลุ่มที่ถูกเชิญ',
       ownerUid: 'uid_owner',
       activeBoardCount: 1,
       vaultKeyVersion: 1,
@@ -214,9 +214,9 @@ describe('Admin E2E · full App', () => {
     goTo('/join/inv_test01');
     render(<App />);
 
-    expect(await screen.findByText('คำเชิญเข้าร่วมองค์กร', {}, { timeout: 8000 })).toBeTruthy();
-    expect(await screen.findByText('องค์กรที่ถูกเชิญ')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันเข้าร่วมองค์กรทันที' }));
+    expect(await screen.findByText('คำเชิญเข้าร่วมกลุ่ม', {}, { timeout: 8000 })).toBeTruthy();
+    expect(await screen.findByText('กลุ่มที่ถูกเชิญ')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันเข้าร่วมกลุ่มทันที' }));
 
     await waitFor(() => {
       expect(fakeDb.docs.has(`organizations/org_invited/members/${ADMIN_UID}`)).toBe(true);

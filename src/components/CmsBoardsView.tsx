@@ -490,7 +490,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
         await runTransaction(db, async (tx) => {
           const orgRef = doc(db, 'organizations', activeOrg.id);
           const orgSnap = await tx.get(orgRef);
-          if (!orgSnap.exists()) throw new Error('ไม่พบข้อมูลองค์กร');
+          if (!orgSnap.exists()) throw new Error('ไม่พบข้อมูลกลุ่ม');
           const orgData = orgSnap.data() as Organization;
           const currentActive = orgData.activeBoardCount ?? activeBoards.length;
           if (currentActive >= MAX_ACTIVE_BOARDS_PER_ORG) {
@@ -1652,7 +1652,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                     type="button"
                     onClick={() => setShowLinkPicker((v) => !v)}
                     className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                    title="แนบลิงก์ภายในองค์กร (โพสต์ / อีเวนต์ / งาน)"
+                    title="แนบลิงก์ภายในกลุ่ม (โพสต์ / อีเวนต์ / งาน)"
                   >
                     <Link2 className="h-4 w-4" />
                   </button>
@@ -1712,7 +1712,7 @@ export const CmsBoardsView: React.FC<CmsBoardsViewProps> = ({
                 {showLinkPicker && (
                   <div className="mt-2 max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs dark:border-slate-700 dark:bg-slate-950">
                     <p className="font-semibold text-slate-600 dark:text-slate-400">
-                      แนบลิงก์ภายในองค์กร {activeOrg.name} (ไฟล์จาก Google Drive ใช้ปุ่ม Drive ข้างช่องพิมพ์ข้อความ)
+                      แนบลิงก์ภายในกลุ่ม {activeOrg.name} (ไฟล์จาก Google Drive ใช้ปุ่ม Drive ข้างช่องพิมพ์ข้อความ)
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       {orgPosts

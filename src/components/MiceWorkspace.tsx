@@ -115,7 +115,7 @@ interface MiceWorkspaceProps {
 const FLOW_LABEL: Record<FlowStage, string> = {
   draft: 'ร่าง',
   members_portal: 'สมาชิกเว็บ',
-  org_members: 'สมาชิกองค์กร',
+  org_members: 'สมาชิกกลุ่ม',
   public: 'สาธารณะ',
 };
 
@@ -483,7 +483,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       return;
     }
     if (event.flowStage === 'org_members' && (!orgRoleMap[event.orgId] || orgRoleMap[event.orgId] === 'web_member')) {
-      setActionError('กิจกรรมนี้จำกัดเฉพาะสมาชิกขององค์กรเท่านั้น');
+      setActionError('กิจกรรมนี้จำกัดเฉพาะสมาชิกของกลุ่มเท่านั้น');
       return;
     }
 
@@ -532,7 +532,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
         ...prev,
         [event.id]: {
           kind: 'error',
-          text: 'กิจกรรมนี้จำกัดเฉพาะสมาชิกขององค์กรเท่านั้น',
+          text: 'กิจกรรมนี้จำกัดเฉพาะสมาชิกของกลุ่มเท่านั้น',
         },
       }));
       return;
@@ -1940,9 +1940,9 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            จัดการอีเวนต์องค์กร & เช็กอิน (MICE Event-ORG)
+            จัดการอีเวนต์กลุ่มและเช็กอิน
           </h2>
-          <p className="text-xs text-slate-500">องค์กร: {activeOrg.name}</p>
+          <p className="text-xs text-slate-500">กลุ่ม: {activeOrg.name}</p>
         </div>
         {canPublishEvent && (
           <button
@@ -2574,7 +2574,7 @@ export const MiceWorkspace: React.FC<MiceWorkspaceProps> = ({
               </div>
             </>
           ) : (
-            <p className="text-xs text-slate-500">ทุกสมาชิกองค์กรดูรายชื่อผู้ลงทะเบียนและเช็กอินหน้างานได้</p>
+            <p className="text-xs text-slate-500">ทุกสมาชิกกลุ่มดูรายชื่อผู้ลงทะเบียนและเช็กอินหน้างานได้</p>
           )}
         </div>
         );

@@ -147,7 +147,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     setProjErr(null);
     setProjMsg(null);
     if (!isOrgTeamStaff) {
-      setProjErr('เฉพาะสมาชิกองค์กรขึ้นไปเท่านั้นที่สร้างโครงการได้');
+      setProjErr('เฉพาะสมาชิกกลุ่มขึ้นไปเท่านั้นที่สร้างโครงการได้');
       return;
     }
     const clean = sanitizePlainText(projTitle);
@@ -193,7 +193,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     setProjErr(null);
     setProjMsg(null);
     if (!isOrgTeamStaff) {
-      setProjErr('เฉพาะสมาชิกองค์กรขึ้นไปเท่านั้นที่สร้างงานย่อยได้');
+      setProjErr('เฉพาะสมาชิกกลุ่มขึ้นไปเท่านั้นที่สร้างงานย่อยได้');
       return;
     }
     const clean = sanitizePlainText(taskTitle);
@@ -429,7 +429,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     setTeamErr(null);
     setTeamMsg(null);
     if (member.uid === activeOrg.ownerUid) {
-      setTeamErr('ไม่สามารถเปลี่ยนสิทธิ์ผู้ก่อตั้งองค์กรได้');
+      setTeamErr('ไม่สามารถเปลี่ยนสิทธิ์ผู้ก่อตั้งกลุ่มได้');
       return;
     }
     if (member.uid === currentUid) {
@@ -453,7 +453,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
   const handleRemoveMember = async (member: OrgMember) => {
     if (!isAdmin) return;
     if (member.uid === currentUid || member.uid === activeOrg.ownerUid) {
-      setTeamErr('ไม่สามารถลบผู้ก่อตั้งองค์กรหรือบัญชีตนเองได้');
+      setTeamErr('ไม่สามารถลบผู้ก่อตั้งกลุ่มหรือบัญชีตนเองได้');
       setRemoveMemberTarget(null);
       return;
     }
@@ -468,9 +468,9 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
     try {
       await deleteDoc(doc(db, 'organizations', activeOrg.id, 'members', member.uid));
       setRemoveMemberTarget(null);
-      setTeamMsg(`นำ ${member.displayName || member.uid} ออกจากองค์กรแล้ว`);
+      setTeamMsg(`นำ ${member.displayName || member.uid} ออกจากกลุ่มแล้ว`);
     } catch (err) {
-      setTeamErr(err instanceof Error ? err.message : 'ไม่สามารถลบสมาชิกออกจากองค์กรได้');
+      setTeamErr(err instanceof Error ? err.message : 'ไม่สามารถลบสมาชิกออกจากกลุ่มได้');
     } finally {
       setTeamBusy(false);
     }
@@ -486,10 +486,10 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              สมาชิกองค์กร & ลิงก์เชิญอัตโนมัติ
+              สมาชิกกลุ่ม & ลิงก์เชิญอัตโนมัติ
             </h2>
             <p className="text-xs text-slate-500">
-              องค์กร: {activeOrg.name} · สมาชิกทั้งหมด {orgMembers.length} คน
+              กลุ่ม: {activeOrg.name} · สมาชิกทั้งหมด {orgMembers.length} คน
             </p>
           </div>
           {isLeadOrAdmin && (
@@ -532,7 +532,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
           <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
             <h3 className="flex items-center gap-1.5 text-sm font-bold">
               <Link2 className="h-4 w-4 text-blue-600" />
-              ลิงก์เชิญเข้าร่วมองค์กรอัตโนมัติ (รับบทบาทเริ่มต้น: สมาชิกองค์กร)
+              ลิงก์เชิญเข้าร่วมกลุ่มอัตโนมัติ (รับบทบาทเริ่มต้น: สมาชิกกลุ่ม)
             </h3>
             {orgInviteList.length === 0 ? (
               <p className="mt-2 text-xs text-slate-500">ยังไม่มีลิงก์เชิญ</p>
@@ -606,7 +606,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
         <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <h3 className="flex items-center gap-1.5 text-sm font-bold">
             <Users className="h-4 w-4 text-blue-600" />
-            รายชื่อสมาชิกในองค์กร
+            รายชื่อสมาชิกในกลุ่ม
           </h3>
           <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
             {orgMembers.map((m) => {
@@ -622,7 +622,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                       {m.displayName || m.uid}{' '}
                       {isOwner && (
                         <span className="ml-1 text-xs font-normal text-slate-500">
-                          (ผู้ก่อตั้งองค์กร)
+                          (ผู้ก่อตั้งกลุ่ม)
                         </span>
                       )}
                     </p>
@@ -642,7 +642,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
                           }
                           className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold dark:border-slate-700 dark:bg-slate-950"
                         >
-                          <option value="member">สมาชิกองค์กร</option>
+                          <option value="member">สมาชิกกลุ่ม</option>
                           <option value="editor">บรรณาธิการ</option>
                           <option value="lead">หัวหน้าทีม</option>
                           <option value="admin">ผู้ดูแลระบบ</option>
@@ -679,7 +679,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
               <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
                 ต้องการนำ{' '}
                 <strong>{removeMemberTarget.displayName || removeMemberTarget.uid}</strong>{' '}
-                ออกจากองค์กร {activeOrg.name} ใช่หรือไม่?
+                ออกจากกลุ่ม {activeOrg.name} ใช่หรือไม่?
               </p>
               <div className="mt-4 flex justify-end gap-2">
                 <button
@@ -859,7 +859,7 @@ export const HubProjectsView: React.FC<HubProjectsViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            โครงการและงานภายในองค์กร (Project Tasks)
+            โครงการและงานภายในกลุ่ม (Project Tasks)
           </h2>
           <p className="text-xs text-slate-500">
             สามารถแนบลิงก์งานเหล่านี้เข้าในกระดานพูดคุย (#บอร์ด) เพื่อติดตามความคืบหน้าได้

@@ -199,7 +199,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               {reauthOnly
                 ? 'เซสชันเข้าสู่ระบบเกิน 5 นาที กรุณายืนยันตัวตนซ้ำก่อนเปิดดูรหัสผ่าน'
-                : 'ใช้บัญชีเดียวเข้าถึงทั้งเว็บข่าวสาร · CMS องค์กร · MICE · Vault'}
+                : 'ใช้บัญชีเดียวเข้าถึงทั้งเว็บข่าวสาร · CMS กลุ่ม · MICE · Vault'}
             </p>
           </div>
           <button

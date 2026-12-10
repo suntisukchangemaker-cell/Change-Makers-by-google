@@ -11,7 +11,7 @@ export const POST_CATEGORIES: PostCategory[] = [
 export const AUDIENCE_LABELS = [
   'ประชาชนทั่วไป',
   'อาสาสมัคร',
-  'สมาชิกองค์กร',
+  'สมาชิกกลุ่ม',
 ];
 
 export const MAX_POST_TAGS = 5;

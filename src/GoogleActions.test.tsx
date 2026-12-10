@@ -163,7 +163,7 @@ describe('Event Google actions (pass page)', () => {
 describe('Profile Google sections', () => {
   it('GA-05: Drive section is locked for web members', async () => {
     render(<GoogleDriveSection uid={UID} isOrgMember={false} />);
-    expect(await screen.findByText(/Google Drive เปิดใช้สำหรับสมาชิกองค์กร/)).toBeTruthy();
+    expect(await screen.findByText(/Google Drive เปิดใช้สำหรับสมาชิกกลุ่ม/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /เชื่อมต่อ Google Drive/ })).toBeNull();
   });
 

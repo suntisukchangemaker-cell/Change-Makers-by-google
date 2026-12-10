@@ -715,7 +715,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             </button>
             <p className="text-xs leading-relaxed text-slate-500">
               ต้องการลบบัญชีหรือข้อสงสัยเรื่องข้อมูลส่วนตัว กรุณาติดต่อผู้ดูแลระบบ
-              {isOrgMember ? ' ผ่านหัวหน้าองค์กรของท่าน' : 'ผ่านหน้าเข้าสู่ระบบ'} เพื่อดำเนินการให้ปลอดภัย
+              {isOrgMember ? ' ผ่านหัวหน้ากลุ่มของท่าน' : 'ผ่านหน้าเข้าสู่ระบบ'} เพื่อดำเนินการให้ปลอดภัย
             </p>
           </div>
         </section>

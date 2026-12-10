@@ -1137,7 +1137,7 @@ export default function App() {
           (typeof data.expiresAtMs === 'number' && data.expiresAtMs <= Date.now()) ||
           (data.expiresAt && Date.parse(data.expiresAt) <= Date.now())
         ) {
-          setInviteError('ลิงก์เชิญนี้หมดอายุแล้ว กรุณาขอลิงก์ใหม่จากหัวหน้าองค์กร');
+          setInviteError('ลิงก์เชิญนี้หมดอายุแล้ว กรุณาขอลิงก์ใหม่จากหัวหน้ากลุ่ม');
           setInviteDoc(null);
           return;
         }
@@ -1182,7 +1182,7 @@ export default function App() {
     e.preventDefault();
     if (!currentUser || !newOrgName.trim()) return;
     if (primaryOrgId) {
-      setCreateOrgError('บัญชีของคุณมีองค์กรหลักอยู่แล้ว (1 คนสร้าง Primary Org ได้ 1 แห่งเท่านั้น)');
+      setCreateOrgError('บัญชีของคุณมีกลุ่มหลักอยู่แล้ว (1 คนสร้างกลุ่มหลักได้ 1 แห่งเท่านั้น)');
       return;
     }
 
@@ -1199,7 +1199,7 @@ export default function App() {
         const pubRef = doc(db, 'users_public', currentUser.uid);
         const pubSnap = await tx.get(pubRef);
         if (pubSnap.exists() && pubSnap.data().primaryOrgId) {
-          throw new Error('บัญชีของคุณมีองค์กรหลักอยู่แล้ว (1 คนสร้างได้ 1 แห่งเท่านั้น)');
+          throw new Error('บัญชีของคุณมีกลุ่มหลักอยู่แล้ว (1 คนสร้างได้ 1 แห่งเท่านั้น)');
         }
 
         const roleRef = doc(db, 'org_roles', currentUser.uid);
@@ -1222,7 +1222,7 @@ export default function App() {
           orgId: newOrgId,
           name: '#ทั่วไป',
           normalizedName: 'ทั่วไป',
-          description: 'ห้องพูดคุยและประกาศกลางของทุกคนในองค์กร',
+          description: 'ห้องพูดคุยและประกาศกลางของทุกคนในกลุ่ม',
           isDefault: true,
           status: 'active',
           createdByUid: currentUser.uid,
@@ -1266,7 +1266,7 @@ export default function App() {
       setShowCreateOrgModal(false);
       navigateToPath('/hub');
     } catch (err) {
-      setCreateOrgError(err instanceof Error ? err.message : 'ไม่สามารถสร้างองค์กรหลักได้');
+      setCreateOrgError(err instanceof Error ? err.message : 'ไม่สามารถสร้างกลุ่มหลักได้');
     } finally {
       setCreatingOrg(false);
     }
@@ -1337,7 +1337,7 @@ export default function App() {
       if (globalRole === 'web_member') setGlobalRole('member');
       navigateToPath('/hub');
     } catch (err) {
-      setInviteError(err instanceof Error ? err.message : 'ไม่สามารถเข้าร่วมองค์กรได้');
+      setInviteError(err instanceof Error ? err.message : 'ไม่สามารถเข้าร่วมกลุ่มได้');
     } finally {
       setJoiningInvite(false);
     }
@@ -1396,12 +1396,12 @@ export default function App() {
                     type="button"
                     onClick={() => setOrgDropdownOpen((o) => !o)}
                     aria-expanded={orgDropdownOpen}
-                    aria-label="สลับองค์กร"
+                    aria-label="สลับกลุ่ม"
                     className="inline-flex min-h-[40px] w-full min-w-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 sm:gap-1.5 sm:px-2.5 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <Building2 className="h-3.5 w-3.5 shrink-0 text-blue-600" />
                     <span className="flex-1 truncate text-left">
-                      {activeOrgEntry?.org.name || 'ยังไม่มีองค์กร'}
+                      {activeOrgEntry?.org.name || 'ยังไม่มีกลุ่ม'}
                     </span>
                     <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                   </button>
@@ -1409,7 +1409,7 @@ export default function App() {
                   {orgDropdownOpen && (
                     <div className="fixed inset-x-3 top-[52px] z-50 space-y-1.5 rounded-2xl border border-slate-200 bg-white p-2 shadow-lg md:absolute md:inset-x-auto md:left-0 md:top-full md:mt-1.5 md:w-72 dark:border-slate-700 dark:bg-slate-900">
                       <p className="px-2.5 pt-1 text-xs font-medium text-slate-500">
-                        องค์กรของคุณ ({joinedOrgs.length})
+                        กลุ่มของคุณ ({joinedOrgs.length})
                       </p>
 
                       <div className="max-h-56 space-y-1 overflow-y-auto">
@@ -1438,7 +1438,7 @@ export default function App() {
                                 <p className="truncate text-xs font-semibold">{entry.org.name}</p>
                                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                                   {formatOrgRoleThai(effectiveEntryRole)}
-                                  {isPrimary ? ' · องค์กรหลัก' : ''}
+                                  {isPrimary ? ' · กลุ่มหลัก' : ''}
                                 </p>
                               </div>
                               {isSelected && <Check className="h-4 w-4 shrink-0" />}
@@ -1448,7 +1448,7 @@ export default function App() {
 
                         {joinedOrgs.length === 0 && (
                           <p className="px-2.5 py-2 text-xs text-slate-400">
-                            ยังไม่ได้สังกัดองค์กรภายใน
+                            ยังไม่ได้สังกัดกลุ่มภายใน
                           </p>
                         )}
                       </div>
@@ -1465,11 +1465,11 @@ export default function App() {
                             className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40"
                           >
                             <Plus className="h-4 w-4" />
-                            สร้างองค์กรหลักของฉัน (1 แห่ง)
+                            สร้างกลุ่มหลักของฉัน (1 แห่ง)
                           </button>
                         ) : (
                           <p className="px-2.5 py-1.5 text-xs text-slate-400">
-                            ใช้สิทธิ์สร้าง Primary Org แล้ว (1 คน 1 องค์กร)
+                            ใช้สิทธิ์สร้างกลุ่มหลักแล้ว (1 คน 1 กลุ่ม)
                           </p>
                         )}
                       </div>
@@ -1665,7 +1665,7 @@ export default function App() {
                 </div>
                 <div>
                   <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                    คำเชิญเข้าร่วมองค์กร
+                    คำเชิญเข้าร่วมกลุ่ม
                   </h1>
                   <p className="break-all font-mono text-xs text-slate-500">
                     รหัสเชิญ: {route.joinInviteCode}
@@ -1676,14 +1676,14 @@ export default function App() {
               {!currentUser ? (
                 <div className="space-y-4">
                   <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                    กรุณาเข้าสู่ระบบด้วย Google, LINE หรือ Email เพื่อตอบรับคำเชิญเข้าร่วมองค์กรอัตโนมัติ (องค์กรหลักเดิมของคุณจะยังคงอยู่)
+                    กรุณาเข้าสู่ระบบด้วย Google, LINE หรือ Email เพื่อตอบรับคำเชิญเข้าร่วมกลุ่มอัตโนมัติ (กลุ่มหลักเดิมของคุณจะยังคงอยู่)
                   </p>
                   <button
                     type="button"
                     onClick={() => handleRequireLogin(`/join/${route.joinInviteCode}`)}
                     className="min-h-[48px] w-full rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-700"
                   >
-                    เข้าสู่ระบบเพื่อเข้าร่วมองค์กร
+                    เข้าสู่ระบบเพื่อเข้าร่วมกลุ่ม
                   </button>
                 </div>
               ) : inviteLoading ? (
@@ -1704,14 +1704,14 @@ export default function App() {
               ) : inviteDoc ? (
                 <div className="space-y-4">
                   <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/70">
-                    <p className="text-xs text-slate-500">ชื่อองค์กร</p>
+                    <p className="text-xs text-slate-500">ชื่อกลุ่ม</p>
                     <p className="text-base font-bold text-slate-900 dark:text-slate-100">
                       {inviteDoc.orgName}
                     </p>
                     <p className="text-xs text-slate-500">
                       บทบาทที่ได้รับ:{' '}
                       <span className="font-mono font-semibold">{inviteDoc.defaultRole}</span> ·
-                      คงองค์กรหลักเดิมไว้
+                      คงกลุ่มหลักเดิมไว้
                     </p>
                   </div>
                   <div className="flex flex-col gap-2">
@@ -1721,7 +1721,7 @@ export default function App() {
                       onClick={() => void handleJoinViaInvite()}
                       className="min-h-[48px] w-full rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
                     >
-                      {joiningInvite ? 'กำลังเข้าร่วม...' : 'ยืนยันเข้าร่วมองค์กรทันที'}
+                      {joiningInvite ? 'กำลังเข้าร่วม...' : 'ยืนยันเข้าร่วมกลุ่มทันที'}
                     </button>
                     <button
                       type="button"
@@ -1822,10 +1822,10 @@ export default function App() {
                   <div className="mx-auto max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 text-center dark:border-slate-800 dark:bg-slate-900">
                     <Hash className="mx-auto h-10 w-10 text-blue-600" />
                     <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                      พื้นที่ทำงานองค์กร Change makers
+                      พื้นที่ทำงานกลุ่ม Change makers
                     </h1>
                     <p className="text-sm text-slate-600 dark:text-slate-300">
-                      กรุณาเข้าสู่ระบบเพื่อเข้าถึงกระดานพูดคุย (Boards) การเขียนบทความ และการจัดการอีเวนต์ขององค์กร
+                      กรุณาเข้าสู่ระบบเพื่อเข้าถึงกระดานพูดคุย (Boards) การเขียนบทความ และการจัดการอีเวนต์ของกลุ่ม
                     </p>
                     <button
                       type="button"
@@ -1839,10 +1839,10 @@ export default function App() {
                   <div className="mx-auto max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 text-center dark:border-slate-800 dark:bg-slate-900">
                     <Building2 className="mx-auto h-10 w-10 text-blue-600" />
                     <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                      คุณยังไม่ได้สังกัดองค์กรภายใน
+                      คุณยังไม่ได้สังกัดกลุ่มภายใน
                     </h1>
                     <p className="text-sm text-slate-600 dark:text-slate-300">
-                      บัญชีปัจจุบันของคุณเป็นสมาชิกเว็บทั่วไป (web_member) คุณสามารถสร้างองค์กรหลักของตัวเอง (1 บัญชีต่อ 1 แห่ง) หรือกดลิงก์เชิญจากหัวหน้าองค์กรเพื่อเข้าร่วมทีม
+                      บัญชีปัจจุบันของคุณเป็นสมาชิกเว็บทั่วไป (web_member) คุณสามารถสร้างกลุ่มหลักของตัวเอง (1 บัญชีต่อ 1 แห่ง) หรือกดลิงก์เชิญจากหัวหน้ากลุ่มเพื่อเข้าร่วมทีม
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       {!primaryOrgId && (
@@ -1855,7 +1855,7 @@ export default function App() {
                           className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
                         >
                           <Plus className="h-4 w-4" />
-                          สร้างองค์กรหลักของฉัน
+                          สร้างกลุ่มหลักของฉัน
                         </button>
                       )}
                       <button
@@ -2080,10 +2080,10 @@ export default function App() {
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    สร้างองค์กรหลักของคุณ (1 บัญชี / 1 แห่ง)
+                    สร้างกลุ่มหลักของคุณ (1 บัญชี / 1 แห่ง)
                   </h2>
                   <p className="mt-1 text-xs text-slate-500">
-                    คุณจะเป็น Admin ขององค์กรนี้ พร้อมกระดาน #ทั่วไป และสามารถเชิญสมาชิกได้
+                    คุณจะเป็น Admin ของกลุ่มนี้ พร้อมกระดาน #ทั่วไป และสามารถเชิญสมาชิกได้
                   </p>
                 </div>
                 <button
@@ -2099,7 +2099,7 @@ export default function App() {
               <form onSubmit={(e) => void handleCreatePrimaryOrg(e)} className="space-y-3.5">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    ชื่อองค์กร / กลุ่มอาสา <span className="text-red-500">*</span>
+                    ชื่อกลุ่ม <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="text"
@@ -2121,7 +2121,7 @@ export default function App() {
                     maxLength={500}
                     value={newOrgDesc}
                     onChange={(e) => setNewOrgDesc(e.target.value)}
-                    placeholder="บทบาทหรือพื้นที่ทำงานขององค์กร"
+                    placeholder="บทบาทหรือพื้นที่ทำงานของกลุ่ม"
                     className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                   />
                 </div>
@@ -2137,7 +2137,7 @@ export default function App() {
                   disabled={creatingOrg || Boolean(primaryOrgId)}
                   className="min-h-[48px] w-full rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
-                  {creatingOrg ? 'กำลังสร้างองค์กร...' : 'ยืนยันสร้างองค์กรหลัก'}
+                  {creatingOrg ? 'กำลังสร้างกลุ่ม...' : 'ยืนยันสร้างกลุ่มหลัก'}
                 </button>
               </form>
             </div>

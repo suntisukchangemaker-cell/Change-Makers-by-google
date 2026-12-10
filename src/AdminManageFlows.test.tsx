@@ -231,7 +231,7 @@ describe('Admin E2E · CmsPostsView (admin)', () => {
       orgTags: [tag],
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /จัดการแท็กองค์กร/ }));
+    fireEvent.click(screen.getByRole('button', { name: /จัดการแท็กกลุ่ม/ }));
     fireEvent.click(screen.getByRole('button', { name: 'เปลี่ยนชื่อ/รวม' }));
     const renameInput = screen.getByDisplayValue('สิ่งแวดล้อม');
     fireEvent.change(renameInput, { target: { value: 'สิ่งแวดล้อมและชุมชน' } });
@@ -260,7 +260,7 @@ describe('Admin E2E · CmsPostsView (admin)', () => {
     fakeDb.seed('org_tags/tag_unused', { ...unused });
 
     renderPosts({ orgTags: [unused] });
-    fireEvent.click(screen.getByRole('button', { name: /จัดการแท็กองค์กร/ }));
+    fireEvent.click(screen.getByRole('button', { name: /จัดการแท็กกลุ่ม/ }));
     fireEvent.click(screen.getByRole('button', { name: 'ลบ' }));
 
     await waitFor(() => expect(fakeDb.docs.has('org_tags/tag_unused')).toBe(false));
@@ -401,7 +401,7 @@ describe('Admin E2E · CmsBoardsView (admin)', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'บันทึก' }));
 
-    expect(await screen.findByText(/มีกระดานชื่อ #ซ้ำ อยู่ในองค์กรแล้ว/)).toBeTruthy();
+    expect(await screen.findByText(/มีกระดานชื่อ #ซ้ำ อยู่ในกลุ่มแล้ว/)).toBeTruthy();
   });
 
   it('BOARD-05: sending a message stores it, and a thread reply increments replyCount', async () => {

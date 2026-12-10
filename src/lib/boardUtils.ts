@@ -102,7 +102,7 @@ export function validateBoardInput(params: {
       b.normalizedName.toLowerCase() === normalizedName
   );
   if (duplicate) {
-    return { valid: false, error: `มีกระดานชื่อ ${displayName} อยู่ในองค์กรแล้ว` };
+    return { valid: false, error: `มีกระดานชื่อ ${displayName} อยู่ในกลุ่มแล้ว` };
   }
   return { valid: true, normalizedName, displayName };
 }

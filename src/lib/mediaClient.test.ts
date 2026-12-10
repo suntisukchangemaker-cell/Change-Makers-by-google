@@ -69,14 +69,14 @@ describe('uploadMediaImage (client helper)', () => {
       vi.fn(async () =>
         jsonResponse(403, {
           error: 'FORBIDDEN',
-          message: 'ไม่มีสิทธิ์อัปโหลดสื่อขององค์กรนี้',
+          message: 'ไม่มีสิทธิ์อัปโหลดสื่อของกลุ่มนี้',
         })
       )
     );
 
     await expect(
       uploadMediaImage({ orgId: 'org_beta', file: new File(['x'], 'a.jpg') })
-    ).rejects.toThrow('ไม่มีสิทธิ์อัปโหลดสื่อขององค์กรนี้');
+    ).rejects.toThrow('ไม่มีสิทธิ์อัปโหลดสื่อของกลุ่มนี้');
   });
 
   it('falls back to a generic error for non-JSON failures (e.g. 413 body limit)', async () => {
