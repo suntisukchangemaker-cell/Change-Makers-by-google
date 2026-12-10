@@ -936,6 +936,44 @@ describe('Admin E2E · VaultWorkspace (admin)', () => {
     });
   });
 
+  it('VAULT-06: member on a shared team folder can read/reveal but not edit, even with an edit share', async () => {
+    fakeDb.seed('vault_folders/vf_team_shared', {
+      id: 'vf_team_shared',
+      orgId: 'org_alpha',
+      type: 'team',
+      name: 'โฟลเดอร์ทีมที่แชร์',
+      ownerUid: 'usr_admin',
+      sharedWithUids: ['usr_member'],
+      sharePermissions: { usr_member: 'edit' },
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+    fakeDb.seed('vault_items/vi_shared', {
+      id: 'vi_shared',
+      folderId: 'vf_team_shared',
+      orgId: 'org_alpha',
+      title: 'บัญชีกลาง',
+      username: 'central@alpha.org',
+      keyVersion: 1,
+      createdByUid: 'usr_admin',
+      updatedAt: '2026-12-01T00:00:00Z',
+      updatedByUid: 'usr_admin',
+    });
+
+    renderVault({
+      orgRole: 'member',
+      currentUid: 'usr_member',
+      currentDisplayName: 'Member Alpha',
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'ทีม' }));
+
+    expect(await screen.findByText(/อ่านรายการและเปิดดู\/คัดลอกรหัสผ่านได้/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /เพิ่มรายการ/ })).toBeNull();
+
+    fireEvent.click(await screen.findByText('บัญชีกลาง'));
+    expect(await screen.findByRole('button', { name: /เปิดดูรหัสผ่าน/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /แก้ไข$/ })).toBeNull();
+  });
+
   it('VAULT-04: admin audit log shows recorded actions and filters by actor', async () => {
     fakeDb.seed('vault_audit_logs/log_1', {
       id: 'log_1',

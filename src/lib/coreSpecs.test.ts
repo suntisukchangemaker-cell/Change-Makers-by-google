@@ -69,6 +69,7 @@ import {
   canReadVaultFolder,
   canShareVaultFolder,
   filterVaultItems,
+  getEffectiveVaultSharePermission,
   isItemRestorable,
   isRoleEligibleForVault,
   revealVaultSecretFailClosed,
@@ -486,9 +487,10 @@ describe('System 4: Vault RBAC, Fail-Closed Reveal & Search (SRS TC-VAULT)', () 
     expect(validateVaultShareTarget(teamFolder, editorTarget, 'lead').valid).toBe(true);
     expect(validateVaultShareTarget(teamFolder, crossOrgMember, 'lead').valid).toBe(false);
 
-    // Requirement current (OD-02 revised): editor has exactly member-level
-    // Vault rights — own personal folders, team folders shared at use/edit,
-    // and neither member nor editor may create/share team folders.
+    // Requirement current (OD-02 revised): editor is Vault-eligible like
+    // member (own personal folders; neither may create/share team folders),
+    // except on shared team folders a member recipient is read/reveal-only
+    // while editor+ with an 'edit' share may also edit items.
     const memberTarget: OrgMember = {
       uid: 'usr_04',
       orgId: 'org_alpha',
@@ -516,10 +518,21 @@ describe('System 4: Vault RBAC, Fail-Closed Reveal & Search (SRS TC-VAULT)', () 
       expect(canEditVaultFolder(personalFolder, 'usr_04', role)).toBe(true);
       expect(canReadVaultFolder(teamFolder, 'usr_04', role)).toBe(true);
       expect(canEditVaultFolder(teamFolder, 'usr_04', role)).toBe(false);
-      expect(canEditVaultFolder(teamEditFolder, 'usr_04', role)).toBe(true);
       expect(canShareVaultFolder(teamFolder, role)).toBe(false);
       expect(canReadVaultFolder(teamFolder, 'usr_99', role)).toBe(false);
     }
+    // Shared team folders explicitly granted by lead/admin: member may read
+    // items and reveal/copy keys, but may NOT edit — even with an 'edit'
+    // share. Editor (and above) with 'edit' may edit. Effective permission
+    // for a member recipient therefore always reads as 'use'.
+    expect(canEditVaultFolder(teamEditFolder, 'usr_04', 'editor')).toBe(true);
+    expect(canEditVaultFolder(teamEditFolder, 'usr_04', 'member')).toBe(false);
+    expect(canEditVaultFolder(teamEditFolder, 'usr_04', 'lead')).toBe(true);
+    expect(getEffectiveVaultSharePermission(teamEditFolder, 'usr_04', 'member')).toBe('use');
+    expect(getEffectiveVaultSharePermission(teamEditFolder, 'usr_04', 'editor')).toBe('edit');
+    expect(getEffectiveVaultSharePermission(teamFolder, 'usr_04', 'member')).toBe('use');
+    expect(getEffectiveVaultSharePermission(personalFolder, 'usr_04', 'member')).toBe('edit');
+    expect(getEffectiveVaultSharePermission(teamFolder, 'usr_99', 'member')).toBeNull();
     expect(isRoleEligibleForVault(null)).toBe(false);
     expect(isRoleEligibleForVault(undefined)).toBe(false);
     expect(canReadVaultFolder(personalFolder, 'usr_04', 'web_member')).toBe(false);
@@ -532,6 +545,14 @@ describe('System 4: Vault RBAC, Fail-Closed Reveal & Search (SRS TC-VAULT)', () 
     expect(validateVaultShareTarget(teamFolder, editorTarget, 'editor').valid).toBe(false);
     expect(canShareVaultFolder(teamFolder, 'lead')).toBe(true);
     expect(canShareVaultFolder(teamFolder, 'admin')).toBe(true);
+    // Granting 'edit' to a plain member is rejected at share time; editor may receive 'edit'
+    expect(validateVaultShareTarget(teamFolder, memberTarget, 'lead', 'edit').valid).toBe(false);
+    expect(validateVaultShareTarget(teamFolder, memberTarget, 'lead', 'edit').error).toContain(
+      'แก้ไขรายการในโฟลเดอร์ทีมที่ถูกแชร์ไม่ได้'
+    );
+    expect(validateVaultShareTarget(teamFolder, memberTarget, 'lead', 'use').valid).toBe(true);
+    expect(validateVaultShareTarget(teamFolder, editorTarget, 'lead', 'edit').valid).toBe(true);
+    expect(validateVaultShareTarget(teamFolder, editorTarget, 'lead', 'use').valid).toBe(true);
   });
 
   it('TC-VAULT-05 & 09: searches ONLY title/username/url and checks 30-day restore cutoff', () => {

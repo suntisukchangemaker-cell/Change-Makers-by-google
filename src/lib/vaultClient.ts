@@ -5,6 +5,7 @@ import type {
   VaultAuditAction,
   VaultAuditLog,
   VaultFolder,
+  VaultFolderPermissionLevel,
   VaultItemMeta,
 } from '../types';
 import { db, getFirebaseIdToken, stripUndefined } from './firebase';
@@ -40,11 +41,34 @@ export function canEditVaultFolder(
   if (!uid || !isRoleEligibleForVault(orgRole)) return false;
   if (folder.ownerUid === uid) return true;
   if (orgRole === 'admin') return true;
+  // Shared team folders (shared by lead/admin explicitly naming the user):
+  // a plain `member` recipient may read items and reveal/copy keys, but may
+  // NOT edit them — even when sharePermissions grants 'edit'. Editing a
+  // shared team folder requires editor or above. (Mirrors firestore.rules
+  // canEditVaultFolderData; personal folders are owner-only by construction.)
+  if (orgRole === 'member') return false;
   return (
     folder.type === 'team' &&
     folder.sharedWithUids.includes(uid) &&
     folder.sharePermissions[uid] === 'edit'
   );
+}
+
+/**
+ * Permission level a user effectively has on a folder after role policy is
+ * applied (e.g. a `member`/`edit` share on a team folder reads as `use`).
+ * Returns null when the user has no access to the folder at all.
+ */
+export function getEffectiveVaultSharePermission(
+  folder: VaultFolder,
+  uid: string | null,
+  orgRole: OrgRoleType | null | undefined
+): VaultFolderPermissionLevel | null {
+  if (!uid || !isRoleEligibleForVault(orgRole)) return null;
+  if (folder.ownerUid === uid) return 'edit';
+  if (folder.type !== 'team' || !folder.sharedWithUids.includes(uid)) return null;
+  if (orgRole === 'member') return 'use';
+  return folder.sharePermissions[uid] === 'edit' ? 'edit' : 'use';
 }
 
 export function canShareVaultFolder(
@@ -57,7 +81,8 @@ export function canShareVaultFolder(
 export function validateVaultShareTarget(
   folder: VaultFolder,
   targetMember: OrgMember | undefined,
-  actorOrgRole: OrgRoleType | null | undefined
+  actorOrgRole: OrgRoleType | null | undefined,
+  sharePermission?: VaultFolderPermissionLevel
 ): { valid: boolean; error?: string } {
   if (folder.type !== 'team') {
     return { valid: false, error: 'ไม่สามารถแชร์โฟลเดอร์ส่วนตัว (personal) ได้' };
@@ -70,6 +95,12 @@ export function validateVaultShareTarget(
   }
   if (!isRoleEligibleForVault(targetMember.role)) {
     return { valid: false, error: 'สมาชิกต้องมีสิทธิ์ตั้งแต่ระดับ member ขึ้นไปจึงจะแชร์ Vault ได้' };
+  }
+  if (sharePermission === 'edit' && targetMember.role === 'member') {
+    return {
+      valid: false,
+      error: 'สมาชิก (member) แก้ไขรายการในโฟลเดอร์ทีมที่ถูกแชร์ไม่ได้ กรุณาแชร์ระดับดู/เปิดคีย์ (use) เท่านั้น',
+    };
   }
   return { valid: true };
 }

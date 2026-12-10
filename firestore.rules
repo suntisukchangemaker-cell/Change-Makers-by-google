@@ -107,11 +107,16 @@ service cloud.firestore {
       );
     }
 
+    // Shared team folders: plain `member` recipients (explicitly named in
+    // sharedWithUids by lead/admin) may read items and reveal keys via the
+    // server, but may NOT edit — a shared 'edit' grant only takes effect for
+    // editor/lead/admin. Owners and org admins keep edit rights.
     function canEditVaultFolderData(folderData) {
       return isVaultEligibleMember(folderData.orgId) && (
         folderData.ownerUid == request.auth.uid ||
         isOrgAdmin(folderData.orgId) ||
         (
+          isOrgEditorOrAbove(folderData.orgId) &&
           folderData.type == 'team' &&
           request.auth.uid in folderData.sharedWithUids &&
           folderData.sharePermissions[request.auth.uid] == 'edit'

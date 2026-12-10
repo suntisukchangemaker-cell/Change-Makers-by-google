@@ -57,6 +57,7 @@ import {
   canShareVaultFolder,
   encryptVaultSecretApi,
   filterVaultItems,
+  getEffectiveVaultSharePermission,
   isItemRestorable,
   isRoleEligibleForVault,
   revealVaultSecretFailClosed,
@@ -565,6 +566,13 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     ? canShareVaultFolder(activeFolder, orgRole)
     : false;
 
+  const shareTargetMember = activeOrgMembers.find((m) => m.uid === shareTargetUid);
+  const isSharedTeamReadOnly =
+    Boolean(activeFolder) &&
+    activeFolder?.type === 'team' &&
+    orgRole === 'member' &&
+    activeFolder?.ownerUid !== currentUid;
+
   const selectedItem = items.find((i) => i.id === selectedItemId) || null;
 
   const editableSameOrgFolders = folders.filter(
@@ -922,7 +930,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
     setErrorMsg(null);
     try {
       const targetMember = activeOrgMembers.find((m) => m.uid === shareTargetUid);
-      const check = validateVaultShareTarget(showShareModal, targetMember, orgRole);
+      const check = validateVaultShareTarget(showShareModal, targetMember, orgRole, sharePerm);
       if (!check.valid) {
         setErrorMsg(check.error || 'ไม่สามารถแชร์ให้ผู้ใช้ที่เลือกได้');
         await writeVaultAuditLog({
@@ -1327,7 +1335,7 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                           <span className="text-xs text-slate-400">
                             {f.ownerUid === currentUid
                               ? 'เจ้าของ'
-                              : f.sharePermissions[currentUid] || 'use'}
+                              : getEffectiveVaultSharePermission(f, currentUid, orgRole) || 'use'}
                           </span>
                         </button>
                         {canRenameFolder && (
@@ -1444,6 +1452,13 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                     )}
                   </div>
                 </div>
+
+                {isSharedTeamReadOnly && (
+                  <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                    โฟลเดอร์ทีมที่หัวหน้าทีมแชร์ให้คุณ: อ่านรายการและเปิดดู/คัดลอกรหัสผ่านได้
+                    แต่แก้ไขรายการไม่ได้
+                  </p>
+                )}
 
                 {/* Search ONLY title, username, url (FR-VAULT-12) */}
                 <div className="relative">
@@ -1985,7 +2000,13 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
             <div className="flex gap-2">
               <select
                 value={shareTargetUid}
-                onChange={(e) => setShareTargetUid(e.target.value)}
+                onChange={(e) => {
+                  const uid = e.target.value;
+                  setShareTargetUid(uid);
+                  if (activeOrgMembers.find((m) => m.uid === uid)?.role === 'member') {
+                    setSharePerm('use');
+                  }
+                }}
                 className="min-h-[44px] flex-1 rounded-lg border border-slate-300 px-3 text-xs dark:border-slate-700 dark:bg-slate-950"
               >
                 <option value="">เลือกสมาชิกในกลุ่ม...</option>
@@ -2002,8 +2023,10 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                 onChange={(e) => setSharePerm(e.target.value as VaultFolderPermissionLevel)}
                 className="min-h-[44px] rounded-lg border border-slate-300 px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
               >
-                <option value="use">use (ดู/คัดลอก)</option>
-                <option value="edit">edit (ดู/แก้/ลบ)</option>
+                <option value="use">use (ดู/เปิดคีย์)</option>
+                <option value="edit" disabled={shareTargetMember?.role === 'member'}>
+                  edit (ดู/แก้/ลบ){shareTargetMember?.role === 'member' ? ' (ใช้กับ member ไม่ได้)' : ''}
+                </option>
               </select>
               <button
                 type="button"
@@ -2053,7 +2076,11 @@ export const VaultWorkspace: React.FC<VaultWorkspaceProps> = ({
                   <div key={uid} className="flex items-center justify-between py-2">
                     <span>
                       {memberLabel} · ระดับ{' '}
-                      <strong>{showShareModal.sharePermissions[uid] || 'use'}</strong>
+                      <strong>
+                        {getEffectiveVaultSharePermission(showShareModal, uid, m?.role) ||
+                          showShareModal.sharePermissions[uid] ||
+                          'use'}
+                      </strong>
                     </span>
                     <button
                       type="button"
