@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   dataUrlToBlob: vi.fn(() => new Blob(['png-bytes'], { type: 'image/png' })),
   findOrCreateDriveFolder: vi.fn(async () => ({ id: 'folder_1', name: 'Change makers' })),
   uploadFileToDriveFolder: vi.fn(async () => 'drive_file_1'),
+  markCalendarPromptDismissedLocally: vi.fn(() => undefined),
+  hasCalendarPromptDismissedLocally: vi.fn(() => false),
   friendlyGoogleError: (err: unknown) => (err instanceof Error ? err.message : 'เชื่อมต่อ Google ไม่สำเร็จ'),
   CALENDAR_SCOPES: ['calendar.scope'],
   DRIVE_SCOPES: ['drive.scope'],

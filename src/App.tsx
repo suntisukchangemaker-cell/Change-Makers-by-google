@@ -40,7 +40,7 @@ import {
 import { AuthModal } from './components/AuthModal';
 import { UserProfileModal } from './components/UserProfileModal';
 import { GoogleCalendarSection, GoogleCalendarSignupPrompt, GoogleDriveSection } from './components/GoogleSettingsSections';
-import { readUserPrivate } from './lib/googleClient';
+import { hasCalendarPromptDismissedLocally, readUserPrivate } from './lib/googleClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { NewsWeb } from './components/NewsWeb';
 
@@ -682,7 +682,12 @@ export default function App() {
     let active = true;
     readUserPrivate(uid)
       .then((priv) => {
-        if (active && !priv?.googleCalendarId && !priv?.googleCalendarPromptDismissedAt) {
+        if (
+          active &&
+          !priv?.googleCalendarId &&
+          !priv?.googleCalendarPromptDismissedAt &&
+          !hasCalendarPromptDismissedLocally(uid)
+        ) {
           setShowCalendarSignupPrompt(true);
         }
       })

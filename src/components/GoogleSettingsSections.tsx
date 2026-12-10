@@ -11,6 +11,7 @@ import {
   findOrCreateDriveFolder,
   friendlyGoogleError,
   listGoogleCalendars,
+  markCalendarPromptDismissedLocally,
   readUserPrivate,
   requestGoogleAccessToken,
   updateUserPrivate,
@@ -397,8 +398,11 @@ export const GoogleCalendarSignupPrompt: React.FC<{
   const handleLater = async () => {
     if (busy) return;
     setBusy(true);
+    markCalendarPromptDismissedLocally(uid);
     try {
-      await updateUserPrivate(uid, { googleCalendarPromptDismissedAt: new Date().toISOString() }).catch(() => undefined);
+      await updateUserPrivate(uid, { googleCalendarPromptDismissedAt: new Date().toISOString() });
+    } catch (err) {
+      console.error('Calendar prompt dismissal save failed (local fallback kept):', err);
     } finally {
       setBusy(false);
       onClose();
@@ -417,6 +421,7 @@ export const GoogleCalendarSignupPrompt: React.FC<{
         setMsg('ไม่พบปฏิทินในบัญชี Google ของท่าน กรุณาตรวจสอบบัญชี Google อีกครั้ง');
         return;
       }
+      markCalendarPromptDismissedLocally(uid);
       await updateUserPrivate(uid, {
         googleCalendarId: primary.id,
         googleCalendarSummary: primary.summary,

@@ -416,6 +416,31 @@ export async function readUserPrivate(uid: string): Promise<UserPrivate | null> 
   return snap.exists() ? (snap.data() as UserPrivate) : null;
 }
 
+/**
+ * Local fallback for the signup Calendar prompt dismissal: if the Firestore
+ * write is unavailable, the user must still not be nagged on every load on
+ * this browser. The server field remains the cross-device source of truth.
+ */
+const CALENDAR_PROMPT_DISMISSED_PREFIX = 'cm-calendar-prompt-dismissed:';
+
+export function hasCalendarPromptDismissedLocally(uid: string): boolean {
+  try {
+    return typeof window !== 'undefined' && !!window.localStorage.getItem(CALENDAR_PROMPT_DISMISSED_PREFIX + uid);
+  } catch {
+    return false;
+  }
+}
+
+export function markCalendarPromptDismissedLocally(uid: string): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(CALENDAR_PROMPT_DISMISSED_PREFIX + uid, new Date().toISOString());
+    }
+  } catch {
+    // Private browsing / blocked storage: the server field still applies.
+  }
+}
+
 export async function updateUserPrivate(uid: string, patch: Partial<UserPrivate>): Promise<void> {
   const now = new Date().toISOString();
   await setDoc(
