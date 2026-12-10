@@ -6,6 +6,7 @@ import {
   CALENDAR_SCOPES,
   DRIVE_SCOPES,
   createGoogleCalendarEvent,
+  dataUrlToBlob,
   deleteGoogleCalendarEvent,
   findOrCreateDriveFolder,
   friendlyGoogleError,
@@ -482,7 +483,7 @@ export const EventGoogleActions: React.FC<EventGoogleActionsProps> = ({
           googleDriveFolderName: folder.name,
         });
       }
-      const blob = await (await fetch(qrDataUrl)).blob();
+      const blob = dataUrlToBlob(qrDataUrl);
       const fileId = await uploadFileToDriveFolder(token, folderId!, `qr-pass-${event.id}.png`, blob, 'image/png');
       setPriv((p) => (p ? { ...p, googleDriveEnabled: true, googleDriveFolderId: folderId, googleDriveFolderName: folderName } : p));
       setMsgKind('success');

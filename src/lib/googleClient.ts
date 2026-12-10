@@ -279,6 +279,21 @@ export async function findOrCreateDriveFolder(token: string): Promise<{ id: stri
   return { id: created.id, name: created.name };
 }
 
+/**
+ * Converts a data: URL (e.g. the QR PNG generated in-page) to a Blob without
+ * fetching it: the site CSP blocks `fetch(data:...)`, so decode base64 here.
+ */
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) throw new Error('รูปแบบข้อมูลรูปภาพไม่ถูกต้อง');
+  const head = dataUrl.slice(0, comma);
+  const mime = /:(.*?);/.exec(head)?.[1] || 'application/octet-stream';
+  const binary = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
 export async function uploadFileToDriveFolder(
   token: string,
   folderId: string,

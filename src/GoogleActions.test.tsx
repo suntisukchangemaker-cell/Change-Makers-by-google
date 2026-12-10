@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   ]),
   createGoogleCalendarEvent: vi.fn(async () => 'gcal_new_1'),
   deleteGoogleCalendarEvent: vi.fn(async () => undefined),
+  dataUrlToBlob: vi.fn(() => new Blob(['png-bytes'], { type: 'image/png' })),
   findOrCreateDriveFolder: vi.fn(async () => ({ id: 'folder_1', name: 'Change makers' })),
   uploadFileToDriveFolder: vi.fn(async () => 'drive_file_1'),
   friendlyGoogleError: (err: unknown) => (err instanceof Error ? err.message : 'เชื่อมต่อ Google ไม่สำเร็จ'),

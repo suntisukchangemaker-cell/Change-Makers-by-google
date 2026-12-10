@@ -30,6 +30,7 @@ import {
   CALENDAR_SCOPES,
   __setGoogleForTest,
   buildGoogleCalendarEventBody,
+  dataUrlToBlob,
   friendlyGoogleError,
   requestGoogleAccessToken,
   tryAutoAddToGoogleCalendar,
@@ -203,7 +204,15 @@ describe('Google Calendar sync (Phase 2)', () => {
     expect(priv.googleCalendarEventIds).toEqual({ ev_google1: 'gcal_event_123' });
   });
 
-  it('GCAL-06: a denied Google consent becomes a friendly Thai error', async () => {
+  it('GCAL-06: dataUrlToBlob decodes a PNG data URL without fetching it (CSP-safe)', async () => {
+    // 'hello' in base64 with a PNG mime head.
+    const blob = dataUrlToBlob('data:image/png;base64,aGVsbG8=');
+    expect(blob.type).toBe('image/png');
+    expect(blob.size).toBe(5);
+    expect(await blob.text()).toBe('hello');
+  });
+
+  it('GCAL-07: a denied Google consent becomes a friendly Thai error', async () => {
     __setGoogleForTest({
       oauth2: {
         initTokenClient: (config) => ({
